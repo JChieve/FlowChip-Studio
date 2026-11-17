@@ -1,0 +1,102 @@
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+
+def uid():
+    return uuid4().hex
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+
+
+def root():
+    return Path(os.getenv("FLOWCHIP_DATA", ".flowchip")).resolve()
+
+
+@contextmanager
+def db(write=False):
+    root().mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init():
+    root().mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS versions (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+          parent_id TEXT REFERENCES versions(id), parameters TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+          thread_id TEXT NOT NULL, parent_id TEXT REFERENCES versions(id),
+          message TEXT NOT NULL, status TEXT NOT NULL, pending TEXT, answer TEXT,
+          version_id TEXT REFERENCES versions(id), error TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id),
+          type TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
+        CREATE INDEX IF NOT EXISTS project_runs ON runs(project_id, created_at);
+        CREATE TABLE IF NOT EXISTS requests (
+          owner TEXT NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+          resource_id TEXT NOT NULL, PRIMARY KEY(owner, scope, key)
+        );
+        CREATE TABLE IF NOT EXISTS jobs (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+          run_id TEXT NOT NULL UNIQUE REFERENCES runs(id), version_id TEXT REFERENCES versions(id),
+          state TEXT NOT NULL, stage TEXT, output TEXT, error TEXT, template_version TEXT,
+          created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS jobs_queue ON jobs(state, created_at);
+        CREATE TABLE IF NOT EXISTS artifacts (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+          job_id TEXT NOT NULL REFERENCES jobs(id), storage_key TEXT NOT NULL,
+          name TEXT NOT NULL, media_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL
+        );
+        """)
+    finally:
+        conn.close()
+
+
+def event(conn, run_id, kind, **payload):
+    conn.execute("INSERT INTO events(run_id,type,payload,created_at) VALUES(?,?,?,?)",
+                 (run_id, kind, encode(payload), now()))
+
+
+def set_run(conn, run_id, status, **fields):
+    allowed = {"pending", "answer", "version_id", "error"}
+    if fields.keys() - allowed:
+        raise ValueError("Invalid run fields")
+    conn.execute(
+        "UPDATE runs SET status=?" + "".join(f",{k}=?" for k in fields) + " WHERE id=?",
+        (status, *fields.values(), run_id),
+    )
+    event(conn, run_id, "run.status", status=status)

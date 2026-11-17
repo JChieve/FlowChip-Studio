@@ -1,0 +1,130 @@
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from langchain_openai import ChatOpenAI
+
+from backend import agent, worker
+from backend.api import app
+
+DESIGN = {
+    "chip_type": "T_junction",
+    "geometry": {
+        "unit": "um", "continuous_channel_width": 100, "continuous_channel_length": 1500,
+        "dispersed_channel_width": 120, "dispersed_channel_length": 800,
+        "outlet_width": 150, "outlet_length": 2500, "channel_height": 50,
+    },
+}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOWCHIP_DATA", str(tmp_path))
+    monkeypatch.setenv("FLOWCHIP_TOKENS", json.dumps({"a": "A" * 32, "b": "B" * 32}))
+    monkeypatch.delenv("FLOWCHIP_LLM_KEY", raising=False)
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("FLOWCHIP_SOLVER_EXECUTABLE", raising=False)
+    with TestClient(app, headers={"Authorization": "Bearer " + "A" * 32}) as api:
+        yield api
+
+
+def send(client, path, body, key=None, status=202):
+    response = client.post(path, json=body, headers={"Idempotency-Key": key or uuid4().hex})
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def project(client):
+    return send(client, "/api/projects", {"name": "Test"}, status=201)["id"]
+
+
+def approve(client, run):
+    return send(client, f"/api/runs/{run['id']}/decisions",
+                {"decision_id": run["pending"]["decision_id"], "decision": "approve"}, status=200)
+
+
+def test_agent_tools_confirmation_and_sse(client, monkeypatch):
+    calls = []
+
+    def model_api(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        assert {t["function"]["name"] for t in body["tools"]} == {"list_templates", "propose_design"}
+        if len(calls) == 1:
+            name, args = "list_templates", {}
+        else:
+            assert body["messages"][-1]["role"] == "tool"
+            name, args = "propose_design", {"design": DESIGN}
+        return httpx.Response(200, json={"id": f"mock-{len(calls)}", "object": "chat.completion",
+            "model": "qwen-plus", "choices": [{"index": 0, "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": f"call-{len(calls)}", "type": "function",
+                     "function": {"name": name, "arguments": json.dumps(args)}}]}}]})
+
+    monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
+    http = httpx.Client(transport=httpx.MockTransport(model_api))
+    monkeypatch.setattr(agent, "model", lambda: ChatOpenAI(model="qwen-plus", api_key="fixture",
+                        base_url="https://fixture.invalid/v1", http_client=http, max_retries=0))
+    pid = project(client)
+    run = send(client, f"/api/projects/{pid}/agent-runs", {"message": "生成 T 型芯片，测试 CAD"})
+    assert worker.tick()
+    pending = client.get(f"/api/runs/{run['id']}").json()
+    assert pending["status"] == "awaiting_confirmation", pending
+    assert not worker.tick()
+    assert len(pending["pending"]["preview"]["ports"]) == 3
+    approved = approve(client, pending)
+    assert approved["status"] == "engineering"
+    assert worker.tick()
+    done = client.get(f"/api/runs/{run['id']}").json()
+    assert done["status"] == "completed", done
+    assert len(calls) == 2
+    job = client.get(f"/api/simulations/{done['job_id']}").json()
+    assert job["output"]["simulation_status"] == "not_requested"
+    artifact = next(a for a in job["artifacts"] if a["name"] == "geometry.dxf")
+    assert b"LWPOLYLINE" in client.get(f"/api/artifacts/{artifact['id']}").content
+    frames = client.get(f"/api/runs/{run['id']}/events",
+                        headers={"Last-Event-ID": str(pending["last_event_id"])}).text
+    assert "event: artifact.ready" in frames
+    assert "event: decision.required" not in frames
+    assert '"status":"completed"' in frames
+    other = {"Authorization": "Bearer " + "B" * 32}
+    for path in (f"/api/runs/{run['id']}", f"/api/runs/{run['id']}/events",
+                 f"/api/simulations/{done['job_id']}", f"/api/artifacts/{artifact['id']}"):
+        assert client.get(path, headers=other).status_code == 404
+
+
+def test_idempotency_and_rejection(client):
+    pid = project(client)
+    path = f"/api/projects/{pid}/design-runs"
+    first = send(client, path, DESIGN, "same-key")
+    assert send(client, path, DESIGN, "same-key") == first
+    assert client.post(path, json=DESIGN | {"chip_type": "Y_junction"},
+                       headers={"Idempotency-Key": "same-key"}).status_code == 409
+    body = {"decision_id": first["pending"]["decision_id"], "decision": "reject"}
+    decisions = f"/api/runs/{first['id']}/decisions"
+    rejected = send(client, decisions, body, "reject-key", 200)
+    assert rejected["status"] == "rejected"
+    assert send(client, decisions, body, "reject-key", 200) == rejected
+    assert client.get(f"/api/projects/{pid}/versions").json() == []
+
+
+def test_solver_disabled_preserves_cad(client):
+    run = send(client, f"/api/projects/{project(client)}/design-runs", DESIGN | {
+        "simulation": {"density_kg_m3": 998, "dynamic_viscosity_pa_s": 0.001,
+                       "inlet_flow_ul_min": [4, 4], "outlet_pressure_pa": 0},
+    })
+    accepted = approve(client, run)
+    worker.tick()
+    response = client.get(f"/api/simulations/{accepted['job_id']}").json()
+    assert response["output"]["simulation_status"] == "unavailable"
+    assert response["error"] == "SOLVER_NOT_CONFIGURED"
+    assert len(response["artifacts"]) == 4
+
+
+def test_model_disabled_and_bad_geometry(client):
+    pid = project(client)
+    response = send(client, f"/api/projects/{pid}/agent-runs", {"message": "设计一个流道"}, status=503)
+    assert response["detail"] == "MODEL_NOT_CONFIGURED"
+    send(client, f"/api/projects/{pid}/design-runs", DESIGN | {"chip_type": "straight"}, status=422)

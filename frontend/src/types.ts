@@ -1,0 +1,180 @@
+export type ChipType = 'straight' | 'T_junction' | 'Y_junction';
+
+export interface Geometry {
+  unit: 'um';
+  outlet_width: number;
+  outlet_length: number;
+  channel_height: number;
+  continuous_channel_width: number;
+  continuous_channel_length: number;
+  dispersed_channel_width?: number | null;
+  dispersed_channel_length?: number | null;
+}
+
+export interface Simulation {
+  physics: 'laminar_flow';
+  study_type: 'stationary';
+  density_kg_m3: number;
+  dynamic_viscosity_pa_s: number;
+  inlet_flow_ul_min: number[];
+  outlet_pressure_pa: number;
+}
+
+export interface Design {
+  chip_type: ChipType;
+  geometry: Geometry;
+  simulation: Simulation | null;
+}
+
+export interface PortInfo {
+  name: string;
+  center_um: [number, number, number];
+  normal: [number, number, number];
+  area_um2: number;
+}
+
+export interface PreviewData {
+  unit: 'um';
+  outline: [number, number][];
+  ports: PortInfo[];
+}
+
+export interface PendingDecision {
+  decision_id: string;
+  parameters: Design;
+  preview: PreviewData;
+}
+
+export type RunStatus =
+  | 'queued'
+  | 'parsing'
+  | 'awaiting_confirmation'
+  | 'engineering'
+  | 'completed'
+  | 'failed'
+  | 'rejected'
+  | 'needs_input';
+
+export interface RunSnapshot {
+  id: string;
+  project_id: string;
+  thread_id: string;
+  status: RunStatus;
+  answer: string | null;
+  error: string | null;
+  version_id: string | null;
+  parent_version_id: string | null;
+  pending: PendingDecision | null;
+  job_id: string | null;
+  last_event_id: number;
+  created_at: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  owner?: string;
+  name: string;
+  created_at: string;
+}
+
+export interface VersionRecord {
+  id: string;
+  project_id: string;
+  parent_id: string | null;
+  parameters: Design;
+  created_at: string;
+}
+
+export interface RunRecord {
+  id: string;
+  thread_id: string;
+  parent_id: string | null;
+  parent_version_id: string | null;
+  version_id: string | null;
+  message: string;
+  answer: string | null;
+  status: RunStatus;
+  created_at: string;
+}
+
+export interface ArtifactItem {
+  id: string;
+  name: string;
+  media_type: string;
+  size?: number;
+  sha256?: string;
+  job_id?: string;
+}
+
+export interface SimulationMetrics {
+  pressure_drop_pa: number;
+  max_velocity_m_s: number;
+  mass_balance_error_fraction: number;
+  mesh_refinement_delta_fraction: number;
+}
+
+export interface SimulationResultManifest {
+  converged: boolean;
+  template_version: string;
+  solver_version: string;
+  metrics: SimulationMetrics;
+}
+
+export type SimulationStatus = 'not_requested' | 'unavailable' | 'failed' | 'succeeded';
+
+export interface SimulationJobOutput {
+  geometry_id: string | null;
+  simulation_status: SimulationStatus;
+  result?: SimulationResultManifest;
+  analysis?: string;
+}
+
+export interface SimulationJobResponse {
+  id: string;
+  project_id: string;
+  run_id: string;
+  version_id: string;
+  state: 'queued' | 'running' | 'succeeded' | 'failed';
+  stage: string | null;
+  output: SimulationJobOutput | null;
+  error: string | null;
+  template_version: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  artifacts: ArtifactItem[];
+}
+
+export interface Capabilities {
+  model_configured: boolean;
+  templates: ChipType[];
+  cad_formats: string[];
+  solver_configured: boolean;
+}
+
+export interface ToolProgressItem {
+  id: string;
+  tool: 'build_cad' | 'submit_simulation' | string;
+  title: string;
+  meta: string;
+  state: 'queued' | 'running' | 'completed' | 'failed';
+  durationText?: string;
+  progressPct?: number;
+  job_id?: string;
+  error?: string;
+}
+
+export interface ParamRow {
+  label: string;
+  value: string;
+  source: string;
+  isAi?: boolean;
+  isMissingOrDefault?: boolean;
+}
+
+export interface DiffRow {
+  key: string;
+  from?: string;
+  to?: string;
+  note?: string;
+}

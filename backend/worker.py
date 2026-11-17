@@ -1,0 +1,221 @@
+"""Single supervisor for durable Agent rounds and approved engineering jobs."""
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from filelock import FileLock
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from backend import agent
+from backend.schema import Design
+from backend.storage import db, encode, event, init, now, root, set_run, uid
+from engineering.cad import preview
+
+LOG = logging.getLogger("flowchip.worker")
+CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
+       "ports.json": "application/json", "preview.json": "application/json"}
+RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solution.mph": "application/octet-stream",
+           "metrics.csv": "text/csv", "velocity.png": "image/png", "pressure.png": "image/png",
+           "streamlines.png": "image/png"}
+
+
+def process_round(row):
+    run_id = row["id"]
+    try:
+        with db() as conn:
+            parent = conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
+            history = [dict(r) for r in conn.execute(
+                """SELECT message, answer, status FROM runs WHERE project_id=? AND thread_id=? AND id<>?
+                   ORDER BY created_at DESC LIMIT 6""", (row["project_id"], row["thread_id"], run_id))][::-1]
+        output = agent.graph.invoke({
+            "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
+        })
+        pending = None
+        if output.get("proposal"):
+            design = Design.model_validate(output["proposal"])
+            pending = {"decision_id": uid(), "parameters": output["proposal"], "preview": preview(design)}
+        with db(write=True) as conn:
+            event(conn, run_id, "assistant.message", text=output["answer"])
+            if pending:
+                event(conn, run_id, "decision.required", **pending)
+            set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
+                    answer=output["answer"], pending=encode(pending) if pending else None)
+    except Exception as exc:
+        code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
+            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
+        } else "MODEL_REQUEST_FAILED"
+        LOG.warning("Agent round %s: %s (%s)", run_id, code, type(exc).__name__)
+        with db(write=True) as conn:
+            set_run(conn, run_id, "failed", error=code)
+            event(conn, run_id, "run.error", code=code)
+
+
+async def mcp_build(job_id):
+    server = StdioServerParameters(command=sys.executable, args=["-m", "engineering.server"],
+                                   env={**os.environ, "FLOWCHIP_DATA": str(root())})
+    async with asyncio.timeout(60):
+        async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            result = await session.call_tool("build_cad", {"job_id": job_id})
+            if result.isError or not result.structuredContent or result.structuredContent.get("geometry_id") != job_id:
+                raise RuntimeError("CAD_FAILED")
+
+
+def inspect_artifacts(directory, files):
+    items = []
+    for name, mime in files.items():
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty file: {name}")
+        with path.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        items.append((uid(), str(path.relative_to(root()).as_posix()), name, mime, path.stat().st_size, digest))
+    return items
+
+
+def register(conn, job, items):
+    for artifact_id, key, name, mime, size, digest in items:
+        conn.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)",
+                     (artifact_id, job["project_id"], job["id"], key, name, mime, size, digest))
+        event(conn, job["run_id"], "artifact.ready", id=artifact_id, name=name, media_type=mime, job_id=job["id"])
+
+
+def solve(directory, version):
+    executable = Path(os.environ["FLOWCHIP_SOLVER_EXECUTABLE"])
+    if not executable.is_absolute() or not executable.is_file():
+        raise ValueError("Solver runner must be a local executable with an absolute path")
+    # The installed runner is trusted infrastructure. Model keys and user tokens are not forwarded.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FLOWCHIP_") and
+           k not in {"DASHSCOPE_API_KEY", "OPENAI_API_KEY"}}
+    with (directory / "solver.log").open("wb") as log:
+        subprocess.run([str(executable), str(directory), version], cwd=directory, env=env,
+                       stdout=log, stderr=subprocess.STDOUT, check=True,
+                       timeout=int(os.getenv("FLOWCHIP_SOLVER_TIMEOUT", "1800")))
+    result_path = directory / "result.json"
+    if result_path.is_symlink() or not result_path.is_file() or result_path.stat().st_size > 64000:
+        raise ValueError("Invalid solver manifest")
+    result = json.loads(result_path.read_text("utf-8"))
+    metrics = result["metrics"]
+    if (result.get("converged") is not True or result.get("template_version") != version
+            or not isinstance(result.get("solver_version"), str) or not result["solver_version"]
+            or not isinstance(metrics, dict) or any(
+                type(metrics.get(key)) not in (int, float) or not math.isfinite(metrics[key])
+                for key in ("pressure_drop_pa", "max_velocity_m_s", "mass_balance_error_fraction",
+                            "mesh_refinement_delta_fraction"))
+            or not 0 <= metrics["mass_balance_error_fraction"] <= .01
+            or not 0 <= metrics["mesh_refinement_delta_fraction"] <= .05
+            or metrics["max_velocity_m_s"] <= 0):
+        raise ValueError("Solver validation failed")
+    return result
+
+
+def process_job(job):
+    run_id, job_id = job["run_id"], job["id"]
+    directory = root() / "jobs" / job_id
+    stage = "build_cad"
+    output = {"geometry_id": None, "simulation_status": "not_requested"}
+    try:
+        with db() as conn:
+            parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
+                                                 (job["version_id"],)).fetchone()[0])
+        asyncio.run(mcp_build(job_id))
+        items = inspect_artifacts(directory, CAD)
+        output["geometry_id"] = job_id
+        with db(write=True) as conn:
+            register(conn, job, items)
+            event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
+            conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
+        if parameters["simulation"]:
+            stage = "submit_simulation"
+            template = os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION")
+            if not template or not os.getenv("FLOWCHIP_SOLVER_EXECUTABLE"):
+                raise RuntimeError("SOLVER_NOT_CONFIGURED")
+            with db(write=True) as conn:
+                conn.execute("UPDATE jobs SET stage=?,template_version=? WHERE id=?", (stage, template, job_id))
+                event(conn, run_id, "tool.progress", tool=stage, state="running", job_id=job_id)
+            result = solve(directory, template)
+            items = inspect_artifacts(directory, RESULTS)
+            output.update(simulation_status="succeeded", result=result)
+            try:
+                notes = agent.explain_results(parameters, result["metrics"])
+                (directory / "report.md").write_text(
+                    "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
+                items += inspect_artifacts(directory, {"report.md": "text/markdown"})
+                output["analysis"] = notes
+            except Exception as exc:
+                LOG.warning("Analysis for %s unavailable (%s)", job_id, type(exc).__name__)
+            with db(write=True) as conn:
+                register(conn, job, items)
+                conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
+                             (now(), encode(output), job_id))
+                event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
+                set_run(conn, run_id, "completed")
+        else:
+            with db(write=True) as conn:
+                conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
+                             (now(), encode(output), job_id))
+                set_run(conn, run_id, "completed")
+    except Exception as exc:
+        code = ("CAD_FAILED" if stage == "build_cad" else
+                "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
+                "SOLVER_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "SOLVER_FAILED")
+        LOG.warning("Job %s: %s (%s)", job_id, code, type(exc).__name__)
+        if stage != "build_cad":
+            output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"
+        with db(write=True) as conn:
+            conn.execute("UPDATE jobs SET state='failed',stage=?,error=?,output=?,finished_at=? WHERE id=?",
+                         (stage, code, encode(output), now(), job_id))
+            event(conn, run_id, "tool.progress", tool=stage, state="failed", job_id=job_id, error=code)
+            set_run(conn, run_id, "failed", error=code)
+            event(conn, run_id, "run.error", code=code)
+
+
+def tick():
+    with db(write=True) as conn:
+        job = conn.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created_at LIMIT 1").fetchone()
+        row = conn.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+        if job and (not row or job["created_at"] <= row["created_at"]):
+            conn.execute("UPDATE jobs SET state='running',started_at=? WHERE id=?", (now(), job["id"]))
+            event(conn, job["run_id"], "tool.progress", tool="build_cad", state="running", job_id=job["id"])
+            row = None
+        elif row:
+            set_run(conn, row["id"], "parsing")
+            job = None
+        else:
+            return False
+    if job:
+        process_job(job)
+    else:
+        process_round(row)
+    return True
+
+
+def recover():
+    with db(write=True) as conn:
+        for (run_id,) in conn.execute("SELECT id FROM runs WHERE status='parsing'").fetchall():
+            set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
+            event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
+        for job in conn.execute("SELECT * FROM jobs WHERE state='running'").fetchall():
+            # Do not replay an interrupted external solver or publish unverified outputs.
+            conn.execute("UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
+                         (now(), job["id"]))
+            set_run(conn, job["run_id"], "failed", error="WORKER_INTERRUPTED")
+            event(conn, job["run_id"], "run.error", code="WORKER_INTERRUPTED")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    init()
+    with FileLock(str(root() / "worker.lock"), timeout=0):
+        recover()
+        while True:
+            if not tick():
+                time.sleep(.5)

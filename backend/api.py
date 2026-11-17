@@ -1,0 +1,291 @@
+import asyncio
+import hashlib
+import json
+import os
+import re
+import secrets
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from backend.schema import Decision, Design, ID, ProjectInput, RunInput
+from backend.storage import db, encode, event, init, now, root, set_run, uid
+from engineering.cad import preview
+
+TERMINAL = {"completed", "failed", "rejected", "needs_input"}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init()
+    yield
+
+
+app = FastAPI(title="FlowChip Studio", version="0.1.0", lifespan=lifespan)
+origins = [v.strip() for v in os.getenv("FLOWCHIP_CORS_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"]
+if origins:
+    app.add_middleware(CORSMiddleware, allow_origins=origins,
+                       allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type",
+                       "Idempotency-Key", "Last-Event-ID"])
+
+
+def owner(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+    tokens = json.loads(os.getenv("FLOWCHIP_TOKENS", "{}"))
+    provided = hashlib.sha256(auth.credentials.encode()).digest() if auth else b""
+    for identity, token in tokens.items():
+        if len(token) >= 24 and secrets.compare_digest(hashlib.sha256(token.encode()).digest(), provided):
+            return identity
+    raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
+
+
+Owner = Annotated[str, Depends(owner)]
+Key = Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]
+
+
+def one(conn, sql, *args):
+    row = conn.execute(sql, args).fetchone()
+    if row is None:
+        raise HTTPException(404, "Resource not found")
+    return row
+
+
+def project(conn, project_id, identity):
+    return one(conn, "SELECT * FROM projects WHERE id=? AND owner=?", project_id, identity)
+
+
+def scoped(conn, table, resource_id, identity):
+    assert table in {"runs", "jobs", "artifacts"}
+    return one(conn, f"SELECT t.* FROM {table} t JOIN projects p ON t.project_id=p.id WHERE t.id=? AND p.owner=?",
+               resource_id, identity)
+
+
+def replay(conn, identity, scope, key, body):
+    fingerprint = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
+    row = conn.execute("SELECT * FROM requests WHERE owner=? AND scope=? AND key=?",
+                       (identity, scope, key)).fetchone()
+    if row and row["fingerprint"] != fingerprint:
+        raise HTTPException(409, "Idempotency key already used with a different body")
+    return (row["resource_id"] if row else None), fingerprint
+
+
+def remember(conn, identity, scope, key, fingerprint, resource_id):
+    conn.execute("INSERT INTO requests VALUES(?,?,?,?,?)", (identity, scope, key, fingerprint, resource_id))
+
+
+def snapshot(conn, row):
+    job = conn.execute("SELECT id FROM jobs WHERE run_id=?", (row["id"],)).fetchone()
+    last = conn.execute("SELECT COALESCE(MAX(id),0) FROM events WHERE run_id=?", (row["id"],)).fetchone()[0]
+    return {
+        "id": row["id"], "project_id": row["project_id"], "thread_id": row["thread_id"],
+        "status": row["status"], "answer": row["answer"], "error": row["error"],
+        "version_id": row["version_id"], "parent_version_id": row["parent_id"],
+        "pending": json.loads(row["pending"]) if row["pending"] else None,
+        "job_id": job["id"] if job else None, "last_event_id": last, "created_at": row["created_at"],
+    }
+
+
+@app.get("/healthz")
+def health():
+    with db() as conn:
+        conn.execute("SELECT 1 FROM projects LIMIT 1").fetchone()
+    return {"status": "ok"}
+
+
+@app.get("/api/capabilities")
+def capabilities(identity: Owner):
+    return {"model_configured": bool(os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")),
+            "templates": ["straight", "T_junction", "Y_junction"],
+            "cad_formats": ["dxf"], "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
+                                                               and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION"))}
+
+
+@app.post("/api/projects", status_code=201)
+def create_project(body: ProjectInput, identity: Owner, key: Key):
+    with db(write=True) as conn:
+        old, fingerprint = replay(conn, identity, "project", key, body)
+        if old:
+            return dict(project(conn, old, identity))
+        project_id = uid()
+        conn.execute("INSERT INTO projects VALUES(?,?,?,?)", (project_id, identity, body.name, now()))
+        remember(conn, identity, "project", key, fingerprint, project_id)
+        return dict(project(conn, project_id, identity))
+
+
+@app.get("/api/projects")
+def projects(identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    with db() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id,name,created_at FROM projects WHERE owner=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (identity, limit, offset))]
+
+
+@app.get("/api/projects/{project_id}/versions")
+def versions(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    with db() as conn:
+        project(conn, project_id, identity)
+        return [{**dict(r), "parameters": json.loads(r["parameters"])} for r in conn.execute(
+            "SELECT * FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (project_id, limit, offset))]
+
+
+@app.get("/api/projects/{project_id}/runs")
+def runs(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    with db() as conn:
+        project(conn, project_id, identity)
+        return [dict(r) | {"parent_version_id": r["parent_id"]} for r in conn.execute(
+            """SELECT id,thread_id,parent_id,version_id,message,answer,status,created_at FROM runs
+               WHERE project_id=? ORDER BY created_at DESC LIMIT ? OFFSET ?""", (project_id, limit, offset))]
+
+
+@app.post("/api/projects/{project_id}/agent-runs", status_code=202)
+def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        scope = f"run:{project_id}"
+        old, fingerprint = replay(conn, identity, scope, key, body)
+        if old:
+            return snapshot(conn, scoped(conn, "runs", old, identity))
+        if not (os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")):
+            raise HTTPException(503, "MODEL_NOT_CONFIGURED")
+        if body.thread_id:
+            thread = one(conn, "SELECT * FROM runs WHERE project_id=? AND thread_id=? ORDER BY created_at DESC LIMIT 1",
+                         project_id, body.thread_id)
+            if thread["status"] not in TERMINAL:
+                raise HTTPException(409, "Previous round is still active")
+        else:
+            thread = None
+        parent = body.parent_version_id or (thread["version_id"] or thread["parent_id"] if thread else None)
+        if parent:
+            one(conn, "SELECT id FROM versions WHERE id=? AND project_id=?", parent, project_id)
+        active = conn.execute("""SELECT COUNT(*) FROM runs r JOIN projects p ON p.id=r.project_id
+                                 WHERE p.owner=? AND r.status IN ('queued','parsing','engineering')""",
+                              (identity,)).fetchone()[0]
+        if active >= 8:
+            raise HTTPException(429, "Too many active runs")
+        run_id = uid()
+        conn.execute("""INSERT INTO runs(id,project_id,thread_id,parent_id,message,status,created_at)
+                        VALUES(?,?,?,?,?,'queued',?)""",
+                     (run_id, project_id, body.thread_id or run_id, parent, body.message, now()))
+        remember(conn, identity, scope, key, fingerprint, run_id)
+        event(conn, run_id, "run.status", status="queued")
+        return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: ID, identity: Owner):
+    with db() as conn:
+        return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.post("/api/projects/{project_id}/design-runs", status_code=202)
+def design_run(project_id: ID, body: Design, identity: Owner, key: Key):
+    pending = {"decision_id": uid(), "parameters": body.model_dump(mode="json"), "preview": preview(body)}
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        scope = f"design:{project_id}"
+        old, fingerprint = replay(conn, identity, scope, key, body)
+        if old:
+            return snapshot(conn, scoped(conn, "runs", old, identity))
+        run_id = uid()
+        conn.execute("""INSERT INTO runs(id,project_id,thread_id,message,status,pending,created_at)
+                        VALUES(?,?,?,?,'awaiting_confirmation',?,?)""",
+                     (run_id, project_id, run_id, "手动提交设计参数", encode(pending), now()))
+        remember(conn, identity, scope, key, fingerprint, run_id)
+        event(conn, run_id, "run.status", status="awaiting_confirmation")
+        event(conn, run_id, "decision.required", **pending)
+        return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.post("/api/runs/{run_id}/decisions")
+def decide(run_id: ID, body: Decision, identity: Owner, key: Key):
+    with db(write=True) as conn:
+        row = scoped(conn, "runs", run_id, identity)
+        scope = f"decision:{run_id}"
+        old, fingerprint = replay(conn, identity, scope, key, body)
+        if old:
+            return snapshot(conn, row)
+        pending = json.loads(row["pending"]) if row["pending"] else {}
+        if row["status"] != "awaiting_confirmation" or body.decision_id != pending.get("decision_id"):
+            raise HTTPException(409, "Decision is no longer pending")
+        remember(conn, identity, scope, key, fingerprint, run_id)
+        if body.decision == "reject":
+            set_run(conn, run_id, "rejected", pending=None)
+        else:
+            if conn.execute("""SELECT COUNT(*) FROM jobs j JOIN projects p ON j.project_id=p.id
+                               WHERE p.owner=? AND j.state IN ('queued','running')""",
+                            (identity,)).fetchone()[0] >= 8:
+                raise HTTPException(429, "Too many engineering jobs")
+            parameters = body.parameters.model_dump(mode="json") if body.parameters else pending["parameters"]
+            version_id, job_id = uid(), uid()
+            conn.execute("INSERT INTO versions VALUES(?,?,?,?,?)",
+                         (version_id, row["project_id"], row["parent_id"], encode(parameters), now()))
+            conn.execute("""INSERT INTO jobs(id,project_id,run_id,version_id,state,stage,created_at)
+                            VALUES(?,?,?,?,'queued','build_cad',?)""",
+                         (job_id, row["project_id"], run_id, version_id, now()))
+            event(conn, run_id, "tool.progress", tool="build_cad", state="queued", job_id=job_id,
+                  version_id=version_id)
+            set_run(conn, run_id, "engineering", pending=None, version_id=version_id)
+        return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.get("/api/runs/{run_id}/events")
+async def events(run_id: ID, request: Request, identity: Owner,
+                 after: int = Query(0, ge=0, le=2**63 - 1), last_event_id: str | None = Header(None)):
+    cursor = after
+    if last_event_id is not None:
+        if not re.fullmatch(r"[0-9]{1,19}", last_event_id) or int(last_event_id) > 2**63 - 1:
+            raise HTTPException(400, "Invalid Last-Event-ID")
+        cursor = max(after, int(last_event_id))
+    with db() as conn:
+        row = scoped(conn, "runs", run_id, identity)
+        if cursor > snapshot(conn, row)["last_event_id"]:
+            raise HTTPException(409, "Refresh the run snapshot")
+
+    async def stream():
+        nonlocal cursor
+        idle = 0
+        while not await request.is_disconnected():
+            with db() as conn:
+                state = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+                batch = conn.execute("SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 100",
+                                     (run_id, cursor)).fetchall()
+            for item in batch:
+                cursor = item["id"]
+                yield f"id: {cursor}\nevent: {item['type']}\ndata: {item['payload']}\n\n"
+            if len(batch) == 100:
+                continue
+            if state in TERMINAL:
+                return
+            idle = 0 if batch else idle + 1
+            if idle == 25:
+                idle = 0
+                yield ": heartbeat\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/simulations/{job_id}")
+def job(job_id: ID, identity: Owner):
+    with db() as conn:
+        row = dict(scoped(conn, "jobs", job_id, identity))
+        row["output"] = json.loads(row["output"]) if row["output"] else None
+        row["artifacts"] = [dict(r) for r in conn.execute(
+            "SELECT id,name,media_type,size,sha256 FROM artifacts WHERE job_id=? ORDER BY name", (job_id,))]
+        return row
+
+
+@app.get("/api/artifacts/{artifact_id}")
+def artifact(artifact_id: ID, identity: Owner):
+    with db() as conn:
+        row = scoped(conn, "artifacts", artifact_id, identity)
+        path = (root() / row["storage_key"]).resolve()
+        if not path.is_relative_to(root() / "jobs" / row["job_id"]) or not path.is_file():
+            raise HTTPException(404, "Artifact unavailable")
+        return FileResponse(path, media_type=row["media_type"], filename=row["name"],
+                            headers={"X-Content-Type-Options": "nosniff"})
