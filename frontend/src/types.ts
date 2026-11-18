@@ -178,3 +178,54 @@ export interface DiffRow {
   to?: string;
   note?: string;
 }
+
+export interface ModelProviderInfo {
+  id: string;
+  name: string;
+  protocol: 'openai' | 'anthropic';
+  base_url: string | null;
+}
+
+export interface ModelConfigPublic {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  temperature: number | null;
+  max_tokens: number;
+  timeout: number;
+  max_retries: number;
+  is_default: boolean;
+  has_api_key: boolean;
+  created_at: string;
+}
+
+export interface ModelConfigInput {
+  name: string;
+  provider: string;
+  model: string;
+  base_url?: string | null;
+  api_key?: string | null;
+  temperature?: number | null;
+  max_tokens?: number;
+  timeout?: number;
+  max_retries?: number;
+}
+
+export type ModelTestResult =
+  | {
+      ok: true;
+      model: string;
+      tool_calling: boolean;
+      latency_ms: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export interface ModelDiscoveryResult {
+  models: Array<{ id: string }>;
+  has_more: boolean;
+}

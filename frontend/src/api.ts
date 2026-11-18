@@ -1,6 +1,11 @@
 import {
   Capabilities,
   Design,
+  ModelConfigInput,
+  ModelConfigPublic,
+  ModelDiscoveryResult,
+  ModelProviderInfo,
+  ModelTestResult,
   ProjectSummary,
   RunRecord,
   RunSnapshot,
@@ -75,7 +80,7 @@ function buildHeaders(extra?: Record<string, string>, idempotencyKey?: string): 
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST';
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     body?: unknown;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -141,12 +146,18 @@ export async function fetchProjectRuns(projectId: string, limit = 50, offset = 0
 
 export async function startAgentRun(
   projectId: string,
-  payload: { message: string; thread_id?: string | null; parent_version_id?: string | null },
+  payload: {
+    message: string;
+    thread_id?: string | null;
+    parent_version_id?: string | null;
+    model_config_id?: string | null;
+  },
   idempotencyKey?: string
 ): Promise<RunSnapshot> {
   const cleanPayload: Record<string, string> = { message: payload.message };
   if (payload.thread_id) cleanPayload.thread_id = payload.thread_id;
   if (payload.parent_version_id) cleanPayload.parent_version_id = payload.parent_version_id;
+  if (payload.model_config_id) cleanPayload.model_config_id = payload.model_config_id;
   return requestJson<RunSnapshot>(`/api/projects/${projectId}/agent-runs`, {
     method: 'POST',
     body: cleanPayload,
@@ -491,4 +502,53 @@ export function computeClientPreview(design: Design): PreviewData {
     { name: 'outlet', center_um: [ol, 0, h / 2], normal: [1, 0, 0], area_um2: ow * h },
   ];
   return { unit: 'um', outline, ports };
+}
+
+/* ---------- Universal Model API Config ---------- */
+
+export async function fetchModelProviders(): Promise<ModelProviderInfo[]> {
+  return requestJson<ModelProviderInfo[]>('/api/model-providers');
+}
+
+export async function fetchModelConfigs(): Promise<ModelConfigPublic[]> {
+  return requestJson<ModelConfigPublic[]>('/api/model-configs');
+}
+
+export async function createModelConfig(payload: ModelConfigInput): Promise<ModelConfigPublic> {
+  return requestJson<ModelConfigPublic>('/api/model-configs', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateModelConfig(
+  configId: string,
+  payload: ModelConfigInput
+): Promise<ModelConfigPublic> {
+  return requestJson<ModelConfigPublic>(`/api/model-configs/${configId}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export async function setDefaultModelConfig(configId: string): Promise<ModelConfigPublic> {
+  return requestJson<ModelConfigPublic>(`/api/model-configs/${configId}/default`, {
+    method: 'POST',
+  });
+}
+
+export async function deleteModelConfig(configId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/api/model-configs/${configId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function testModelConfig(configId: string): Promise<ModelTestResult> {
+  return requestJson<ModelTestResult>(`/api/model-configs/${configId}/test`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchModelConfigModels(configId: string): Promise<ModelDiscoveryResult> {
+  return requestJson<ModelDiscoveryResult>(`/api/model-configs/${configId}/models`);
 }

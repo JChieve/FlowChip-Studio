@@ -15,9 +15,10 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from backend import agent
+from backend import llm
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
-from engineering.cad import preview
+from engineering.cad import freecad_artifacts, preview
 
 LOG = logging.getLogger("flowchip.worker")
 CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
@@ -35,9 +36,10 @@ def process_round(row):
             history = [dict(r) for r in conn.execute(
                 """SELECT message, answer, status FROM runs WHERE project_id=? AND thread_id=? AND id<>?
                    ORDER BY created_at DESC LIMIT 6""", (row["project_id"], row["thread_id"], run_id))][::-1]
-        output = agent.graph.invoke({
-            "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
-        })
+        with llm.use_config(run_model_config(run_id), row["thread_id"]):
+            output = agent.graph.invoke({
+                "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
+            })
         pending = None
         if output.get("proposal"):
             design = Design.model_validate(output["proposal"])
@@ -51,7 +53,7 @@ def process_round(row):
     except Exception as exc:
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
             "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
-        } else "MODEL_REQUEST_FAILED"
+        } else llm.error_code(exc)
         LOG.warning("Agent round %s: %s (%s)", run_id, code, type(exc).__name__)
         with db(write=True) as conn:
             set_run(conn, run_id, "failed", error=code)
@@ -127,7 +129,7 @@ def process_job(job):
             parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
                                                  (job["version_id"],)).fetchone()[0])
         asyncio.run(mcp_build(job_id))
-        items = inspect_artifacts(directory, CAD)
+        items = inspect_artifacts(directory, CAD | freecad_artifacts())
         output["geometry_id"] = job_id
         with db(write=True) as conn:
             register(conn, job, items)
@@ -145,7 +147,8 @@ def process_job(job):
             items = inspect_artifacts(directory, RESULTS)
             output.update(simulation_status="succeeded", result=result)
             try:
-                notes = agent.explain_results(parameters, result["metrics"])
+                with llm.use_config(run_model_config(run_id), run_id):
+                    notes = agent.explain_results(parameters, result["metrics"])
                 (directory / "report.md").write_text(
                     "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                 items += inspect_artifacts(directory, {"report.md": "text/markdown"})
@@ -176,6 +179,16 @@ def process_job(job):
             event(conn, run_id, "tool.progress", tool=stage, state="failed", job_id=job_id, error=code)
             set_run(conn, run_id, "failed", error=code)
             event(conn, run_id, "run.error", code=code)
+
+
+def run_model_config(run_id):
+    with db() as conn:
+        row = conn.execute("SELECT config FROM run_model_configs WHERE run_id=?", (run_id,)).fetchone()
+        if row:
+            return llm.decrypt(row["config"])
+        owner = conn.execute("SELECT p.owner FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?",
+                             (run_id,)).fetchone()
+        return llm.selected_config(conn, owner["owner"]) if owner else None
 
 
 def tick():

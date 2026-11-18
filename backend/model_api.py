@@ -1,0 +1,127 @@
+"""Authenticated per-owner model connection management."""
+import time
+
+import httpx
+from fastapi import Depends, HTTPException
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+
+from backend import llm
+from backend.schema import ID
+from backend.storage import db, now, uid
+
+
+def owned(conn, config_id, identity):
+    row = conn.execute("SELECT * FROM model_configs WHERE id=? AND owner=?", (config_id, identity)).fetchone()
+    if row is None:
+        raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND")
+    return row
+
+
+@tool
+def connection_probe(value: str) -> str:
+    """Check tool calling by providing the value 'ok'."""
+    return value
+
+
+def register_routes(app, owner):
+    @app.get("/api/model-providers")
+    def providers(identity: str = Depends(owner)):
+        return [{"id": key, "name": value[0], "protocol": value[1], "base_url": value[2]}
+                for key, value in llm.PROVIDERS.items()]
+
+    @app.get("/api/model-configs")
+    def configs(identity: str = Depends(owner)):
+        with db() as conn:
+            return [llm.public_config(row) for row in conn.execute(
+                "SELECT * FROM model_configs WHERE owner=? ORDER BY created_at,id", (identity,))]
+
+    @app.post("/api/model-configs", status_code=201)
+    def create(body: llm.ModelConfig, identity: str = Depends(owner)):
+        config = body.private_dict()
+        if not config["api_key"] and body.provider != "ollama":
+            raise HTTPException(422, "API_KEY_REQUIRED")
+        config_id = uid()
+        with db(write=True) as conn:
+            count = conn.execute("SELECT COUNT(*) FROM model_configs WHERE owner=?", (identity,)).fetchone()[0]
+            if count >= 50:
+                raise HTTPException(409, "MODEL_CONFIG_LIMIT_REACHED")
+            conn.execute("INSERT INTO model_configs VALUES(?,?,?,?,?)",
+                         (config_id, identity, llm.encrypt(config), int(count == 0), now()))
+            return llm.public_config(owned(conn, config_id, identity))
+
+    @app.put("/api/model-configs/{config_id}")
+    def update(config_id: ID, body: llm.ModelConfig, identity: str = Depends(owner)):
+        with db(write=True) as conn:
+            row = owned(conn, config_id, identity)
+            previous = llm.decrypt(row["config"])
+            config = body.private_dict()
+            if body.api_key is None:
+                if (config["provider"], config["base_url"]) != (previous["provider"], previous["base_url"]):
+                    raise HTTPException(422, "API_KEY_REQUIRED_FOR_NEW_ENDPOINT")
+                config["api_key"] = previous["api_key"]
+            if not config["api_key"] and config["provider"] != "ollama":
+                raise HTTPException(422, "API_KEY_REQUIRED")
+            conn.execute("UPDATE model_configs SET config=? WHERE id=?", (llm.encrypt(config), config_id))
+            return llm.public_config(owned(conn, config_id, identity))
+
+    @app.post("/api/model-configs/{config_id}/default")
+    def make_default(config_id: ID, identity: str = Depends(owner)):
+        with db(write=True) as conn:
+            owned(conn, config_id, identity)
+            conn.execute("UPDATE model_configs SET is_default=0 WHERE owner=?", (identity,))
+            conn.execute("UPDATE model_configs SET is_default=1 WHERE id=?", (config_id,))
+            return llm.public_config(owned(conn, config_id, identity))
+
+    @app.delete("/api/model-configs/{config_id}")
+    def delete(config_id: ID, identity: str = Depends(owner)):
+        with db(write=True) as conn:
+            row = owned(conn, config_id, identity)
+            conn.execute("DELETE FROM model_configs WHERE id=?", (config_id,))
+            if row["is_default"]:
+                conn.execute("""UPDATE model_configs SET is_default=1 WHERE id=(
+                    SELECT id FROM model_configs WHERE owner=? ORDER BY created_at,id LIMIT 1)""", (identity,))
+        return {"deleted": True}
+
+    @app.post("/api/model-configs/{config_id}/test")
+    def test(config_id: ID, identity: str = Depends(owner)):
+        with db() as conn:
+            config = llm.decrypt(owned(conn, config_id, identity)["config"])
+        started = time.monotonic()
+        try:
+            model = llm.create_model(config).bind_tools([connection_probe], tool_choice="connection_probe")
+            response = model.invoke([HumanMessage(content="Call connection_probe with value 'ok'.")])
+            valid = any(call["name"] == "connection_probe" and call["args"] == {"value": "ok"}
+                        for call in response.tool_calls)
+            if not valid:
+                return {"ok": False, "error": "MODEL_TOOL_CALLING_UNSUPPORTED"}
+            return {"ok": True, "model": config["model"], "tool_calling": True,
+                    "latency_ms": round((time.monotonic() - started) * 1000)}
+        except Exception as exc:
+            return {"ok": False, "error": llm.error_code(exc)}
+
+    @app.get("/api/model-configs/{config_id}/models")
+    def models(config_id: ID, identity: str = Depends(owner)):
+        with db() as conn:
+            config = llm.decrypt(owned(conn, config_id, identity)["config"])
+        anthropic = llm.PROVIDERS[config["provider"]][1] == "anthropic"
+        headers = ({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"} if anthropic else
+                   {"Authorization": "Bearer " + (config["api_key"] or "ollama")})
+        path = "/v1/models" if anthropic else "/models"
+        base_url = config["base_url"]
+        if config["provider"] == "opencode_go" and base_url.endswith("/openai/v1"):
+            base_url = base_url.removesuffix("/openai/v1")
+            path = "/v1/models"
+        headers.update(llm.provider_headers(config))
+        try:
+            with httpx.Client(timeout=config["timeout"], follow_redirects=False) as client:
+                response = client.get(base_url + path, headers=headers)
+                response.raise_for_status()
+                data = response.json()
+            items = data["data"]
+            return {"models": [{"id": item["id"]} for item in items if isinstance(item.get("id"), str)],
+                    "has_more": bool(data.get("has_more", False))}
+        except Exception as exc:
+            # Some compatible services do not implement model discovery; IDs can be configured manually.
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            raise HTTPException(502, "MODEL_LIST_UNAVAILABLE" if status in {404, 405} else llm.error_code(exc)) from None

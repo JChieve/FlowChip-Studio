@@ -43,8 +43,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   simField = 'velocity',
   onChangeSimField,
   simImageUrls,
-  maxVelocityMmS = 12.4,
-  pressureDropPa = 386,
+  maxVelocityMmS = 0,
+  pressureDropPa = 0,
 }) => {
   const [tool, setTool] = useState<'select' | 'pan'>('select');
   const [zoom, setZoom] = useState<number>(100);
@@ -324,22 +324,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         )}
       </div>
 
-      {mode === 'simulation' && simConverged && (
-        <div className="canvas-legend">
-          {simField === 'pressure' ? '压力 (Pa)' : '速度 (mm/s)'}
-          <div className="colorbar"></div>
-          <div className="colorbar-scale">
-            <span>0</span>
-            <span>
-              {simField === 'pressure'
-                ? Math.round(pressureDropPa / 2)
-                : (maxVelocityMmS / 2).toFixed(1)}
-            </span>
-            <span>{simField === 'pressure' ? Math.round(pressureDropPa) : maxVelocityMmS.toFixed(1)}</span>
-          </div>
-        </div>
-      )}
-
       {activeSimImageUrl ? (
         <div
           style={{
@@ -375,96 +359,10 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             ) : (
               renderPolygonOutline()
             )
-          ) : simConverged ? (
-            <>
-              <defs>
-                <clipPath id="chan-sim">
-                  <path d="M70,170 H250 V70 H290 V160 H520 V220 H290 V210 H70 Z" />
-                </clipPath>
-                <linearGradient id="gv1" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stopColor="#1e1b4b" />
-                  <stop offset=".3" stopColor="#1d4ed8" />
-                  <stop offset=".5" stopColor="#06b6d4" />
-                  <stop offset=".7" stopColor="#1d4ed8" />
-                  <stop offset="1" stopColor="#1e1b4b" />
-                </linearGradient>
-                <linearGradient id="gh1" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stopColor="#1e1b4b" />
-                  <stop offset=".3" stopColor="#1d4ed8" />
-                  <stop offset=".5" stopColor="#22d3ee" />
-                  <stop offset=".7" stopColor="#1d4ed8" />
-                  <stop offset="1" stopColor="#1e1b4b" />
-                </linearGradient>
-                <linearGradient id="gv2" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stopColor="#1e1b4b" />
-                  <stop offset=".18" stopColor="#1d4ed8" />
-                  <stop offset=".36" stopColor="#06b6d4" />
-                  <stop offset=".5" stopColor="#fef08a" />
-                  <stop offset=".64" stopColor="#a7f3d0" />
-                  <stop offset=".82" stopColor="#1d4ed8" />
-                  <stop offset="1" stopColor="#1e1b4b" />
-                </linearGradient>
-                <linearGradient id="gp1" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stopColor="#fef08a" />
-                  <stop offset=".35" stopColor="#a7f3d0" />
-                  <stop offset=".65" stopColor="#06b6d4" />
-                  <stop offset=".85" stopColor="#1d4ed8" />
-                  <stop offset="1" stopColor="#1e1b4b" />
-                </linearGradient>
-                <linearGradient id="fadeIn" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stopColor="#1e1b4b" stopOpacity="1" />
-                  <stop offset="1" stopColor="#1e1b4b" stopOpacity="0" />
-                </linearGradient>
-                <radialGradient id="gj" cx=".5" cy=".5" r=".6">
-                  <stop offset="0" stopColor="#06b6d4" />
-                  <stop offset="1" stopColor="#1d4ed8" />
-                </radialGradient>
-              </defs>
-              <g clipPath="url(#chan-sim)">
-                {simField === 'pressure' ? (
-                  <rect x="60" y="60" width="470" height="170" fill="url(#gp1)" />
-                ) : (
-                  <>
-                    <rect x="60" y="170" width="190" height="40" fill="url(#gv1)" />
-                    <rect x="250" y="60" width="40" height="110" fill="url(#gh1)" />
-                    <rect x="250" y="160" width="40" height="60" fill="url(#gj)" />
-                    <rect x="290" y="160" width="240" height="60" fill="url(#gv2)" />
-                    <rect x="290" y="160" width="60" height="60" fill="url(#fadeIn)" opacity=".55" />
-                  </>
-                )}
-                <path className="stream" d="M80,180 H238 C262,180 272,173 300,173 H520" />
-                <path className="stream" d="M80,190 H238 C262,190 276,184 300,184 H520" />
-                <path className="stream" d="M80,200 H238 C262,200 278,196 300,196 H520" />
-                <path className="stream" d="M260,80 V150 C260,200 280,205 300,207 H520" />
-                <path className="stream" d="M270,80 V150 C270,198 286,201 300,202 H520" />
-                <path className="stream" d="M280,80 V150 C280,166 290,166 300,166 H520" />
-              </g>
-              <circle cx="70" cy="190" r="20" fill="#1e1b4b" />
-              <circle cx="270" cy="70" r="20" fill="#1e1b4b" />
-              <circle cx="520" cy="190" r="22" fill="#1e1b4b" />
-              <path
-                d="M70,170 H250 V70 H290 V160 H520 V220 H290 V210 H70 Z"
-                fill="none"
-                stroke="var(--text-3)"
-                strokeWidth="1"
-              />
-              <circle
-                cx="315"
-                cy="214"
-                r={filletRadiusUm > 0 ? 8 : 14}
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth="1.2"
-                strokeDasharray="3 3"
-              />
-              <text className="lbl-text" x="336" y="252" style={{ fill: '#d97706' }}>
-                {filletRadiusUm > 0 ? '回流区已缩小 (-42%)' : '低速回流区'}
-              </text>
-            </>
           ) : (
             <g>
               <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
-                {simStatusText || '当前设计尚未执行或未完成 COMSOL 求解验证，不展示模拟流场数值'}
+                {simConverged ? '仿真图片尚未加载' : simStatusText || '尚未运行仿真'}
               </text>
             </g>
           )}

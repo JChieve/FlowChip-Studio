@@ -36,6 +36,60 @@ api.flowchip.example {
 
 首次服务启动并通过冒烟测试后，可运行 `sh deploy/enable-watchdog.sh`。该脚本只为当前用户追加一条启动检查任务，服务器重启或进程退出后由 cron 恢复服务。
 
+## 通用大模型接入
+
+后端支持按登录身份管理多个模型连接。设计需求解析和仿真报告共用模型工厂。现有 `FLOWCHIP_LLM_KEY` / `DASHSCOPE_API_KEY` 配置继续生效，用户设置默认连接后优先使用用户配置。环境变量 `FLOWCHIP_LLM_PROVIDER` 默认是 `qwen`，可改为供应商目录中的 ID，并同步设置模型名称、密钥和需要的 API 地址。
+
+供应商目录包含 OpenAI、Anthropic Claude、Gemini、通义千问、DeepSeek、Moonshot/Kimi、智谱、豆包、硅基流动、OpenRouter、Azure OpenAI v1、Ollama 和自定义 OpenAI 兼容接口。Claude 使用 Anthropic 原生协议，其余使用 OpenAI Chat Completions 兼容协议。模型名称由用户填写，Azure 填部署名，豆包按账户要求填写模型 ID 或推理接入点。Azure 和自定义服务必须提供 `base_url`。不同地域的百炼、网关和本地服务可覆盖地址。选择的模型需要支持工具调用。
+
+所有接口沿用 `Authorization: Bearer <FlowChip 访问令牌>` 鉴权，连接只对创建者可见。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/model-providers` | 查询供应商、协议和预设地址 |
+| GET | `/api/model-configs` | 查询当前用户的连接 |
+| POST | `/api/model-configs` | 创建连接，首个连接自动成为默认 |
+| PUT | `/api/model-configs/{id}` | 替换连接配置，省略密钥可保留原密钥 |
+| DELETE | `/api/model-configs/{id}` | 删除连接，删除默认连接后选择最早剩余连接 |
+| POST | `/api/model-configs/{id}/default` | 设置默认连接 |
+| POST | `/api/model-configs/{id}/test` | 实际请求模型并验证工具调用 |
+| GET | `/api/model-configs/{id}/models` | 查询上游模型列表 |
+
+创建连接的请求示例（密钥为占位符）：
+
+```json
+{
+  "name": "我的 DeepSeek",
+  "provider": "deepseek",
+  "model": "填写供应商提供的模型 ID",
+  "api_key": "替换为实际密钥",
+  "timeout": 45,
+  "max_retries": 1,
+  "max_tokens": 2000
+}
+```
+
+可选字段 `base_url` 覆盖供应商地址，`temperature` 默认省略以兼容模型自身限制。`timeout` 范围为 1–300 秒，`max_retries` 为 0–3，`max_tokens` 为 1–131072，实际可用范围还取决于模型。Ollama 可省略密钥。PUT 需要完整提交其余配置字段，省略 `api_key` 时保留已有密钥，修改供应商或地址时需要重新提供密钥。
+
+创建 Agent 任务时可传 `model_config_id` 指定连接，否则使用用户默认连接，再回退到环境变量配置。参数示例：
+
+```json
+{
+  "message": "设计一个直通道芯片",
+  "model_config_id": "创建连接返回的32位id"
+}
+```
+
+任务仍通过 `POST /api/projects/{project_id}/agent-runs` 提交，需要原有的 `Idempotency-Key`。提交时将模型配置加密保存到任务中，后续切换、修改或删除连接不影响已提交的 Agent 任务及其仿真分析。手动设计任务也会保存提交时可用的默认模型配置。历史任务没有保存配置时使用当前配置。
+
+连接测试成功返回 `ok: true`、`tool_calling: true` 和延迟，失败返回 `ok: false` 及错误码。测试会产生一次真实模型调用，可能计费。网络可达但不支持工具调用的模型也会测试失败。模型发现依赖上游的模型列表接口，不支持时返回 `MODEL_LIST_UNAVAILABLE`，仍可手动填写模型 ID。Anthropic 列表返回当前页及 `has_more`。
+
+接口只返回 `has_api_key`，密钥及任务配置使用 Fernet 加密保存在 SQLite 中。加密密钥自动写入 `FLOWCHIP_DATA/llm.key`，API 和 Worker 必须共享同一数据目录，备份和恢复时需要同时保留数据库和该文件。Linux 上密钥文件权限为 600，Windows 上文件访问权限由数据目录的 ACL 管理。上游错误会转换为稳定错误码，响应不会转发上游异常原文。
+
+本次实现提供后端接口，可通过 `/docs` 调用和检查请求结构。
+
+OpenCode Go 的供应商 ID 为 `opencode_go`，默认使用 `https://opencode.ai/inference/go/openai/v1`。从模型列表选择 Go 账户可用的模型，或手动填写模型 ID。后端自动发送 `FlowChip-Studio/0.1` 客户端标识和 `x-opencode-session`，同一设计对话复用会话 ID。模型发现使用 `/inference/go/v1/models`。OpenCode Go 面向编码 Agent，其账户是否接受本应用的工程设计请求，以服务端实际响应为准。接口依据 [OpenCode Go 文档](https://opencode.ai/docs/console/go/) 和 [Harnesses 文档](https://opencode.ai/docs/console/harnesses/)。
+
 ## 求解启动器契约
 
 工作站管理员安装可执行启动器，由 Worker 调用 `<executable> <job_directory> <template_version>`，工作目录是单个作业目录。输入为 `geometry.dxf`、`ports.json`、`parameters.json`。启动器负责从部署方配置载入经过验证的 `.mph`，按端口和单位校验边界、调用 COMSOL Batch、终止和清理其子进程、输出结果。退出码非零直接失败。成功必须写出非空的 `solution.mph`、`metrics.csv`、`velocity.png`、`pressure.png`、`streamlines.png` 和 `result.json`；进程标准输出和错误存为 `solver.log`。

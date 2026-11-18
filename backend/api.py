@@ -14,7 +14,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from backend.schema import Decision, Design, ID, ProjectInput, RunInput
 from backend.storage import db, encode, event, init, now, root, set_run, uid
-from engineering.cad import preview
+from engineering.cad import freecad_artifacts, preview
+from backend import llm
+from backend.model_api import register_routes
 
 TERMINAL = {"completed", "failed", "rejected", "needs_input"}
 
@@ -29,7 +31,7 @@ app = FastAPI(title="FlowChip Studio", version="0.1.0", lifespan=lifespan)
 origins = [v.strip() for v in os.getenv("FLOWCHIP_CORS_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"]
 if origins:
     app.add_middleware(CORSMiddleware, allow_origins=origins,
-                       allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type",
+                       allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type",
                        "Idempotency-Key", "Last-Event-ID"])
 
 
@@ -44,6 +46,8 @@ def owner(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBeare
 
 Owner = Annotated[str, Depends(owner)]
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]
+
+register_routes(app, owner)
 
 
 def one(conn, sql, *args):
@@ -97,9 +101,12 @@ def health():
 
 @app.get("/api/capabilities")
 def capabilities(identity: Owner):
-    return {"model_configured": bool(os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")),
+    with db() as conn:
+        configured = llm.selected_config(conn, identity) is not None
+    return {"model_configured": configured,
             "templates": ["straight", "T_junction", "Y_junction"],
-            "cad_formats": ["dxf"], "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
+            "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
+            "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
                                                                and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION"))}
 
 
@@ -149,7 +156,11 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
         old, fingerprint = replay(conn, identity, scope, key, body)
         if old:
             return snapshot(conn, scoped(conn, "runs", old, identity))
-        if not (os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")):
+        try:
+            model_config = llm.selected_config(conn, identity, body.model_config_id)
+        except LookupError:
+            raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND") from None
+        if model_config is None:
             raise HTTPException(503, "MODEL_NOT_CONFIGURED")
         if body.thread_id:
             thread = one(conn, "SELECT * FROM runs WHERE project_id=? AND thread_id=? ORDER BY created_at DESC LIMIT 1",
@@ -170,6 +181,7 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
         conn.execute("""INSERT INTO runs(id,project_id,thread_id,parent_id,message,status,created_at)
                         VALUES(?,?,?,?,?,'queued',?)""",
                      (run_id, project_id, body.thread_id or run_id, parent, body.message, now()))
+        conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
         remember(conn, identity, scope, key, fingerprint, run_id)
         event(conn, run_id, "run.status", status="queued")
         return snapshot(conn, scoped(conn, "runs", run_id, identity))
@@ -194,6 +206,9 @@ def design_run(project_id: ID, body: Design, identity: Owner, key: Key):
         conn.execute("""INSERT INTO runs(id,project_id,thread_id,message,status,pending,created_at)
                         VALUES(?,?,?,?,'awaiting_confirmation',?,?)""",
                      (run_id, project_id, run_id, "手动提交设计参数", encode(pending), now()))
+        model_config = llm.selected_config(conn, identity)
+        if model_config:
+            conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
         remember(conn, identity, scope, key, fingerprint, run_id)
         event(conn, run_id, "run.status", status="awaiting_confirmation")
         event(conn, run_id, "decision.required", **pending)

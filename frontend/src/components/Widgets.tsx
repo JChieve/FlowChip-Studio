@@ -13,10 +13,12 @@ import {
   ShieldCheck,
   AlertCircle,
   Download,
+  Cpu,
 } from 'lucide-react';
 import {
   ArtifactItem,
   DiffRow,
+  ModelConfigPublic,
   ParamRow,
   ToolProgressItem,
 } from '../types';
@@ -83,6 +85,10 @@ export const Composer: React.FC<{
   simEnabled?: boolean;
   onToggleSimEnabled?: () => void;
   onOpenManualDesign?: () => void;
+  modelConfigs?: ModelConfigPublic[];
+  selectedModelConfigId?: string | null;
+  onSelectModelConfig?: (id: string | null) => void;
+  onOpenModelSettings?: () => void;
   autoFocus?: boolean;
 }> = ({
   value,
@@ -94,6 +100,10 @@ export const Composer: React.FC<{
   simEnabled = true,
   onToggleSimEnabled,
   onOpenManualDesign,
+  modelConfigs = [],
+  selectedModelConfigId = null,
+  onSelectModelConfig,
+  onOpenModelSettings,
   autoFocus = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -170,6 +180,34 @@ export const Composer: React.FC<{
             参数化建模
           </button>
         )}
+        {modelConfigs.length > 0 && onSelectModelConfig ? (
+          <label className="chip composer-model-select" title="选择本次对话使用的 LLM 模型">
+            <Cpu className="icon" />
+            <select
+              value={selectedModelConfigId || ''}
+              onChange={(e) => onSelectModelConfig(e.target.value || null)}
+            >
+              <option value="">
+                默认 ({modelConfigs.find((c) => c.is_default)?.model || modelConfigs[0].model})
+              </option>
+              {modelConfigs.map((cfg) => (
+                <option key={cfg.id} value={cfg.id}>
+                  {cfg.name} ({cfg.model})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : onOpenModelSettings ? (
+          <button
+            type="button"
+            className="chip"
+            onClick={onOpenModelSettings}
+            title="配置通用大模型 API 接入"
+          >
+            <Cpu className="icon" />
+            配置模型 API
+          </button>
+        ) : null}
         <button
           type="button"
           className="send"

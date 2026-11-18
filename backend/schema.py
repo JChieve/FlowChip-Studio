@@ -63,6 +63,7 @@ class RunInput(Strict):
     message: str = Field(min_length=1, max_length=5000)
     thread_id: ID | None = None
     parent_version_id: ID | None = None
+    model_config_id: ID | None = None
 
 
 class Decision(Strict):

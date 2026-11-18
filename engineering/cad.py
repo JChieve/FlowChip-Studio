@@ -1,10 +1,30 @@
 import json
+import os
+import subprocess
 from pathlib import Path
 
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 from backend.schema import Design
+
+
+def freecad_artifacts():
+    if os.getenv("FLOWCHIP_FREECAD_PYTHON"):
+        return {"geometry.FCStd": "application/octet-stream", "geometry.step": "model/step"}
+    return {}
+
+
+def export_freecad(target: Path):
+    python = Path(os.environ["FLOWCHIP_FREECAD_PYTHON"])
+    if not python.is_absolute() or not python.is_file():
+        raise ValueError("Configure an absolute FreeCAD Python executable")
+    script = Path(__file__).with_name("freecad_export.py").resolve()
+    env = {name: os.environ[name] for name in ("HOME", "PATH", "SYSTEMROOT") if name in os.environ}
+    env["PYTHONPATH"] = str(python.parent.parent / "lib")
+    subprocess.run([str(python), str(script), str(target.resolve())], cwd=target,
+                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   check=True, timeout=40)
 
 
 def layout(design: Design):

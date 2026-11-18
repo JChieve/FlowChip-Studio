@@ -12,21 +12,21 @@ import {
   Share2,
   Download,
   Maximize2,
-  Copy,
-  RefreshCw,
-  ThumbsUp,
   SquarePen,
   KeyRound,
   Check,
   AlertTriangle,
   Sliders,
   X,
+  Cpu,
 } from 'lucide-react';
 import {
   ArtifactItem,
   Capabilities,
   ChipType,
   Design,
+  ModelConfigPublic,
+  ModelProviderInfo,
   ParamRow,
   PreviewData,
   ProjectSummary,
@@ -43,6 +43,8 @@ import {
   fetchArtifactBlob,
   fetchArtifactJson,
   fetchCapabilities,
+  fetchModelConfigs,
+  fetchModelProviders,
   fetchProjectRuns,
   fetchProjects,
   fetchProjectVersions,
@@ -57,21 +59,21 @@ import {
   subscribeRunEvents,
 } from './api';
 import { ChipCanvas } from './components/ChipCanvas';
+import { MarkdownMessage } from './components/MarkdownMessage';
+import { ModelSettingsPage } from './components/ModelSettingsPage';
 import {
-  ApprovalCard,
   Composer,
   FileRow,
   LogoMark,
   ParamTableCard,
   PipelineStepper,
-  Reasoning,
   ToolCallList,
 } from './components/Widgets';
 
 const ACTIVE_RUN_STORAGE_KEY = 'fc-active-run-id';
 const ACTIVE_PROJECT_STORAGE_KEY = 'fc-active-project-id';
 
-const INITIAL_DEMO_DESIGN_V1: Design = {
+const DEFAULT_DESIGN: Design = {
   chip_type: 'T_junction',
   geometry: {
     unit: 'um',
@@ -83,25 +85,8 @@ const INITIAL_DEMO_DESIGN_V1: Design = {
     outlet_length: 500,
     channel_height: 50,
   },
-  simulation: {
-    physics: 'laminar_flow',
-    study_type: 'stationary',
-    density_kg_m3: 998,
-    dynamic_viscosity_pa_s: 0.001,
-    inlet_flow_ul_min: [2, 4],
-    outlet_pressure_pa: 0,
-  },
+  simulation: null,
 };
-
-const DEMO_HISTORY_ITEMS = [
-  'T 型液滴发生器 · 两相流',
-  'Y 型混合器混合效率优化',
-  '蛇形通道 6 回折 压降分析',
-  '1 分 8 分叉结构流量均匀性',
-  '带圆柱障碍物的微流道',
-  '收缩-扩张通道 剪切应力',
-  '多入口汇流 浓度梯度生成',
-];
 
 function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   const g = design.geometry;
@@ -149,18 +134,17 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
       {
         label: '入口流量',
         value: `${s.inlet_flow_ul_min.join(' / ')} μL/min`,
-        source: '推荐默认值',
-        isMissingOrDefault: true,
+        source: '设计参数',
       },
       {
         label: '流体物性 (ρ / μ)',
         value: `${s.density_kg_m3} kg/m³ · ${s.dynamic_viscosity_pa_s} Pa·s`,
-        source: '材料库 · 20 °C',
+        source: '设计参数',
       },
       {
         label: '仿真类型',
         value: '单相层流 · 稳态',
-        source: isAiProposal ? 'AI 回退' : '手动设定',
+        source: isAiProposal ? 'AI 提议' : '手动设定',
         isAi: isAiProposal,
       }
     );
@@ -189,8 +173,12 @@ export const App: React.FC = () => {
   }, [theme]);
 
   // Layout & View states
-  const [view, setView] = useState<'home' | 'workspace'>(() =>
-    window.location.hash === '#home' ? 'home' : 'workspace'
+  const [view, setView] = useState<'home' | 'workspace' | 'models'>(() =>
+    window.location.hash === '#workspace'
+      ? 'workspace'
+      : window.location.hash === '#models'
+      ? 'models'
+      : 'home'
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [panelHidden, setPanelHidden] = useState(false);
@@ -215,12 +203,18 @@ export const App: React.FC = () => {
   const [showManualModal, setShowManualModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
 
+  // Universal LLM API Config state
+  const [modelProviders, setModelProviders] = useState<ModelProviderInfo[]>([]);
+  const [modelConfigs, setModelConfigs] = useState<ModelConfigPublic[]>([]);
+  const [modelConfigsLoading, setModelConfigsLoading] = useState(false);
+  const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
+
   // Live backend project / run / job / version state
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
     localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY)
   );
-  const [activeProjectName, setActiveProjectName] = useState<string>('T 型液滴发生器');
+  const [activeProjectName, setActiveProjectName] = useState<string>('新项目');
   const [projectVersions, setProjectVersions] = useState<VersionRecord[]>([]);
   const [projectRuns, setProjectRuns] = useState<
     { id: string; message: string; answer: string | null; status: string; created_at: string }[]
@@ -242,23 +236,32 @@ export const App: React.FC = () => {
   // Composer inputs
   const [homeInput, setHomeInput] = useState('');
   const [chatInput, setChatInput] = useState('');
-  const [simEnabled, setSimEnabled] = useState(true);
+  const [simEnabled, setSimEnabled] = useState(false);
 
-  // Prototype interactive state (for the built-in showcase & offline mode)
-  const [demoHistoryIdx, setDemoHistoryIdx] = useState(0);
-  const [v2Decision, setV2Decision] = useState<'pending' | 'approved' | 'rejected'>('pending');
-  const [v2Tools, setV2Tools] = useState<ToolProgressItem[]>([]);
-  const [activeDemoVersion, setActiveDemoVersion] = useState<'v1' | 'v2'>('v1');
-  const [filletRadiusUm, setFilletRadiusUm] = useState<number>(0);
+  const filletRadiusUm = 0;
 
   // Editable Design Parameters in "参数" tab & Manual Design modal
-  const [formDesign, setFormDesign] = useState<Design>(INITIAL_DEMO_DESIGN_V1);
-  const [formFillet, setFormFillet] = useState<number>(20);
+  const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
   const [changedFields, setChangedFields] = useState<Set<string>>(
-    () => new Set(['outlet_width', 'fillet'])
+    () => new Set()
   );
 
   const threadRef = useRef<HTMLDivElement | null>(null);
+
+  const clearWorkspace = useCallback(() => {
+    sseCleanupRef.current?.();
+    setLiveRun(null);
+    setLiveJob(null);
+    setLiveTools([]);
+    setLiveArtifacts([]);
+    setServerPreview(null);
+    setSimImageUrls({});
+    setProjectVersions([]);
+    setProjectRuns([]);
+    setFormDesign(DEFAULT_DESIGN);
+    setChangedFields(new Set());
+    localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
+  }, []);
 
   // Keyboard shortcut: Ctrl/Cmd + K -> Home
   useEffect(() => {
@@ -459,8 +462,20 @@ export const App: React.FC = () => {
     try {
       const caps = await fetchCapabilities();
       setCapabilities(caps);
-      const projs = await fetchProjects();
+      const [projs, providersList, configsList] = await Promise.all([
+        fetchProjects(),
+        fetchModelProviders().catch(() => [] as ModelProviderInfo[]),
+        fetchModelConfigs().catch(() => [] as ModelConfigPublic[]),
+      ]);
       setProjects(projs);
+      if (activeProjectId && !projs.some((item) => item.id === activeProjectId)) {
+        clearWorkspace();
+        setActiveProjectId(null);
+        setActiveProjectName('新项目');
+        localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+      }
+      if (providersList.length > 0) setModelProviders(providersList);
+      setModelConfigs(configsList);
 
       // Restore active project and active run across page refresh
       const savedRunId = localStorage.getItem(ACTIVE_RUN_STORAGE_KEY);
@@ -474,6 +489,7 @@ export const App: React.FC = () => {
           attachRunSSE(snap);
         } catch {
           localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
+          clearWorkspace();
         }
       } else if (projs.length > 0) {
         const pid = activeProjectId && projs.some((p) => p.id === activeProjectId)
@@ -488,7 +504,29 @@ export const App: React.FC = () => {
         setCapabilities(null);
       }
     }
-  }, [activeProjectId, attachRunSSE, syncJobAndProject]);
+  }, [activeProjectId, attachRunSSE, syncJobAndProject, clearWorkspace]);
+
+  const refreshModelConfigs = useCallback(async () => {
+    if (!apiHealthy || !getAuthToken()) return;
+    setModelConfigsLoading(true);
+    try {
+      const [providersList, configsList, caps] = await Promise.all([
+        fetchModelProviders(),
+        fetchModelConfigs(),
+        fetchCapabilities(),
+      ]);
+      setModelProviders(providersList);
+      setModelConfigs(configsList);
+      setCapabilities(caps);
+      setSelectedModelConfigId((prev) =>
+        prev && !configsList.some((c) => c.id === prev) ? null : prev
+      );
+    } catch {
+      // ignore
+    } finally {
+      setModelConfigsLoading(false);
+    }
+  }, [apiHealthy]);
 
   useEffect(() => {
     void probeBackend();
@@ -522,8 +560,8 @@ export const App: React.FC = () => {
     // If connected to backend with valid token
     if (apiHealthy && getAuthToken()) {
       if (capabilities && !capabilities.model_configured) {
-        showToast('后端未配置大模型凭证 (MODEL_NOT_CONFIGURED)，已为你打开手动参数化建模');
-        setShowManualModal(true);
+        showToast('尚未配置大模型 API，请先在「模型与 API 接入」中配置或使用参数化建模');
+        setView('models');
         return;
       }
       setActionBusy(true);
@@ -532,6 +570,8 @@ export const App: React.FC = () => {
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
+        setServerPreview(null);
+        setSimImageUrls({});
         const snap = await startAgentRun(pid, {
           message: clean,
           thread_id:
@@ -540,12 +580,13 @@ export const App: React.FC = () => {
               : undefined,
           parent_version_id:
             liveRun?.version_id || projectVersions[0]?.id || undefined,
+          model_config_id: selectedModelConfigId || undefined,
         });
         attachRunSSE(snap);
       } catch (err) {
         if (err instanceof ApiError && err.detail.includes('MODEL_NOT_CONFIGURED')) {
-          showToast('模型未配置 (MODEL_NOT_CONFIGURED)，请使用参数化建模直接提交');
-          setShowManualModal(true);
+          showToast('模型未配置 (MODEL_NOT_CONFIGURED)，请先配置大模型 API');
+          setView('models');
         } else {
           showToast(err instanceof Error ? err.message : '请求失败');
         }
@@ -555,8 +596,8 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Offline / Prototype demonstration mode
-    showToast('已解析需求并更新结构参数预览');
+    setShowAuthModal(true);
+    showToast('请先连接后端并配置访问令牌');
   };
 
   // Start a manual structured Design run (POST /api/projects/{id}/design-runs)
@@ -571,6 +612,8 @@ export const App: React.FC = () => {
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
+        setServerPreview(null);
+        setSimImageUrls({});
         const snap = await startDesignRun(pid, designToSubmit);
         attachRunSSE(snap);
         showToast('参数已提交，请核对参数确认卡并点击“确认并生成”');
@@ -582,11 +625,8 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Offline mode: update local preview immediately
-    setFormDesign(designToSubmit);
-    setChangedFields(new Set());
-    setActiveTab('preview');
-    showToast('已更新本地二维流道几何预览（配置后端令牌后可调用真实 MCP 出图）');
+    setShowAuthModal(true);
+    showToast('请先连接后端并配置访问令牌');
   };
 
   // Approve or reject a pending backend run decision
@@ -627,150 +667,19 @@ export const App: React.FC = () => {
     }
   };
 
-  // Prototype v2 approval animation (matches design/prototype/app.js)
-  const handleDemoApproveV2 = () => {
-    setV2Decision('approved');
-    setActiveDemoVersion('v2');
-    setFilletRadiusUm(20);
-    setFormDesign((prev) => ({
-      ...prev,
-      geometry: {
-        ...prev.geometry,
-        outlet_width: 120,
-      },
-    }));
-    setV2Tools([
-      {
-        id: 't-cad-v2',
-        tool: 'build_cad',
-        title: '生成 CAD 几何 · v2',
-        meta: 'build_cad → 正在绘制流道轮廓',
-        state: 'running',
-      },
-    ]);
-
-    setTimeout(() => {
-      setV2Tools([
-        {
-          id: 't-cad-v2',
-          tool: 'build_cad',
-          title: '生成 CAD 几何 · v2',
-          meta: 'build_cad → geo_8c21 · DXF / DWG / STEP',
-          state: 'completed',
-          durationText: '1.9 s',
-        },
-        {
-          id: 't-sim-v2',
-          tool: 'submit_simulation',
-          title: 'COMSOL 层流仿真 · v2',
-          meta: 'job_0193 · 网格划分',
-          state: 'running',
-          progressPct: 8,
-        },
-      ]);
-
-      let p = 8;
-      const phases: [number, string][] = [
-        [30, '网格划分'],
-        [70, '求解中 · 迭代 12/40'],
-        [95, '求解中 · 残差 1e-6'],
-        [100, '导出结果'],
-      ];
-      const timer = setInterval(() => {
-        p = Math.min(100, p + 8);
-        const ph = phases.find(([lim]) => p <= lim) || phases[phases.length - 1];
-        setV2Tools((curr) =>
-          curr.map((item) =>
-            item.id === 't-sim-v2'
-              ? p >= 100
-                ? {
-                    ...item,
-                    meta: 'job_0193 · 192,410 单元 · 已收敛',
-                    state: 'completed',
-                    durationText: '1 分 42 秒',
-                    progressPct: 100,
-                  }
-                : {
-                    ...item,
-                    meta: `job_0193 · ${ph[1]}`,
-                    progressPct: p,
-                  }
-              : item
-          )
-        );
-        if (p >= 100) clearInterval(timer);
-      }, 180);
-    }, 900);
-
-    setTimeout(() => {
-      threadRef.current?.scrollTo({ top: 1e6, behavior: 'smooth' });
-    }, 100);
-  };
-
-  // Handle artifact download (authenticated Blob download for real backend, or generated file in demo)
+  // Download only artifacts registered by the backend.
   const handleDownloadArtifact = async (art: ArtifactItem) => {
-    if (liveRun && art.id && !art.id.startsWith('demo-')) {
-      try {
-        const blob = await fetchArtifactBlob(art.id);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = art.name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        showToast(`已下载 ${art.name}`);
-        return;
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : '下载失败');
-        return;
-      }
+    try {
+      const blob = await fetchArtifactBlob(art.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = art.name;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '下载失败');
     }
-
-    // Generate valid local file for demo download
-    const preview = computeClientPreview(formDesign);
-    let content = '';
-    let mime = 'text/plain;charset=utf-8';
-    if (art.name.endsWith('.dxf')) {
-      const dxfLines = [
-        '0', 'SECTION', '2', 'HEADER', '9', '$ACADVER', '1', 'AC1015',
-        '9', '$INSUNITS', '70', '13', '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES',
-        '0', 'LWPOLYLINE', '100', 'AcDbEntity', '8', '0', '100', 'AcDbPolyline',
-        '90', String(preview.outline.length), '70', '1',
-      ];
-      for (const [x, y] of preview.outline) {
-        dxfLines.push('10', x.toFixed(6), '20', y.toFixed(6));
-      }
-      dxfLines.push('0', 'ENDSEC', '0', 'EOF');
-      content = dxfLines.join('\n') + '\n';
-      mime = 'application/dxf';
-    } else if (art.name.endsWith('.csv')) {
-      content = 'x_um,y_um,z_um,velocity_mm_s,pressure_pa\n0,0,25,12.4,386\n250,0,25,10.8,210\n500,0,25,8.2,0\n';
-      mime = 'text/csv';
-    } else {
-      content = JSON.stringify(
-        {
-          project: activeProjectName,
-          version: activeDemoVersion,
-          design: formDesign,
-          preview,
-        },
-        null,
-        2
-      );
-      mime = 'application/json';
-    }
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = art.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    showToast(`已导出 ${art.name}`);
   };
 
   // Compute PipelineStepper stage (0..4)
@@ -794,13 +703,7 @@ export const App: React.FC = () => {
           return { index: liveRun.version_id ? 3 : 0, hasError: true };
       }
     }
-    if (v2Decision === 'approved') {
-      const simRunning = v2Tools.some((t) => t.id === 't-sim-v2' && t.state === 'running');
-      const cadRunning = v2Tools.some((t) => t.id === 't-cad-v2' && t.state === 'running');
-      if (cadRunning) return { index: 2, hasError: false };
-      if (simRunning) return { index: 3, hasError: false };
-    }
-    return { index: 4, hasError: false };
+    return { index: 0, hasError: false };
   };
 
   const pipelineState = computePipelineStage();
@@ -815,7 +718,7 @@ export const App: React.FC = () => {
   const liveSimStatus = liveJob?.output?.simulation_status;
   const simConverged = isLiveMode
     ? liveSimStatus === 'succeeded' && liveJob?.output?.result?.converged === true
-    : true;
+    : false;
   const simStatusText = isLiveMode
     ? liveSimStatus === 'not_requested'
       ? '仅生成 CAD（未请求仿真）'
@@ -826,22 +729,14 @@ export const App: React.FC = () => {
       : liveRun?.status === 'engineering'
       ? '工程任务运行中…'
       : '尚未完成求解验证'
-    : undefined;
+    : '尚未运行仿真';
 
   const liveMetrics = liveJob?.output?.result?.metrics;
-  const displayMaxVelMmS = liveMetrics
-    ? Number((liveMetrics.max_velocity_m_s * 1000).toFixed(2))
-    : activeDemoVersion === 'v2'
-    ? 14.8
-    : 12.4;
-  const displayPressureDropPa = liveMetrics
-    ? Number(liveMetrics.pressure_drop_pa.toFixed(1))
-    : activeDemoVersion === 'v2'
-    ? 455
-    : 386;
-  const displayMassErrPct = liveMetrics
-    ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3))
-    : 0.12;
+  const displayMaxVelMmS = liveMetrics ? Number((liveMetrics.max_velocity_m_s * 1000).toFixed(2)) : 0;
+  const displayPressureDropPa = liveMetrics ? Number(liveMetrics.pressure_drop_pa.toFixed(1)) : 0;
+  const displayMassErrPct = liveMetrics ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3)) : 0;
+  const hasDesign = Boolean(liveRun?.pending || projectVersions.length || serverPreview);
+  const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
 
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -868,8 +763,10 @@ export const App: React.FC = () => {
             type="button"
             className="new-chat"
             onClick={() => {
-              setLiveRun(null);
-              localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
+              clearWorkspace();
+              setActiveProjectId(null);
+              setActiveProjectName('新项目');
+              localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
               setView('home');
             }}
           >
@@ -895,7 +792,7 @@ export const App: React.FC = () => {
           >
             <Folder className="icon" />
             我的项目
-            <span className="count">{projects.length || 12}</span>
+            <span className="count">{projects.length}</span>
           </button>
           <button
             type="button"
@@ -931,6 +828,24 @@ export const App: React.FC = () => {
             <FlaskConical className="icon" />
             手动参数联调
           </button>
+          <button
+            type="button"
+            className={`nav-item ${view === 'models' ? 'active' : ''}`}
+            onClick={() => {
+              setView('models');
+              void refreshModelConfigs();
+            }}
+          >
+            <Cpu className="icon" />
+            模型与 API 接入
+            <span className="count">
+              {modelConfigs.length > 0
+                ? `${modelConfigs.length} 个`
+                : capabilities?.model_configured
+                ? '环境变量'
+                : '未配置'}
+            </span>
+          </button>
         </nav>
 
         <div className="section-label">
@@ -949,52 +864,21 @@ export const App: React.FC = () => {
                   type="button"
                   className={`history-item ${activeProjectId === proj.id ? 'active' : ''}`}
                   onClick={() => {
+                    clearWorkspace();
                     setActiveProjectId(proj.id);
                     setActiveProjectName(proj.name);
                     localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
                     setView('workspace');
                     void syncJobAndProject(null, proj.id);
+                    void fetchProjectRuns(proj.id).then(async (runs) => {
+                      if (runs.length > 0) attachRunSSE(await fetchRunSnapshot(runs[0].id));
+                    }).catch(() => showToast('加载项目记录失败'));
                   }}
                 >
                   <span>{proj.name}</span>
                 </button>
               ))
-            : DEMO_HISTORY_ITEMS.map((item, idx) => (
-                <button
-                  key={item}
-                  type="button"
-                  className={`history-item ${demoHistoryIdx === idx ? 'active' : ''}`}
-                  onClick={() => {
-                    setDemoHistoryIdx(idx);
-                    setActiveProjectName(item.split(' · ')[0]);
-                    setView('workspace');
-                    if (idx === 1) {
-                      setFormDesign({
-                        ...INITIAL_DEMO_DESIGN_V1,
-                        chip_type: 'Y_junction',
-                      });
-                    } else if (idx === 2) {
-                      setFormDesign({
-                        ...INITIAL_DEMO_DESIGN_V1,
-                        chip_type: 'straight',
-                        geometry: {
-                          ...INITIAL_DEMO_DESIGN_V1.geometry,
-                          continuous_channel_width: 150,
-                          outlet_width: 150,
-                        },
-                        simulation: {
-                          ...INITIAL_DEMO_DESIGN_V1.simulation!,
-                          inlet_flow_ul_min: [4],
-                        },
-                      });
-                    } else {
-                      setFormDesign(INITIAL_DEMO_DESIGN_V1);
-                    }
-                  }}
-                >
-                  <span>{item}</span>
-                </button>
-              ))}
+            : <div className="subtle" style={{ padding: 16 }}>暂无项目</div>}
         </div>
 
         <div className="sidebar-foot">
@@ -1021,11 +905,11 @@ export const App: React.FC = () => {
             />
           </button>
           <div className="user">
-            <span className="avatar">林</span>
+            <span className="avatar">用</span>
             <div className="user-meta">
-              <div className="user-name">林知远</div>
+              <div className="user-name">当前用户</div>
               <div className="user-plan">
-                微流控实验室 · {apiHealthy ? '后端已连接' : '本地演示模式'}
+                {apiHealthy && getAuthToken() ? '已配置后端访问' : '等待连接后端'}
               </div>
             </div>
             <button
@@ -1062,7 +946,7 @@ export const App: React.FC = () => {
               <span className="badge" style={{ marginLeft: 6 }}>
                 {liveRun?.version_id
                   ? `ver_${liveRun.version_id.slice(0, 6)}`
-                  : activeDemoVersion}
+                  : '尚未生成版本'}
               </span>
             </div>
           )}
@@ -1100,13 +984,11 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() =>
-                    handleDownloadArtifact({
-                      id: 'demo-report',
-                      name: `设计与仿真报告_${activeDemoVersion}.json`,
-                      media_type: 'application/json',
-                    })
-                  }
+                  disabled={!liveArtifacts.some((art) => art.name === 'report.md')}
+                  onClick={() => {
+                    const report = liveArtifacts.find((art) => art.name === 'report.md');
+                    if (report) void handleDownloadArtifact(report);
+                  }}
                 >
                   <Download className="icon" />
                   导出报告
@@ -1130,11 +1012,17 @@ export const App: React.FC = () => {
             <div className="home-inner fade-in">
               <div className="home-eyebrow">
                 <span className="badge badge-accent">新</span>
-                单相层流自动仿真已上线 · COMSOL 6.4
+                {capabilities?.solver_configured ? '求解器已配置' : 'CAD 结构设计'}
                 {capabilities && !capabilities.model_configured && (
-                  <span className="badge badge-warning" style={{ marginLeft: 4 }}>
-                    LLM 未配置 · 可用参数化建模
-                  </span>
+                  <button
+                    type="button"
+                    className="badge badge-warning"
+                    style={{ marginLeft: 4, cursor: 'pointer', border: 'none' }}
+                    onClick={() => setView('models')}
+                    title="点击前往配置大模型 API"
+                  >
+                    LLM 未配置 · 点击接入
+                  </button>
                 )}
               </div>
               <h1>今天想设计什么芯片？</h1>
@@ -1150,115 +1038,30 @@ export const App: React.FC = () => {
                 simEnabled={simEnabled}
                 onToggleSimEnabled={() => setSimEnabled((v) => !v)}
                 onOpenManualDesign={() => setShowManualModal(true)}
+                modelConfigs={modelConfigs}
+                selectedModelConfigId={selectedModelConfigId}
+                onSelectModelConfig={setSelectedModelConfigId}
+                onOpenModelSettings={() => setView('models')}
                 autoFocus
                 placeholder="例如：设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm…"
               />
 
-              <div className="templates">
-                <button
-                  type="button"
-                  className="tpl"
-                  onClick={() =>
-                    setHomeInput(
-                      '帮我设计一个 T 型液滴微流控芯片，水相入口宽度 100 μm，油相入口宽度 100 μm，出口宽度 150 μm，通道高度 50 μm。'
-                    )
-                  }
-                >
-                  <div className="tpl-thumb">
-                    <svg viewBox="0 0 80 40">
-                      <path
-                        d="M4 20h70M38 4v16"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                        fill="none"
-                      />
-                    </svg>
-                  </div>
-                  <div className="tpl-name">T 型液滴发生器</div>
-                  <div className="tpl-desc">两相流 · 液滴生成</div>
-                </button>
-
-                <button
-                  type="button"
-                  className="tpl"
-                  onClick={() =>
-                    setHomeInput(
-                      '设计一个 Y 型混合器，两个入口夹角 60°，宽度 200 μm，评估出口混合均匀度。'
-                    )
-                  }
-                >
-                  <div className="tpl-thumb">
-                    <svg viewBox="0 0 80 40">
-                      <path
-                        d="M6 6l28 14M6 34l28-14M34 20h40"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                        strokeLinecap="round"
-                        fill="none"
-                      />
-                    </svg>
-                  </div>
-                  <div className="tpl-name">Y 型混合器</div>
-                  <div className="tpl-desc">层流 · 扩散混合</div>
-                </button>
-
-                <button
-                  type="button"
-                  className="tpl"
-                  onClick={() =>
-                    setHomeInput(
-                      '只生成CAD。直通道总长2000微米，宽100微米，高50微米，入口和出口各一段且等长。'
-                    )
-                  }
-                >
-                  <div className="tpl-thumb">
-                    <svg viewBox="0 0 80 40">
-                      <path
-                        d="M4 8h14v24h14V8h14v24h14V8h14"
-                        stroke="currentColor"
-                        strokeWidth="3.5"
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                        fill="none"
-                      />
-                    </svg>
-                  </div>
-                  <div className="tpl-name">蛇形 / 直通道</div>
-                  <div className="tpl-desc">压降 · 停留时间</div>
-                </button>
-
-                <button
-                  type="button"
-                  className="tpl"
-                  onClick={() =>
-                    setHomeInput(
-                      '设计一个 1 分 4 的二级分叉结构，评估各出口流量分配均匀性。'
-                    )
-                  }
-                >
-                  <div className="tpl-thumb">
-                    <svg viewBox="0 0 80 40">
-                      <path
-                        d="M4 20h18M22 20l14-10M22 20l14 10M36 10h8l12-5M44 10l12 5M36 30h8l12-5M44 30l12 5"
-                        stroke="currentColor"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        fill="none"
-                      />
-                    </svg>
-                  </div>
-                  <div className="tpl-name">分叉结构</div>
-                  <div className="tpl-desc">流量分配均匀性</div>
-                </button>
-              </div>
-
               <div className="home-foot">
-                所有物理结果均经 COMSOL 实际求解验证，AI 不会将未收敛结果标记为有效。
+                仿真需要已配置的求解器，结果通过验证后显示。
               </div>
             </div>
           </section>
+        ) : view === 'models' ? (
+          <ModelSettingsPage
+            providers={modelProviders}
+            configs={modelConfigs}
+            loading={modelConfigsLoading}
+            apiHealthy={apiHealthy}
+            hasAuthToken={Boolean(getAuthToken())}
+            onRefresh={refreshModelConfigs}
+            onOpenAuthModal={() => setShowAuthModal(true)}
+            onShowToast={showToast}
+          />
         ) : (
           /* ================= Workspace (Chat + Artifact Panel) ================= */
           <section
@@ -1286,7 +1089,7 @@ export const App: React.FC = () => {
                                   <LogoMark />
                                 </div>
                                 <div className="msg-body">
-                                  <p>{r.answer}</p>
+                                  <MarkdownMessage content={r.answer} />
                                 </div>
                               </div>
                             )}
@@ -1303,14 +1106,16 @@ export const App: React.FC = () => {
                           <LogoMark />
                         </div>
                         <div className="msg-body">
-                          <p>
-                            {liveRun.answer ||
+                          <MarkdownMessage
+                            content={
+                              liveRun.answer ||
                               (liveRun.status === 'queued' || liveRun.status === 'parsing'
                                 ? '正在解析设计需求并校验拓扑约束…'
-                                : '已整理出结构化设计参数，请核对后确认：')}
-                          </p>
+                                : '已整理出结构化设计参数，请核对后确认：')
+                            }
+                          />
 
-                          {(liveRun.pending || formDesign) && (
+                          {(liveRun.pending || liveRun.version_id) && (
                             <ParamTableCard
                               title="结构参数表"
                               versionBadge={
@@ -1399,173 +1204,22 @@ export const App: React.FC = () => {
                               <div className="card-title" style={{ marginBottom: 6 }}>
                                 AI 仿真结果解读（待复算验证）
                               </div>
-                              <p style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                                {liveJob.output.analysis}
-                              </p>
+                              <MarkdownMessage
+                                content={liveJob.output.analysis}
+                                className="md-analysis"
+                              />
                             </div>
                           )}
                         </div>
                       </div>
                     </>
                   ) : (
-                    /* ---------- Prototype Showcase Thread ---------- */
-                    <>
-                      <div className="msg-user">
-                        帮我设计一个 T 型液滴微流控芯片，水相入口宽度为 100 μm，油相入口宽度为 100 μm，出口宽度为 150 μm，通道高度为 50 μm，要求能够进行两相流仿真。
+                    <div className="msg-agent">
+                      <div className="agent-avatar"><LogoMark /></div>
+                      <div className="msg-body">
+                        <p>暂无设计记录。输入芯片需求，或提交结构参数开始设计。</p>
                       </div>
-
-                      {/* Agent: 解析 + 参数确认 */}
-                      <div className="msg-agent">
-                        <div className="agent-avatar">
-                          <LogoMark />
-                        </div>
-                        <div className="msg-body">
-                          <Reasoning
-                            summary="已解析需求 · 用时 3.2 秒"
-                            steps={[
-                              <>
-                                识别芯片类型：T 型液滴发生器（模板{' '}
-                                <span className="mono">T_junction@1.3</span>）
-                              </>,
-                              <>提取 4 个几何参数，单位统一为 μm</>,
-                              <>识别仿真目标：两相流 —— 当前阶段尚未开放，回退为单相层流</>,
-                              <>检查必填项：缺少入口流量，已使用推荐默认值并标注</>,
-                            ]}
-                          />
-
-                          <p>
-                            我已整理出结构参数。两相流仿真将在第二阶段开放，本次先用
-                            <strong>单相层流</strong>
-                            验证流道的流量分配与压降。请确认以下参数：
-                          </p>
-
-                          <ParamTableCard
-                            title="结构参数表"
-                            versionBadge="v1"
-                            status="confirmed"
-                            decidedText="你于 16:02 确认"
-                            rows={[
-                              { label: '芯片类型', value: 'T 型液滴发生器', source: 'AI 识别', isAi: true },
-                              { label: '水相入口宽度', value: '100 μm', source: '用户输入' },
-                              { label: '油相入口宽度', value: '100 μm', source: '用户输入' },
-                              { label: '出口宽度', value: '150 μm', source: '用户输入' },
-                              { label: '通道高度', value: '50 μm', source: '用户输入' },
-                              {
-                                label: '入口流量（A / B）',
-                                value: '2 / 4 μL/min',
-                                source: '推荐默认值',
-                                isMissingOrDefault: true,
-                              },
-                              {
-                                label: '仿真类型',
-                                value: '单相层流 · 稳态',
-                                source: 'AI 回退',
-                                isAi: true,
-                              },
-                            ]}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Agent: 工具执行 + 结果 + v2 优化建议审批卡 */}
-                      <div className="msg-agent">
-                        <div className="agent-avatar">
-                          <LogoMark />
-                        </div>
-                        <div className="msg-body">
-                          <ToolCallList
-                            items={[
-                              {
-                                id: 't-cad-v1',
-                                tool: 'build_cad',
-                                title: '生成 CAD 几何',
-                                meta: 'build_cad → geo_7f3a · DXF / DWG / STEP',
-                                state: 'completed',
-                                durationText: '2.1 s',
-                              },
-                              {
-                                id: 't-sim-v1',
-                                tool: 'submit_simulation',
-                                title: 'COMSOL 层流仿真',
-                                meta: 'job_0192 · 184,326 单元 · 已收敛',
-                                state: 'completed',
-                                durationText: '1 分 48 秒',
-                              },
-                            ]}
-                          />
-
-                          <p>仿真已完成并通过流量守恒检查（误差 0.12%）。关键结果：</p>
-
-                          <div className="inline-metrics">
-                            <div>
-                              <div className="im-k">最大流速</div>
-                              <div className="im-v">
-                                12.4<small>mm/s</small>
-                              </div>
-                            </div>
-                            <div>
-                              <div className="im-k">入口-出口压降</div>
-                              <div className="im-v">
-                                386<small>Pa</small>
-                              </div>
-                            </div>
-                            <div>
-                              <div className="im-k">雷诺数</div>
-                              <div className="im-v">0.82</div>
-                            </div>
-                          </div>
-
-                          <p>
-                            交汇处下游约 120 μm 范围内存在低速回流区，可能影响后续液滴断裂的稳定性。如需在两相流阶段获得更规则的液滴，建议收窄出口以提高剪切：
-                          </p>
-
-                          <ApprovalCard
-                            title="优化建议 · 生成 v2"
-                            status={v2Decision}
-                            diffs={[
-                              { key: '出口宽度', from: '150 μm', to: '120 μm' },
-                              { key: '交汇圆角', from: '0 μm', to: '20 μm' },
-                              {
-                                key: '预计影响',
-                                note: '压降约 +18%，回流区缩小，结果需仿真验证',
-                              },
-                            ]}
-                            onApprove={handleDemoApproveV2}
-                            onReject={() => setV2Decision('rejected')}
-                            onEdit={() => setActiveTab('params')}
-                          />
-
-                          <ToolCallList items={v2Tools} />
-
-                          <div className="msg-actions">
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-icon btn-sm"
-                              title="复制"
-                              onClick={() => showToast('已复制回复内容')}
-                            >
-                              <Copy className="icon icon-sm" />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-icon btn-sm"
-                              title="重新生成"
-                              onClick={() => showToast('已触发重新推理')}
-                            >
-                              <RefreshCw className="icon icon-sm" />
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-icon btn-sm"
-                              title="有帮助"
-                              onClick={() => showToast('感谢反馈')}
-                            >
-                              <ThumbsUp className="icon icon-sm" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1575,23 +1229,6 @@ export const App: React.FC = () => {
                   className="suggestions"
                   style={{ maxWidth: 'var(--chat-max)', margin: '0 auto 10px' }}
                 >
-                  <button
-                    type="button"
-                    className="chip"
-                    onClick={() => {
-                      setActiveTab('sim');
-                      showToast('已切换到仿真结果视图');
-                    }}
-                  >
-                    对比 v1 与 v2 的速度场
-                  </button>
-                  <button
-                    type="button"
-                    className="chip"
-                    onClick={() => setChatInput('希望提高两个入口流体的混合均匀程度，保持总压降不超过 500 Pa。')}
-                  >
-                    提高两相混合均匀度
-                  </button>
                   <button
                     type="button"
                     className="chip"
@@ -1609,6 +1246,10 @@ export const App: React.FC = () => {
                   simEnabled={simEnabled}
                   onToggleSimEnabled={() => setSimEnabled((v) => !v)}
                   onOpenManualDesign={() => setShowManualModal(true)}
+                  modelConfigs={modelConfigs}
+                  selectedModelConfigId={selectedModelConfigId}
+                  onSelectModelConfig={setSelectedModelConfigId}
+                  onOpenModelSettings={() => setView('models')}
                 />
                 <div className="disclaimer">
                   AI 建议须经仿真验证。物理参数来源可在“参数”面板中追溯。
@@ -1666,13 +1307,10 @@ export const App: React.FC = () => {
                     type="button"
                     className="btn btn-ghost btn-icon"
                     title="下载 DXF 几何文件"
+                    disabled={!liveArtifacts.some((art) => art.name.endsWith('.dxf'))}
                     onClick={() => {
-                      const dxfArt = liveArtifacts.find((a) => a.name.endsWith('.dxf')) || {
-                        id: 'demo-dxf',
-                        name: `t_junction_${activeDemoVersion}.dxf`,
-                        media_type: 'application/dxf',
-                      };
-                      void handleDownloadArtifact(dxfArt);
+                      const dxfArt = liveArtifacts.find((art) => art.name.endsWith('.dxf'));
+                      if (dxfArt) void handleDownloadArtifact(dxfArt);
                     }}
                   >
                     <Download className="icon" />
@@ -1692,21 +1330,15 @@ export const App: React.FC = () => {
                 {/* 1. 二维预览 Tab */}
                 {activeTab === 'preview' && (
                   <div className="pane">
-                    <ChipCanvas
+                    {hasDesign ? <ChipCanvas
                       mode="preview"
                       design={formDesign}
                       previewData={activePreviewData}
                       preferServerOutline={hasServerPreview}
-                      versionLabel={
-                        liveRun?.version_id
-                          ? `ver_${liveRun.version_id.slice(0, 6)}`
-                          : `${activeDemoVersion} · ${
-                              activeDemoVersion === 'v2' ? 'geo_8c21' : 'geo_7f3a'
-                            }`
-                      }
+                      versionLabel={versionLabel}
                       geometryId={liveJob?.output?.geometry_id}
                       filletRadiusUm={filletRadiusUm}
-                    />
+                    /> : <div className="pane-section subtle">提交并确认设计参数后显示二维预览。</div>}
                   </div>
                 )}
 
@@ -1717,7 +1349,7 @@ export const App: React.FC = () => {
                       mode="simulation"
                       design={formDesign}
                       previewData={activePreviewData}
-                      versionLabel={activeDemoVersion}
+                      versionLabel={versionLabel}
                       filletRadiusUm={filletRadiusUm}
                       simConverged={simConverged}
                       simStatusText={simStatusText}
@@ -1731,7 +1363,7 @@ export const App: React.FC = () => {
                       <div className="pane-section-title">
                         <span>关键指标</span>
                         <span className="mono subtle">
-                          {liveJob?.id ? `job_${liveJob.id.slice(0, 8)}` : activeDemoVersion === 'v2' ? 'job_0193' : 'job_0192'}
+                          {liveJob?.id ? `job_${liveJob.id.slice(0, 8)}` : '暂无任务'}
                         </span>
                       </div>
                       {simConverged ? (
@@ -1751,29 +1383,10 @@ export const App: React.FC = () => {
                             </div>
                           </div>
                           <div className="metric">
-                            <div className="im-k">最大壁面剪切</div>
-                            <div className="im-v">
-                              {activeDemoVersion === 'v2' ? '2.14' : '1.86'}
-                              <small>Pa</small>
-                            </div>
-                          </div>
-                          <div className="metric">
                             <div className="im-k">流量守恒误差</div>
                             <div className="im-v">
                               {displayMassErrPct}
                               <small>%</small>
-                            </div>
-                          </div>
-                          <div className="metric">
-                            <div className="im-k">网格单元</div>
-                            <div className="im-v">
-                              {activeDemoVersion === 'v2' ? '192k' : '184k'}
-                            </div>
-                          </div>
-                          <div className="metric">
-                            <div className="im-k">求解耗时</div>
-                            <div className="im-v">
-                              {activeDemoVersion === 'v2' ? '1:42' : '1:48'}
                             </div>
                           </div>
                         </div>
@@ -1964,25 +1577,6 @@ export const App: React.FC = () => {
                           </label>
                         </div>
 
-                        <div className="field">
-                          <div className="field-label">
-                            交汇圆角
-                            <span className="src-tag ai">AI 建议 · v2</span>
-                          </div>
-                          <label className={`input ${changedFields.has('fillet') ? 'changed' : ''}`}>
-                            <input
-                              type="number"
-                              value={formFillet}
-                              onChange={(e) => {
-                                const val = Number(e.target.value) || 0;
-                                setChangedFields((s) => new Set(s).add('fillet'));
-                                setFormFillet(val);
-                                setFilletRadiusUm(val);
-                              }}
-                            />
-                            <span className="unit">μm</span>
-                          </label>
-                        </div>
                       </div>
 
                       <div>
@@ -2103,9 +1697,7 @@ export const App: React.FC = () => {
                           type="button"
                           className="btn btn-ghost"
                           onClick={() => {
-                            setFormDesign(INITIAL_DEMO_DESIGN_V1);
-                            setFormFillet(0);
-                            setFilletRadiusUm(0);
+                            setFormDesign(DEFAULT_DESIGN);
                             setChangedFields(new Set());
                             showToast('已恢复初始参数');
                           }}
@@ -2155,65 +1747,7 @@ export const App: React.FC = () => {
                         </>
                       ) : (
                         <>
-                          <div className="pane-section-title" style={{ padding: '8px 10px 0' }}>
-                            {activeDemoVersion} · 6 个文件
-                          </div>
-                          {[
-                            {
-                              id: 'demo-dxf',
-                              name: `t_junction_${activeDemoVersion}.dxf`,
-                              media_type: 'application/dxf',
-                              desc: '二维闭合轮廓 · 48 KB',
-                              extLabel: 'DXF',
-                              category: 'cad' as const,
-                            },
-                            {
-                              id: 'demo-dwg',
-                              name: `t_junction_${activeDemoVersion}.dwg`,
-                              media_type: 'application/acad',
-                              desc: '含图层与标注 · 112 KB',
-                              extLabel: 'DWG',
-                              category: 'cad' as const,
-                            },
-                            {
-                              id: 'demo-step',
-                              name: `fluid_domain_${activeDemoVersion}.step`,
-                              media_type: 'application/step',
-                              desc: '三维流体域 · 236 KB',
-                              extLabel: 'STEP',
-                              category: 'cad' as const,
-                            },
-                            {
-                              id: 'demo-mph',
-                              name: `${activeDemoVersion === 'v2' ? 'job_0193' : 'job_0192'}.mph`,
-                              media_type: 'application/octet-stream',
-                              desc: 'COMSOL 模型 · 18.4 MB',
-                              extLabel: 'MPH',
-                              category: 'sim' as const,
-                            },
-                            {
-                              id: 'demo-csv',
-                              name: 'velocity_pressure.csv',
-                              media_type: 'text/csv',
-                              desc: '截面数据 · 1.2 MB',
-                              extLabel: 'CSV',
-                              category: 'sim' as const,
-                            },
-                            {
-                              id: 'demo-pdf',
-                              name: `设计与仿真报告_${activeDemoVersion}.pdf`,
-                              media_type: 'application/pdf',
-                              desc: '自动生成 · 2.6 MB',
-                              extLabel: 'PDF',
-                              category: 'doc' as const,
-                            },
-                          ].map((f) => (
-                            <FileRow
-                              key={f.id}
-                              artifact={f}
-                              onDownload={handleDownloadArtifact}
-                            />
-                          ))}
+                          <div className="subtle" style={{ padding: 16 }}>暂无生成文件</div>
                         </>
                       )}
                     </div>
@@ -2259,65 +1793,7 @@ export const App: React.FC = () => {
                           </div>
                         ))
                       ) : (
-                        <>
-                          <div
-                            className={`tl-item ${activeDemoVersion === 'v2' ? 'current' : ''}`}
-                            onClick={() => {
-                              setActiveDemoVersion('v2');
-                              setFilletRadiusUm(20);
-                              setFormDesign((prev) => ({
-                                ...prev,
-                                geometry: { ...prev.geometry, outlet_width: 120 },
-                              }));
-                            }}
-                          >
-                            <span className="tl-node">2</span>
-                            <div>
-                              <div className="tl-title">
-                                v2 · 收窄出口{' '}
-                                {v2Decision === 'approved' ? (
-                                  <span className="badge badge-success">已仿真</span>
-                                ) : (
-                                  <span className="badge badge-warning">待审批</span>
-                                )}
-                              </div>
-                              <div className="tl-meta">AI 建议 · 刚刚</div>
-                              <div className="tl-chips">
-                                <span className="badge">出口 150 → 120 μm</span>
-                                <span className="badge">圆角 0 → 20 μm</span>
-                              </div>
-                            </div>
-                          </div>
-                          <div
-                            className={`tl-item ${activeDemoVersion === 'v1' ? 'current' : ''}`}
-                            onClick={() => {
-                              setActiveDemoVersion('v1');
-                              setFilletRadiusUm(0);
-                              setFormDesign(INITIAL_DEMO_DESIGN_V1);
-                            }}
-                          >
-                            <span className="tl-node">1</span>
-                            <div>
-                              <div className="tl-title">
-                                v1 · 初始设计 <span className="badge badge-success">已仿真</span>
-                              </div>
-                              <div className="tl-meta">你确认 · 今天 16:02 · job_0192</div>
-                              <div className="tl-chips">
-                                <span className="badge">压降 386 Pa</span>
-                                <span className="badge">最大流速 12.4 mm/s</span>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="tl-item">
-                            <span className="tl-node" style={{ borderStyle: 'dashed' }}>
-                              ·
-                            </span>
-                            <div>
-                              <div className="tl-title">原始需求</div>
-                              <div className="tl-meta">今天 16:01 · 自然语言输入</div>
-                            </div>
-                          </div>
-                        </>
+                        <div className="subtle" style={{ padding: 16 }}>暂无设计版本</div>
                       )}
                     </div>
                   </div>
@@ -2382,6 +1858,19 @@ export const App: React.FC = () => {
                   >
                     COMSOL 求解器: {capabilities?.solver_configured ? '已配置' : '未配置 (仅出 CAD)'}
                   </span>
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setShowAuthModal(false);
+                      setView('models');
+                    }}
+                  >
+                    <Cpu className="icon icon-sm" />
+                    前往配置通用大模型 API →
+                  </button>
                 </div>
               </div>
             </div>
@@ -2769,12 +2258,6 @@ export const App: React.FC = () => {
                       },
                       simulation: null,
                     },
-                  },
-                  {
-                    name: '蛇形混合通道',
-                    desc: '多回折被动混合与压降分析 · 二期模板',
-                    ready: false,
-                    design: INITIAL_DEMO_DESIGN_V1,
                   },
                 ].map((tpl) => (
                   <div

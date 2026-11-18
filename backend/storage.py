@@ -81,6 +81,14 @@ def init():
           job_id TEXT NOT NULL REFERENCES jobs(id), storage_key TEXT NOT NULL,
           name TEXT NOT NULL, media_type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS model_configs (
+          id TEXT PRIMARY KEY, owner TEXT NOT NULL, config TEXT NOT NULL,
+          is_default INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS owner_default_model ON model_configs(owner) WHERE is_default=1;
+        CREATE TABLE IF NOT EXISTS run_model_configs (
+          run_id TEXT PRIMARY KEY REFERENCES runs(id), config TEXT NOT NULL
+        );
         """)
     finally:
         conn.close()
