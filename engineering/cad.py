@@ -1,10 +1,10 @@
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
 
 from shapely.geometry import Polygon
-from shapely.ops import unary_union
 
 from backend.schema import Design
 
@@ -27,30 +27,56 @@ def export_freecad(target: Path):
                    check=True, timeout=40)
 
 
+def _point(dx: float, dy: float, distance: float, side: float) -> tuple[float, float]:
+    return (dx * distance - dy * side, dy * distance + dx * side)
+
+
 def layout(design: Design):
     g = design.geometry
     branch = design.chip_type != "straight"
+    half_sqrt3 = math.sqrt(3) / 2
     directions = {
-        "straight": [(-1, 0), (1, 0)],
-        "T_junction": [(-1, 0), (0, 1), (1, 0)],
-        "Y_junction": [(-0.866025403784, -0.5), (-0.866025403784, 0.5), (1, 0)],
+        "straight": [(-1.0, 0.0), (1.0, 0.0)],
+        "T_junction": [(-1.0, 0.0), (0.0, 1.0), (1.0, 0.0)],
+        "Y_junction": [(-half_sqrt3, -0.5), (-half_sqrt3, 0.5), (1.0, 0.0)],
     }[design.chip_type]
     dimensions = [(g.continuous_channel_width, g.continuous_channel_length)]
     if branch:
         dimensions.append((g.dispersed_channel_width, g.dispersed_channel_length))
     dimensions.append((g.outlet_width, g.outlet_length))
-    overlap = max(g.continuous_channel_width, g.dispersed_channel_width or 0, g.outlet_width) / 2 if branch else 0
-    arms, ports = [], []
+
+    ports = []
+    arms = []
     for i, ((dx, dy), (width, length)) in enumerate(zip(directions, dimensions, strict=True)):
-        def point(distance, side):
-            return (dx * distance - dy * side, dy * distance + dx * side)
-        ends = [point(length, width / 2), point(length, -width / 2)]
-        arms.append(Polygon([point(-overlap, -width / 2), *reversed(ends), point(-overlap, width / 2)]))
         name = "outlet" if i == len(dimensions) - 1 else f"inlet_{i + 1}"
-        ports.append({"name": name, "center_um": [*point(length, 0), g.channel_height / 2],
-                      "normal": [dx, dy, 0], "area_um2": width * g.channel_height})
-    outline = unary_union(arms)
-    if outline.geom_type != "Polygon" or not outline.is_valid or outline.interiors:
+        ports.append({
+            "name": name,
+            "center_um": [*_point(dx, dy, length, 0.0), g.channel_height / 2],
+            "normal": [dx, dy, 0],
+            "area_um2": width * g.channel_height,
+        })
+        arms.append((dx, dy, width, length))
+
+    # 按逆时针方向排序各通道臂，依次连接端口边与相邻壁面的精确交点
+    arms.sort(key=lambda arm: math.atan2(arm[1], arm[0]))
+    vertices = []
+    count = len(arms)
+    for i, (dx_a, dy_a, width_a, length_a) in enumerate(arms):
+        vertices.append(_point(dx_a, dy_a, length_a, -width_a / 2))
+        vertices.append(_point(dx_a, dy_a, length_a, width_a / 2))
+        dx_b, dy_b, width_b, _ = arms[(i + 1) % count]
+        cross = dx_a * dy_b - dy_a * dx_b
+        if abs(cross) > 1e-12:
+            vertices.append((
+                (width_a * dx_b + width_b * dx_a) / (2 * cross),
+                (width_a * dy_b + width_b * dy_a) / (2 * cross),
+            ))
+        elif not math.isclose(width_a, width_b, rel_tol=0.0, abs_tol=1e-6):
+            vertices.append(_point(dx_a, dy_a, 0.0, width_a / 2))
+            vertices.append(_point(dx_b, dy_b, 0.0, -width_b / 2))
+
+    outline = Polygon(vertices)
+    if outline.geom_type != "Polygon" or not outline.is_valid or outline.area <= 0 or outline.interiors:
         raise ValueError("Layout did not produce a single valid flow domain")
     return list(outline.exterior.coords)[:-1], ports
 
