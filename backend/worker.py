@@ -1,5 +1,7 @@
-"""Single supervisor for durable Agent rounds and approved engineering jobs."""
+"""Durable supervisor for Agent rounds and approved engineering jobs."""
+import argparse
 import asyncio
+from contextlib import ExitStack
 import hashlib
 import json
 import logging
@@ -21,6 +23,7 @@ from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
 
 LOG = logging.getLogger("flowchip.worker")
+MODES = ("all", "runs", "jobs")
 CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
        "ports.json": "application/json", "preview.json": "application/json"}
 RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solution.mph": "application/octet-stream",
@@ -191,10 +194,14 @@ def run_model_config(run_id):
         return llm.selected_config(conn, owner["owner"]) if owner else None
 
 
-def tick():
+def tick(mode="all"):
+    if mode not in MODES:
+        raise ValueError(f"Unsupported worker mode: {mode}")
     with db(write=True) as conn:
-        job = conn.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created_at LIMIT 1").fetchone()
-        row = conn.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+        job = (conn.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created_at LIMIT 1").fetchone()
+               if mode in ("all", "jobs") else None)
+        row = (conn.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+               if mode in ("all", "runs") else None)
         if job and (not row or job["created_at"] <= row["created_at"]):
             conn.execute("UPDATE jobs SET state='running',started_at=? WHERE id=?", (now(), job["id"]))
             event(conn, job["run_id"], "tool.progress", tool="build_cad", state="running", job_id=job["id"])
@@ -211,24 +218,41 @@ def tick():
     return True
 
 
-def recover():
+def recover(mode="all"):
+    if mode not in MODES:
+        raise ValueError(f"Unsupported worker mode: {mode}")
     with db(write=True) as conn:
-        for (run_id,) in conn.execute("SELECT id FROM runs WHERE status='parsing'").fetchall():
-            set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
-            event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
-        for job in conn.execute("SELECT * FROM jobs WHERE state='running'").fetchall():
-            # Do not replay an interrupted external solver or publish unverified outputs.
-            conn.execute("UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
-                         (now(), job["id"]))
-            set_run(conn, job["run_id"], "failed", error="WORKER_INTERRUPTED")
-            event(conn, job["run_id"], "run.error", code="WORKER_INTERRUPTED")
+        if mode in ("all", "runs"):
+            for (run_id,) in conn.execute("SELECT id FROM runs WHERE status='parsing'").fetchall():
+                set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
+                event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
+        if mode in ("all", "jobs"):
+            for job in conn.execute("SELECT * FROM jobs WHERE state='running'").fetchall():
+                # Do not replay an interrupted external solver or publish unverified outputs.
+                conn.execute("UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
+                             (now(), job["id"]))
+                set_run(conn, job["run_id"], "failed", error="WORKER_INTERRUPTED")
+                event(conn, job["run_id"], "run.error", code="WORKER_INTERRUPTED")
+
+
+def run_worker(mode="all"):
+    if mode not in MODES:
+        raise ValueError(f"Unsupported worker mode: {mode}")
+    lock_names = ("worker-jobs.lock", "worker-runs.lock") if mode == "all" else (f"worker-{mode}.lock",)
+    with ExitStack() as stack:
+        for name in lock_names:
+            stack.enter_context(FileLock(str(root() / name), timeout=0))
+        recover(mode)
+        LOG.info("Worker started in mode=%s", mode)
+        while True:
+            if not tick(mode):
+                time.sleep(.5)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=MODES, default="all")
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     init()
-    with FileLock(str(root() / "worker.lock"), timeout=0):
-        recover()
-        while True:
-            if not tick():
-                time.sleep(.5)
+    run_worker(args.mode)

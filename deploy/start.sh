@@ -20,7 +20,7 @@ ensure() {
     case "$pid" in
         ''|*[!0-9]*) ;;
         *) if [ -r "/proc/$pid/cmdline" ] && tr '\000' '\n' <"/proc/$pid/cmdline" |
-            head -n 3 | paste -sd ' ' - | grep -Fxq "$python -m $1"; then
+            head -n 4 | paste -sd ' ' - | grep -Fxq "$python -m $1 $2"; then
                 return 0
            fi ;;
     esac
@@ -29,4 +29,5 @@ ensure() {
 }
 
 ensure api uvicorn backend.api:app --host 127.0.0.1 --port "${FLOWCHIP_PORT:-18765}" --no-access-log
-ensure worker backend.worker
+ensure worker-runs backend.worker --mode=runs
+ensure worker-jobs backend.worker --mode=jobs
