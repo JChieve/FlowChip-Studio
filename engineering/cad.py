@@ -5,6 +5,8 @@ import subprocess
 from pathlib import Path
 
 from shapely.geometry import Polygon
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from backend.schema import Design
 
@@ -31,7 +33,97 @@ def _point(dx: float, dy: float, distance: float, side: float) -> tuple[float, f
     return (dx * distance - dy * side, dy * distance + dx * side)
 
 
+def _modular_layout(design: Design):
+    h = design.geometry.channel_height
+    segs = design.geometry.segments or []
+    x_cur = 0.0
+    polys: list[Polygon] = []
+    ports = []
+
+    first = segs[0]
+    first_w = first.width_start if first.kind == "taper" else first.width
+    ports.append({
+        "name": "inlet_1",
+        "center_um": [0.0, 0.0, h / 2],
+        "normal": [-1.0, 0.0, 0],
+        "area_um2": first_w * h,
+    })
+
+    side_idx = 2
+    last_w = first_w
+    for seg in segs:
+        if seg.kind == "straight":
+            x1 = x_cur + seg.length
+            w2 = seg.width / 2
+            polys.append(Polygon([(x_cur, -w2), (x1, -w2), (x1, w2), (x_cur, w2)]))
+            x_cur = x1
+            last_w = seg.width
+        elif seg.kind == "taper":
+            x1 = x_cur + seg.length
+            ws2, we2 = seg.width_start / 2, seg.width_end / 2
+            polys.append(Polygon([(x_cur, -ws2), (x1, -we2), (x1, we2), (x_cur, ws2)]))
+            x_cur = x1
+            last_w = seg.width_end
+        elif seg.kind == "serpentine":
+            w2 = seg.width / 2
+            amp = seg.amplitude
+            half_p = seg.pitch / 2
+            polys.append(Polygon([(x_cur, -w2), (x_cur + w2, -w2), (x_cur + w2, w2), (x_cur, w2)]))
+            xc = x_cur + w2
+            for _ in range(seg.cycles):
+                polys.append(Polygon([(xc - w2, -w2), (xc + w2, -w2), (xc + w2, amp + w2), (xc - w2, amp + w2)]))
+                polys.append(Polygon([(xc - w2, amp - w2), (xc + half_p + w2, amp - w2), (xc + half_p + w2, amp + w2), (xc - w2, amp + w2)]))
+                xc += half_p
+                polys.append(Polygon([(xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, amp + w2), (xc - w2, amp + w2)]))
+                polys.append(Polygon([(xc - w2, -amp - w2), (xc + half_p + w2, -amp - w2), (xc + half_p + w2, -amp + w2), (xc - w2, -amp + w2)]))
+                xc += half_p
+                polys.append(Polygon([(xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, w2), (xc - w2, w2)]))
+            x_cur = xc + w2
+            last_w = seg.width
+        elif seg.kind == "side_inlet":
+            w2 = seg.width / 2
+            x1 = x_cur + seg.width
+            x_mid = x_cur + w2
+            polys.append(Polygon([(x_cur, -w2), (x1, -w2), (x1, w2), (x_cur, w2)]))
+            if seg.side in ("top", "both"):
+                y_top = w2 + seg.branch_length
+                polys.append(Polygon([(x_cur, 0.0), (x1, 0.0), (x1, y_top), (x_cur, y_top)]))
+                ports.append({
+                    "name": f"inlet_{side_idx}",
+                    "center_um": [x_mid, y_top, h / 2],
+                    "normal": [0.0, 1.0, 0],
+                    "area_um2": seg.width * h,
+                })
+                side_idx += 1
+            if seg.side in ("bottom", "both"):
+                y_bot = -(w2 + seg.branch_length)
+                polys.append(Polygon([(x_cur, y_bot), (x1, y_bot), (x1, 0.0), (x_cur, 0.0)]))
+                ports.append({
+                    "name": f"inlet_{side_idx}",
+                    "center_um": [x_mid, y_bot, h / 2],
+                    "normal": [0.0, -1.0, 0],
+                    "area_um2": seg.width * h,
+                })
+                side_idx += 1
+            x_cur = x1
+            last_w = seg.width
+
+    ports.append({
+        "name": "outlet",
+        "center_um": [x_cur, 0.0, h / 2],
+        "normal": [1.0, 0.0, 0],
+        "area_um2": last_w * h,
+    })
+
+    merged = unary_union(polys)
+    if merged.geom_type != "Polygon" or not merged.is_valid or merged.area <= 0 or merged.interiors:
+        raise ValueError("Modular layout did not produce a single valid flow domain")
+    return list(merged.exterior.coords)[:-1], ports
+
+
 def layout(design: Design):
+    if design.chip_type == "modular":
+        return _modular_layout(design)
     g = design.geometry
     branch = design.chip_type != "straight"
     half_sqrt3 = math.sqrt(3) / 2
