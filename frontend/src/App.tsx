@@ -235,6 +235,7 @@ export const App: React.FC = () => {
     streamlines?: string;
   }>({});
   const [actionBusy, setActionBusy] = useState(false);
+  const [liveUserMessage, setLiveUserMessage] = useState<string>('');
   const [projectSwitching, setProjectSwitching] = useState(false);
   const projectSwitchSeqRef = useRef(0);
   const decisionKeyRef = useRef<{ runId: string; decision: string; key: string } | null>(null);
@@ -262,6 +263,7 @@ export const App: React.FC = () => {
     setSimImageUrls({});
     setProjectVersions([]);
     setProjectRuns([]);
+    setLiveUserMessage('');
     setFormDesign(DEFAULT_DESIGN);
     setChangedFields(new Set());
     localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
@@ -642,12 +644,12 @@ export const App: React.FC = () => {
         return;
       }
       setActionBusy(true);
+      setLiveUserMessage(clean);
       try {
         const pid = await ensureBackendProject(clean.slice(0, 28));
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
-        setServerPreview(null);
         setSimImageUrls({});
         const snap = await startAgentRun(pid, {
           message: clean,
@@ -659,6 +661,16 @@ export const App: React.FC = () => {
             liveRun?.version_id || projectVersions[0]?.id || undefined,
           model_config_id: selectedModelConfigId || undefined,
         });
+        setProjectRuns((prev) => [
+          {
+            id: snap.id,
+            message: clean,
+            answer: snap.answer,
+            status: snap.status,
+            created_at: snap.created_at,
+          },
+          ...prev.filter((r) => r.id !== snap.id),
+        ]);
         attachRunSSE(snap);
       } catch (err) {
         if (err instanceof ApiError && err.detail.includes('MODEL_NOT_CONFIGURED')) {
@@ -684,14 +696,25 @@ export const App: React.FC = () => {
 
     if (apiHealthy && getAuthToken()) {
       setActionBusy(true);
+      const manualLabel = `参数化建模：${designToSubmit.chip_type}`;
+      setLiveUserMessage(manualLabel);
       try {
         const pid = await ensureBackendProject(`${designToSubmit.chip_type} 参数化设计`);
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
-        setServerPreview(null);
         setSimImageUrls({});
         const snap = await startDesignRun(pid, designToSubmit);
+        setProjectRuns((prev) => [
+          {
+            id: snap.id,
+            message: manualLabel,
+            answer: snap.answer,
+            status: snap.status,
+            created_at: snap.created_at,
+          },
+          ...prev.filter((r) => r.id !== snap.id),
+        ]);
         attachRunSSE(snap);
         showToast('参数已提交，请核对参数确认卡并点击“确认并生成”');
       } catch (err) {
@@ -735,6 +758,9 @@ export const App: React.FC = () => {
         },
         decisionKeyRef.current.key
       );
+      if (decision === 'approve') {
+        setServerPreview(null);
+      }
       attachRunSSE(snap);
       showToast(decision === 'approve' ? '已批准并启动 CAD / 仿真工程任务' : '已拒绝该参数方案');
     } catch (err) {
@@ -785,10 +811,14 @@ export const App: React.FC = () => {
 
   const pipelineState = computePipelineStage();
 
-  // Active preview data (prioritize server pending.preview or preview.json artifact)
-  const hasServerPreview = Boolean(liveRun?.pending?.preview || serverPreview);
+  // Active preview data (only render after user confirmation; never preemptively preview pending proposals)
+  const hasServerPreview = Boolean(serverPreview);
+  const previewDesign: Design =
+    liveRun?.status === 'awaiting_confirmation' && projectVersions.length > 0
+      ? projectVersions[0].parameters
+      : formDesign;
   const activePreviewData: PreviewData =
-    liveRun?.pending?.preview || serverPreview || computeClientPreview(formDesign);
+    serverPreview || computeClientPreview(previewDesign);
 
   // Determine simulation convergence state strictly per Design Spec 5.2 & Contract Rule 5
   const isLiveMode = Boolean(liveRun);
@@ -812,7 +842,7 @@ export const App: React.FC = () => {
   const displayMaxVelMmS = liveMetrics ? Number((liveMetrics.max_velocity_m_s * 1000).toFixed(2)) : 0;
   const displayPressureDropPa = liveMetrics ? Number(liveMetrics.pressure_drop_pa.toFixed(1)) : 0;
   const displayMassErrPct = liveMetrics ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3)) : 0;
-  const hasDesign = Boolean(liveRun?.pending || projectVersions.length || serverPreview);
+  const hasDesign = Boolean(liveRun?.version_id || projectVersions.length || serverPreview);
   const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
 
   return (
@@ -1177,7 +1207,8 @@ export const App: React.FC = () => {
 
                       <div className="msg-user">
                         {projectRuns.find((r) => r.id === liveRun.id)?.message ||
-                          '提交微流控芯片设计参数'}
+                          liveUserMessage ||
+                          '参数化建模请求'}
                       </div>
 
                       <div className="msg-agent">
@@ -1292,6 +1323,16 @@ export const App: React.FC = () => {
                               />
                             </div>
                           )}
+                        </div>
+                      </div>
+                    </>
+                  ) : liveUserMessage && actionBusy ? (
+                    <>
+                      <div className="msg-user">{liveUserMessage}</div>
+                      <div className="msg-agent">
+                        <div className="agent-avatar"><LogoMark /></div>
+                        <div className="msg-body">
+                          <p>正在解析设计需求并校验拓扑约束…</p>
                         </div>
                       </div>
                     </>
@@ -1419,7 +1460,7 @@ export const App: React.FC = () => {
                           }
                         >
                           <ChipCanvas3D
-                            design={formDesign}
+                            design={previewDesign}
                             previewData={activePreviewData}
                             versionLabel={versionLabel}
                             geometryId={liveJob?.output?.geometry_id}
@@ -1429,7 +1470,7 @@ export const App: React.FC = () => {
                       ) : (
                         <ChipCanvas
                           mode="preview"
-                          design={formDesign}
+                          design={previewDesign}
                           previewData={activePreviewData}
                           preferServerOutline={hasServerPreview}
                           versionLabel={versionLabel}
@@ -1438,7 +1479,11 @@ export const App: React.FC = () => {
                         />
                       )
                     ) : (
-                      <div className="pane-section subtle">提交并确认设计参数后显示 2D / 3D 预览。</div>
+                      <div className="pane-section subtle">
+                        {liveRun?.status === 'awaiting_confirmation'
+                          ? '请在左侧核对参数并点击「确认并生成」后查看 2D / 3D 预览。'
+                          : '提交并确认设计参数后显示 2D / 3D 预览。'}
+                      </div>
                     )}
                   </div>
                 )}
