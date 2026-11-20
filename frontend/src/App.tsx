@@ -338,6 +338,22 @@ export const App: React.FC = () => {
   }, []);
 
   // Refresh job details and project versions
+  const refreshProjectsAndTitle = useCallback(async (targetProjectId?: string | null) => {
+    try {
+      const projs = await fetchProjects();
+      setProjects(projs);
+      if (targetProjectId && localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY) === targetProjectId) {
+        const matched = projs.find((p) => p.id === targetProjectId);
+        if (matched) {
+          setActiveProjectName(matched.name);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Refresh job details and project versions
   const syncJobAndProject = useCallback(
     async (jobId: string | null, projectId: string | null) => {
       if (jobId) {
@@ -353,6 +369,7 @@ export const App: React.FC = () => {
         }
       }
       if (projectId) {
+        void refreshProjectsAndTitle(projectId);
         try {
           const [vers, runsList] = await Promise.all([
             fetchProjectVersions(projectId),
@@ -368,7 +385,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [loadSimImages]
+    [loadSimImages, refreshProjectsAndTitle]
   );
 
   // Connect SSE to a live run
@@ -392,6 +409,9 @@ export const App: React.FC = () => {
       const unsubscribe = subscribeRunEvents(snapshot.id, snapshot.last_event_id, {
         onStatus: (status) => {
           setLiveRun((prev) => (prev ? { ...prev, status } : prev));
+          if (status === 'awaiting_confirmation' || terminal.has(status)) {
+            void refreshProjectsAndTitle(snapshot.project_id);
+          }
           if (terminal.has(status)) {
             void fetchRunSnapshot(snapshot.id).then((fresh) => {
               setLiveRun(fresh);
@@ -409,6 +429,7 @@ export const App: React.FC = () => {
           if (pending?.parameters) {
             setFormDesign(pending.parameters);
           }
+          void refreshProjectsAndTitle(snapshot.project_id);
         },
         onToolProgress: (ev) => {
           setLiveTools((prev) => {
@@ -471,7 +492,7 @@ export const App: React.FC = () => {
 
       sseCleanupRef.current = unsubscribe;
     },
-    [syncJobAndProject, showToast]
+    [syncJobAndProject, refreshProjectsAndTitle, showToast]
   );
 
   // Probe backend health & capabilities on startup or token change
@@ -605,7 +626,7 @@ export const App: React.FC = () => {
         if (forceNewProject) {
           clearWorkspace();
         }
-        const pid = await ensureBackendProject(clean.slice(0, 28), forceNewProject);
+        const pid = await ensureBackendProject('未命名芯片设计', forceNewProject);
         const isSameProject = !forceNewProject && activeProjectId === pid;
         setLiveTools([]);
         setLiveArtifacts([]);
