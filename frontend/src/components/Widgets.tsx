@@ -1,14 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useRef, useEffect } from 'react';
 import {
   Check,
   CheckCircle2,
-  ChevronRight,
-  ChevronDown,
-  Paperclip,
   ArrowUp,
   Box,
   Waves,
-  Sparkles,
   Sliders,
   ShieldCheck,
   AlertCircle,
@@ -17,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   ArtifactItem,
-  DiffRow,
   ModelConfigPublic,
   ParamRow,
   ToolProgressItem,
@@ -82,8 +77,6 @@ export const Composer: React.FC<{
   placeholder?: string;
   rows?: number;
   disabled?: boolean;
-  simEnabled?: boolean;
-  onToggleSimEnabled?: () => void;
   onOpenManualDesign?: () => void;
   modelConfigs?: ModelConfigPublic[];
   selectedModelConfigId?: string | null;
@@ -97,8 +90,6 @@ export const Composer: React.FC<{
   placeholder = '继续描述修改需求，或输入 @ 引用参数…',
   rows = 1,
   disabled = false,
-  simEnabled = true,
-  onToggleSimEnabled,
   onOpenManualDesign,
   modelConfigs = [],
   selectedModelConfigId = null,
@@ -142,33 +133,6 @@ export const Composer: React.FC<{
         placeholder={placeholder}
       />
       <div className="composer-bar">
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon"
-          title="手动参数模式 / 导入参数"
-          onClick={onOpenManualDesign}
-        >
-          <Paperclip className="icon" />
-        </button>
-        <button
-          type="button"
-          className={`chip ${simEnabled ? 'active' : ''}`}
-          onClick={onToggleSimEnabled}
-          title="切换是否包含 COMSOL 单相层流仿真"
-        >
-          <Waves className="icon" />
-          单相层流
-          <ChevronDown className="icon icon-sm" />
-        </button>
-        <button
-          type="button"
-          className={`chip ${!simEnabled ? 'active' : ''}`}
-          onClick={onToggleSimEnabled}
-          title="切换为仅生成 CAD 或 CAD + 仿真"
-        >
-          <Box className="icon" />
-          {simEnabled ? 'CAD + 仿真' : '仅生成 CAD'}
-        </button>
         {onOpenManualDesign && (
           <button
             type="button"
@@ -217,30 +181,6 @@ export const Composer: React.FC<{
         >
           <ArrowUp className="icon" />
         </button>
-      </div>
-    </div>
-  );
-};
-
-/* ---------- Reasoning ---------- */
-export const Reasoning: React.FC<{
-  summary: string;
-  steps: React.ReactNode[];
-  defaultOpen?: boolean;
-}> = ({ summary, steps, defaultOpen = false }) => {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <div className={`reasoning ${open ? 'open' : ''}`}>
-      <button type="button" className="reasoning-head" onClick={() => setOpen((v) => !v)}>
-        <ChevronRight className="icon icon-sm chev" />
-        {summary}
-      </button>
-      <div className="reasoning-body">
-        <ol>
-          {steps.map((step, i) => (
-            <li key={i}>{step}</li>
-          ))}
-        </ol>
       </div>
     </div>
   );
@@ -402,70 +342,6 @@ export const ParamTableCard: React.FC<{
             <Check className="icon icon-sm" />
             {decidedText || '已确认'}
           </span>
-        )}
-      </div>
-    </div>
-  );
-};
-
-/* ---------- ApprovalCard ---------- */
-export const ApprovalCard: React.FC<{
-  title: string;
-  status: 'pending' | 'approved' | 'rejected';
-  diffs: DiffRow[];
-  decidedText?: string;
-  onApprove: () => void;
-  onReject: () => void;
-  onEdit: () => void;
-  busy?: boolean;
-}> = ({ title, status, diffs, decidedText, onApprove, onReject, onEdit, busy = false }) => {
-  return (
-    <div className="card approval">
-      <div className="card-head">
-        <Sparkles className="icon" style={{ color: 'var(--accent-text)' }} />
-        <span className="card-title">{title}</span>
-        {status === 'pending' && <span className="badge badge-accent">待你审批</span>}
-        {status === 'approved' && <span className="badge badge-success">已批准</span>}
-        {status === 'rejected' && <span className="badge">已拒绝</span>}
-      </div>
-      <div className="diff">
-        {diffs.map((d, i) => (
-          <div key={i} className="diff-row">
-            <span className="k">{d.key}</span>
-            {d.note ? (
-              <span className="muted">{d.note}</span>
-            ) : (
-              <>
-                <span className="from">{d.from}</span>
-                <span className="arrow">→</span>
-                <span className="to">{d.to}</span>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
-      <div className="card-foot">
-        {status === 'pending' ? (
-          <>
-            <span className="hint">将重新绘图并提交仿真作业</span>
-            <button type="button" className="btn btn-ghost" disabled={busy} onClick={onReject}>
-              拒绝
-            </button>
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onEdit}>
-              修改
-            </button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={onApprove}>
-              批准并运行
-            </button>
-          </>
-        ) : (
-          <>
-            <span className="hint"></span>
-            <span className="decided">
-              <Check className="icon icon-sm" />
-              {decidedText || (status === 'approved' ? '你已批准 · 刚刚' : '已拒绝该建议')}
-            </span>
-          </>
         )}
       </div>
     </div>

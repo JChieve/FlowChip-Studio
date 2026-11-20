@@ -1,6 +1,5 @@
 import React, { useState, useRef } from 'react';
 import {
-  MousePointer,
   Hand,
   ZoomIn,
   ZoomOut,
@@ -16,7 +15,6 @@ interface ChipCanvasProps {
   preferServerOutline?: boolean;
   versionLabel: string;
   geometryId?: string | null;
-  filletRadiusUm?: number;
   simConverged?: boolean;
   simStatusText?: string;
   simField?: 'velocity' | 'pressure' | 'streamlines';
@@ -26,8 +24,6 @@ interface ChipCanvasProps {
     pressure?: string;
     streamlines?: string;
   };
-  maxVelocityMmS?: number;
-  pressureDropPa?: number;
 }
 
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
@@ -37,16 +33,13 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   preferServerOutline = false,
   versionLabel,
   geometryId,
-  filletRadiusUm = 0,
   simConverged = false,
   simStatusText,
   simField = 'velocity',
   onChangeSimField,
   simImageUrls,
-  maxVelocityMmS = 0,
-  pressureDropPa = 0,
 }) => {
-  const [tool, setTool] = useState<'select' | 'pan'>('select');
+  const [panMode, setPanMode] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
@@ -69,7 +62,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const totalLen = Math.round(cl + ol);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (tool !== 'pan' && e.button !== 1) return;
+    if (!panMode && e.button !== 1) return;
     dragRef.current = {
       active: true,
       startX: e.clientX,
@@ -191,7 +184,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
     return (
       <>
-        <path className="ch-body" d={pathD} strokeLinejoin={filletRadiusUm > 0 ? 'round' : 'miter'} />
+        <path className="ch-body" d={pathD} strokeLinejoin="miter" />
         <circle className="ch-port" cx={70} cy={cy} r={20} />
         <circle className="ch-port" cx={jx} cy={70} r={20} />
         <circle className="ch-port" cx={520} cy={cy} r={22} />
@@ -235,21 +228,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 {totalLen} μm (L)
               </text>
             </g>
-            {filletRadiusUm > 0 && (
-              <g className="dim">
-                <circle
-                  cx={jx + topHalf + 6}
-                  cy={cy - outHalf + 6}
-                  r={10}
-                  fill="none"
-                  stroke="var(--accent)"
-                  strokeDasharray="2 2"
-                />
-                <text className="dim-text" x={jx + topHalf + 22} y={cy - outHalf - 6} style={{ fill: 'var(--accent-text)' }}>
-                  R = {filletRadiusUm} μm
-                </text>
-              </g>
-            )}
           </>
         )}
 
@@ -269,7 +247,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   return (
     <div
-      className={`canvas ${tool === 'pan' ? 'panning' : ''}`}
+      className={`canvas ${panMode ? 'panning' : ''}`}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -373,17 +351,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         <div className="canvas-toolbar">
           <button
             type="button"
-            className={`btn btn-ghost btn-icon btn-sm ${tool === 'select' ? 'active' : ''}`}
-            title="选择"
-            onClick={() => setTool('select')}
-          >
-            <MousePointer className="icon icon-sm" />
-          </button>
-          <button
-            type="button"
-            className={`btn btn-ghost btn-icon btn-sm ${tool === 'pan' ? 'active' : ''}`}
-            title="平移画布"
-            onClick={() => setTool('pan')}
+            className={`btn btn-ghost btn-icon btn-sm ${panMode ? 'active' : ''}`}
+            title={panMode ? '退出平移模式' : '平移画布'}
+            onClick={() => setPanMode((v) => !v)}
           >
             <Hand className="icon icon-sm" />
           </button>

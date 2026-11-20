@@ -1,22 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Search,
   Folder,
   LayoutGrid,
-  Activity,
-  FlaskConical,
   Sun,
   Moon,
   PanelLeft,
   PanelRight,
-  Share2,
   Download,
   Maximize2,
   SquarePen,
   KeyRound,
   Check,
   AlertTriangle,
-  Sliders,
   X,
   Cpu,
 } from 'lucide-react';
@@ -236,9 +231,6 @@ export const App: React.FC = () => {
   // Composer inputs
   const [homeInput, setHomeInput] = useState('');
   const [chatInput, setChatInput] = useState('');
-  const [simEnabled, setSimEnabled] = useState(false);
-
-  const filletRadiusUm = 0;
 
   // Editable Design Parameters in "参数" tab & Manual Design modal
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
@@ -263,17 +255,25 @@ export const App: React.FC = () => {
     localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
   }, []);
 
-  // Keyboard shortcut: Ctrl/Cmd + K -> Home
+  const handleNewDesign = useCallback(() => {
+    clearWorkspace();
+    setActiveProjectId(null);
+    setActiveProjectName('新项目');
+    localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    setView('home');
+  }, [clearWorkspace]);
+
+  // Keyboard shortcut: Ctrl/Cmd + K -> New Design
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setView('home');
+        handleNewDesign();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleNewDesign]);
 
   // Load authenticated image blobs and preview.json when artifacts arrive
   const loadSimImages = useCallback(async (arts: ArtifactItem[]) => {
@@ -762,13 +762,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="new-chat"
-            onClick={() => {
-              clearWorkspace();
-              setActiveProjectId(null);
-              setActiveProjectName('新项目');
-              localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
-              setView('home');
-            }}
+            onClick={handleNewDesign}
           >
             <SquarePen className="icon" />
             新建设计
@@ -777,14 +771,6 @@ export const App: React.FC = () => {
         </div>
 
         <nav className="nav">
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => setShowTemplateModal(true)}
-          >
-            <Search className="icon" />
-            搜索与快速建模
-          </button>
           <button
             type="button"
             className={`nav-item ${view === 'workspace' ? 'active' : ''}`}
@@ -802,31 +788,6 @@ export const App: React.FC = () => {
             <LayoutGrid className="icon" />
             结构模板库
             <span className="count">3 已就绪</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => {
-              setView('workspace');
-              setActiveTab('sim');
-            }}
-          >
-            <Activity className="icon" />
-            仿真任务
-            <span className="count">
-              <span
-                className="dot dot-pulse"
-                style={{ color: 'var(--accent)', display: 'inline-block' }}
-              ></span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            onClick={() => setShowManualModal(true)}
-          >
-            <FlaskConical className="icon" />
-            手动参数联调
           </button>
           <button
             type="button"
@@ -959,28 +920,8 @@ export const App: React.FC = () => {
           )}
 
           <div className="topbar-right">
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setShowManualModal(true)}
-              title="直接提交结构化参数到 /api/projects/{id}/design-runs"
-            >
-              <Sliders className="icon icon-sm" />
-              参数直连
-            </button>
             {view === 'workspace' && (
               <>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(window.location.href);
-                    showToast('项目链接已复制到剪贴板');
-                  }}
-                >
-                  <Share2 className="icon" />
-                  分享
-                </button>
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -1035,8 +976,6 @@ export const App: React.FC = () => {
                 onChange={setHomeInput}
                 onSend={() => handleSendPrompt(homeInput)}
                 rows={2}
-                simEnabled={simEnabled}
-                onToggleSimEnabled={() => setSimEnabled((v) => !v)}
                 onOpenManualDesign={() => setShowManualModal(true)}
                 modelConfigs={modelConfigs}
                 selectedModelConfigId={selectedModelConfigId}
@@ -1225,26 +1164,12 @@ export const App: React.FC = () => {
               </div>
 
               <div className="chat-foot">
-                <div
-                  className="suggestions"
-                  style={{ maxWidth: 'var(--chat-max)', margin: '0 auto 10px' }}
-                >
-                  <button
-                    type="button"
-                    className="chip"
-                    onClick={() => setShowManualModal(true)}
-                  >
-                    使用结构化参数直接出图
-                  </button>
-                </div>
                 <Composer
                   value={chatInput}
                   onChange={setChatInput}
                   onSend={() => handleSendPrompt(chatInput)}
                   rows={1}
                   disabled={actionBusy}
-                  simEnabled={simEnabled}
-                  onToggleSimEnabled={() => setSimEnabled((v) => !v)}
                   onOpenManualDesign={() => setShowManualModal(true)}
                   modelConfigs={modelConfigs}
                   selectedModelConfigId={selectedModelConfigId}
@@ -1337,7 +1262,6 @@ export const App: React.FC = () => {
                       preferServerOutline={hasServerPreview}
                       versionLabel={versionLabel}
                       geometryId={liveJob?.output?.geometry_id}
-                      filletRadiusUm={filletRadiusUm}
                     /> : <div className="pane-section subtle">提交并确认设计参数后显示二维预览。</div>}
                   </div>
                 )}
@@ -1350,14 +1274,11 @@ export const App: React.FC = () => {
                       design={formDesign}
                       previewData={activePreviewData}
                       versionLabel={versionLabel}
-                      filletRadiusUm={filletRadiusUm}
                       simConverged={simConverged}
                       simStatusText={simStatusText}
                       simField={simField}
                       onChangeSimField={setSimField}
                       simImageUrls={simImageUrls}
-                      maxVelocityMmS={displayMaxVelMmS}
-                      pressureDropPa={displayPressureDropPa}
                     />
                     <div className="pane-section">
                       <div className="pane-section-title">
@@ -1521,7 +1442,7 @@ export const App: React.FC = () => {
                         <div className="field">
                           <div className="field-label">
                             出口宽度
-                            <span className="src-tag ai">AI 建议 · v2</span>
+                            <span className="src-tag">用户输入</span>
                           </div>
                           <label
                             className={`input ${
@@ -1580,116 +1501,164 @@ export const App: React.FC = () => {
                       </div>
 
                       <div>
-                        <div className="form-group-title">流体与边界</div>
-                        <div className="field">
-                          <div className="field-label">
-                            流体
-                            <span className="src-tag">材料库 · 20 °C</span>
-                          </div>
-                          <label className="input">
-                            <select
-                              onChange={(e) => {
-                                const isOil = e.target.value === 'oil';
-                                setFormDesign((prev) => ({
-                                  ...prev,
-                                  simulation: prev.simulation
-                                    ? {
-                                        ...prev.simulation,
-                                        density_kg_m3: isOil ? 840 : 998,
-                                        dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
-                                      }
-                                    : null,
-                                }));
-                              }}
-                            >
-                              <option value="water">水 (Water · 998 kg/m³)</option>
-                              <option value="oil">矿物油 (Mineral Oil · 840 kg/m³)</option>
-                            </select>
-                          </label>
-                        </div>
-
-                        <div className="field">
-                          <div className="field-label">
-                            入口 A 流量
-                            <span className="src-tag">推荐默认值</span>
-                          </div>
-                          <label className="input">
+                        <div className="form-group-title">
+                          <span>流体与边界</span>
+                          <label
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              cursor: 'pointer',
+                              fontSize: 12,
+                              fontWeight: 500,
+                              color: 'var(--text-2)',
+                            }}
+                          >
                             <input
-                              type="number"
-                              value={formDesign.simulation?.inlet_flow_ul_min?.[0] ?? 2}
+                              type="checkbox"
+                              checked={Boolean(formDesign.simulation)}
                               onChange={(e) => {
-                                const v = Number(e.target.value) || 2;
+                                const enabled = e.target.checked;
                                 setFormDesign((prev) => ({
                                   ...prev,
-                                  simulation: prev.simulation
-                                    ? {
-                                        ...prev.simulation,
+                                  simulation: enabled
+                                    ? prev.simulation || {
+                                        physics: 'laminar_flow',
+                                        study_type: 'stationary',
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
                                         inlet_flow_ul_min:
-                                          prev.chip_type === 'straight'
-                                            ? [v]
-                                            : [v, prev.simulation.inlet_flow_ul_min[1] ?? 4],
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
                                       }
                                     : null,
                                 }));
                               }}
                             />
-                            <span className="unit">μL/min</span>
+                            启用 COMSOL 仿真
                           </label>
                         </div>
 
-                        {formDesign.chip_type !== 'straight' && (
-                          <div className="field">
-                            <div className="field-label">
-                              入口 B 流量
-                              <span className="src-tag">推荐默认值</span>
+                        {formDesign.simulation ? (
+                          <>
+                            <div className="field">
+                              <div className="field-label">
+                                流体
+                                <span className="src-tag">材料库 · 20 °C</span>
+                              </div>
+                              <label className="input">
+                                <select
+                                  value={
+                                    formDesign.simulation.density_kg_m3 === 840 ? 'oil' : 'water'
+                                  }
+                                  onChange={(e) => {
+                                    const isOil = e.target.value === 'oil';
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      simulation: prev.simulation
+                                        ? {
+                                            ...prev.simulation,
+                                            density_kg_m3: isOil ? 840 : 998,
+                                            dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
+                                          }
+                                        : null,
+                                    }));
+                                  }}
+                                >
+                                  <option value="water">水 (Water · 998 kg/m³)</option>
+                                  <option value="oil">矿物油 (Mineral Oil · 840 kg/m³)</option>
+                                </select>
+                              </label>
                             </div>
-                            <label className="input">
-                              <input
-                                type="number"
-                                value={formDesign.simulation?.inlet_flow_ul_min?.[1] ?? 4}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value) || 4;
-                                  setFormDesign((prev) => ({
-                                    ...prev,
-                                    simulation: prev.simulation
-                                      ? {
-                                          ...prev.simulation,
-                                          inlet_flow_ul_min: [
-                                            prev.simulation.inlet_flow_ul_min[0] ?? 2,
-                                            v,
-                                          ],
-                                        }
-                                      : null,
-                                  }));
-                                }}
-                              />
-                              <span className="unit">μL/min</span>
-                            </label>
+
+                            <div className="field">
+                              <div className="field-label">
+                                入口 A 流量
+                                <span className="src-tag">推荐默认值</span>
+                              </div>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  value={formDesign.simulation.inlet_flow_ul_min?.[0] ?? 2}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 2;
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      simulation: prev.simulation
+                                        ? {
+                                            ...prev.simulation,
+                                            inlet_flow_ul_min:
+                                              prev.chip_type === 'straight'
+                                                ? [v]
+                                                : [v, prev.simulation.inlet_flow_ul_min[1] ?? 4],
+                                          }
+                                        : null,
+                                    }));
+                                  }}
+                                />
+                                <span className="unit">μL/min</span>
+                              </label>
+                            </div>
+
+                            {formDesign.chip_type !== 'straight' && (
+                              <div className="field">
+                                <div className="field-label">
+                                  入口 B 流量
+                                  <span className="src-tag">推荐默认值</span>
+                                </div>
+                                <label className="input">
+                                  <input
+                                    type="number"
+                                    value={formDesign.simulation.inlet_flow_ul_min?.[1] ?? 4}
+                                    onChange={(e) => {
+                                      const v = Number(e.target.value) || 4;
+                                      setFormDesign((prev) => ({
+                                        ...prev,
+                                        simulation: prev.simulation
+                                          ? {
+                                              ...prev.simulation,
+                                              inlet_flow_ul_min: [
+                                                prev.simulation.inlet_flow_ul_min[0] ?? 2,
+                                                v,
+                                              ],
+                                            }
+                                          : null,
+                                      }));
+                                    }}
+                                  />
+                                  <span className="unit">μL/min</span>
+                                </label>
+                              </div>
+                            )}
+
+                            <div className="field">
+                              <div className="field-label">
+                                出口压力
+                                <span className="src-tag">默认值</span>
+                              </div>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  value={formDesign.simulation.outlet_pressure_pa ?? 0}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 0;
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      simulation: prev.simulation
+                                        ? { ...prev.simulation, outlet_pressure_pa: v }
+                                        : null,
+                                    }));
+                                  }}
+                                />
+                                <span className="unit">Pa</span>
+                              </label>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="subtle" style={{ fontSize: 12, padding: '6px 0' }}>
+                            当前仅生成 CAD 几何；勾选上方「启用 COMSOL 仿真」可配置流体物性与入口流量。
                           </div>
                         )}
-
-                        <div className="field">
-                          <div className="field-label">
-                            出口压力
-                            <span className="src-tag">默认值</span>
-                          </div>
-                          <label className="input">
-                            <input
-                              type="number"
-                              value={formDesign.simulation?.outlet_pressure_pa ?? 0}
-                              onChange={(e) => {
-                                const v = Number(e.target.value) || 0;
-                                setFormDesign((prev) => ({
-                                  ...prev,
-                                  simulation: prev.simulation
-                                    ? { ...prev.simulation, outlet_pressure_pa: v }
-                                    : null,
-                                }));
-                              }}
-                            />
-                            <span className="unit">Pa</span>
-                          </label>
-                        </div>
                       </div>
 
                       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>

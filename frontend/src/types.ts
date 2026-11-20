@@ -172,13 +172,6 @@ export interface ParamRow {
   isMissingOrDefault?: boolean;
 }
 
-export interface DiffRow {
-  key: string;
-  from?: string;
-  to?: string;
-  note?: string;
-}
-
 export interface ModelProviderInfo {
   id: string;
   name: string;

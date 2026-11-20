@@ -39,15 +39,6 @@ export function getApiBase(): string {
   return (localStorage.getItem(API_BASE_STORAGE_KEY) || '').replace(/\/+$/, '');
 }
 
-export function setApiBase(base: string): void {
-  const clean = base.trim().replace(/\/+$/, '');
-  if (!clean) {
-    localStorage.removeItem(API_BASE_STORAGE_KEY);
-  } else {
-    localStorage.setItem(API_BASE_STORAGE_KEY, clean);
-  }
-}
-
 export function makeIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID().replace(/-/g, '');
