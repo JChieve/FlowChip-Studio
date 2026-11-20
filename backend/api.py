@@ -130,6 +130,33 @@ def projects(identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int 
             (identity, limit, offset))]
 
 
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: ID, identity: Owner):
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        artifact_keys = [
+            r["storage_key"]
+            for r in conn.execute("SELECT storage_key FROM artifacts WHERE project_id=?", (project_id,))
+        ]
+        conn.execute("DELETE FROM artifacts WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM jobs WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
+        conn.execute("DELETE FROM run_model_configs WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
+        conn.execute("DELETE FROM runs WHERE project_id=?", (project_id,))
+        conn.execute("UPDATE versions SET parent_id=NULL WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM versions WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM projects WHERE id=? AND owner=?", (project_id, identity))
+    base = root()
+    for key in artifact_keys:
+        path = (base / key).resolve()
+        if path.is_relative_to(base) and path.is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return {"deleted": True}
+
+
 @app.get("/api/projects/{project_id}/versions")
 def versions(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
     with db() as conn:

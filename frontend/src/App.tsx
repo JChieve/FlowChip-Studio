@@ -4,6 +4,7 @@ import {
   LayoutGrid,
   Sun,
   Moon,
+  Menu,
   PanelLeft,
   PanelRight,
   Download,
@@ -14,6 +15,9 @@ import {
   AlertTriangle,
   X,
   Cpu,
+  Trash2,
+  MessageSquare,
+  Layers,
 } from 'lucide-react';
 import {
   ArtifactItem,
@@ -35,6 +39,7 @@ import {
   checkHealth,
   computeClientPreview,
   createProject,
+  deleteProject,
   fetchArtifactBlob,
   fetchArtifactJson,
   fetchCapabilities,
@@ -176,6 +181,8 @@ export const App: React.FC = () => {
       : 'home'
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat');
   const [panelHidden, setPanelHidden] = useState(false);
   const [panelFullscreen, setPanelFullscreen] = useState(false);
   const [activeTab, setActiveTab] = useState<'preview' | 'sim' | 'params' | 'files' | 'versions'>('preview');
@@ -260,6 +267,8 @@ export const App: React.FC = () => {
     setActiveProjectId(null);
     setActiveProjectName('新项目');
     localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    setMobileSidebarOpen(false);
+    setMobilePane('chat');
     setView('home');
   }, [clearWorkspace]);
 
@@ -468,7 +477,8 @@ export const App: React.FC = () => {
         fetchModelConfigs().catch(() => [] as ModelConfigPublic[]),
       ]);
       setProjects(projs);
-      if (activeProjectId && !projs.some((item) => item.id === activeProjectId)) {
+      const savedProjectId = localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+      if (savedProjectId && !projs.some((item) => item.id === savedProjectId)) {
         clearWorkspace();
         setActiveProjectId(null);
         setActiveProjectName('新项目');
@@ -491,20 +501,17 @@ export const App: React.FC = () => {
           localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
           clearWorkspace();
         }
-      } else if (projs.length > 0) {
-        const pid = activeProjectId && projs.some((p) => p.id === activeProjectId)
-          ? activeProjectId
-          : projs[0].id;
-        setActiveProjectId(pid);
-        setActiveProjectName(projs.find((p) => p.id === pid)?.name || projs[0].name);
-        void syncJobAndProject(null, pid);
+      } else if (savedProjectId && projs.some((p) => p.id === savedProjectId)) {
+        setActiveProjectId(savedProjectId);
+        setActiveProjectName(projs.find((p) => p.id === savedProjectId)?.name || '新项目');
+        void syncJobAndProject(null, savedProjectId);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setCapabilities(null);
       }
     }
-  }, [activeProjectId, attachRunSSE, syncJobAndProject, clearWorkspace]);
+  }, [attachRunSSE, syncJobAndProject, clearWorkspace]);
 
   const refreshModelConfigs = useCallback(async () => {
     if (!apiHealthy || !getAuthToken()) return;
@@ -547,6 +554,28 @@ export const App: React.FC = () => {
     setActiveProjectName(created.name);
     localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, created.id);
     return created.id;
+  };
+
+  // Delete a backend project
+  const handleDeleteProject = async (proj: ProjectSummary, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm(`确定要删除项目「${proj.name}」吗？相关设计与产物记录将被永久移除。`)) {
+      return;
+    }
+    try {
+      await deleteProject(proj.id);
+      setProjects((prev) => prev.filter((p) => p.id !== proj.id));
+      if (activeProjectId === proj.id) {
+        clearWorkspace();
+        setActiveProjectId(null);
+        setActiveProjectName('新项目');
+        localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+        setView('home');
+      }
+      showToast(`已删除项目「${proj.name}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除项目失败');
+    }
   };
 
   // Start a natural language Agent run (or fallback if model not configured)
@@ -740,11 +769,23 @@ export const App: React.FC = () => {
 
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      {mobileSidebarOpen && (
+        <div
+          className="sidebar-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
       {/* ================= Sidebar ================= */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
         <div className="sidebar-top">
           <div className="brand">
-            <div className="brand-name" onClick={() => setView('home')}>
+            <div
+              className="brand-name"
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setView('home');
+              }}
+            >
               <span className="brand-mark">
                 <LogoMark />
               </span>
@@ -752,11 +793,19 @@ export const App: React.FC = () => {
             </div>
             <button
               type="button"
-              className="btn btn-ghost btn-icon"
+              className="btn btn-ghost btn-icon sidebar-collapse-btn"
               onClick={() => setSidebarCollapsed(true)}
               title="收起侧栏"
             >
               <PanelLeft className="icon" />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon sidebar-mobile-close"
+              onClick={() => setMobileSidebarOpen(false)}
+              title="关闭菜单"
+            >
+              <X className="icon" />
             </button>
           </div>
           <button
@@ -774,7 +823,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'workspace' ? 'active' : ''}`}
-            onClick={() => setView('workspace')}
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setView('workspace');
+            }}
           >
             <Folder className="icon" />
             我的项目
@@ -783,7 +835,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="nav-item"
-            onClick={() => setShowTemplateModal(true)}
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setShowTemplateModal(true);
+            }}
           >
             <LayoutGrid className="icon" />
             结构模板库
@@ -793,6 +848,7 @@ export const App: React.FC = () => {
             type="button"
             className={`nav-item ${view === 'models' ? 'active' : ''}`}
             onClick={() => {
+              setMobileSidebarOpen(false);
               setView('models');
               void refreshModelConfigs();
             }}
@@ -820,24 +876,39 @@ export const App: React.FC = () => {
         <div className="history scroll">
           {projects.length > 0
             ? projects.map((proj) => (
-                <button
+                <div
                   key={proj.id}
-                  type="button"
-                  className={`history-item ${activeProjectId === proj.id ? 'active' : ''}`}
-                  onClick={() => {
-                    clearWorkspace();
-                    setActiveProjectId(proj.id);
-                    setActiveProjectName(proj.name);
-                    localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
-                    setView('workspace');
-                    void syncJobAndProject(null, proj.id);
-                    void fetchProjectRuns(proj.id).then(async (runs) => {
-                      if (runs.length > 0) attachRunSSE(await fetchRunSnapshot(runs[0].id));
-                    }).catch(() => showToast('加载项目记录失败'));
-                  }}
+                  className={`history-row ${activeProjectId === proj.id ? 'active' : ''}`}
                 >
-                  <span>{proj.name}</span>
-                </button>
+                  <button
+                    type="button"
+                    className={`history-item ${activeProjectId === proj.id ? 'active' : ''}`}
+                    onClick={() => {
+                      clearWorkspace();
+                      setActiveProjectId(proj.id);
+                      setActiveProjectName(proj.name);
+                      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
+                      setMobileSidebarOpen(false);
+                      setMobilePane('chat');
+                      setView('workspace');
+                      void syncJobAndProject(null, proj.id);
+                      void fetchProjectRuns(proj.id).then(async (runs) => {
+                        if (runs.length > 0) attachRunSSE(await fetchRunSnapshot(runs[0].id));
+                      }).catch(() => showToast('加载项目记录失败'));
+                    }}
+                  >
+                    <span>{proj.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="history-del"
+                    title="删除项目"
+                    aria-label={`删除项目 ${proj.name}`}
+                    onClick={(e) => void handleDeleteProject(proj, e)}
+                  >
+                    <Trash2 className="icon icon-sm" />
+                  </button>
+                </div>
               ))
             : <div className="subtle" style={{ padding: 16 }}>暂无项目</div>}
         </div>
@@ -888,10 +959,19 @@ export const App: React.FC = () => {
       {/* ================= Main ================= */}
       <main className="main">
         <header className={`topbar ${view === 'workspace' ? 'bordered' : ''}`}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon mobile-menu-btn"
+            onClick={() => setMobileSidebarOpen(true)}
+            title="打开侧边栏菜单"
+          >
+            <Menu className="icon" />
+          </button>
+
           {sidebarCollapsed && (
             <button
               type="button"
-              className="btn btn-ghost btn-icon"
+              className="btn btn-ghost btn-icon desktop-expand-btn"
               onClick={() => setSidebarCollapsed(false)}
               title="展开侧栏"
             >
@@ -901,10 +981,10 @@ export const App: React.FC = () => {
 
           {view === 'workspace' && (
             <div className="crumbs">
-              <span>我的项目</span>
-              <span className="sep">/</span>
+              <span className="crumbs-prefix">我的项目</span>
+              <span className="sep crumbs-prefix">/</span>
               <strong>{activeProjectName}</strong>
-              <span className="badge" style={{ marginLeft: 6 }}>
+              <span className="badge crumbs-ver" style={{ marginLeft: 6 }}>
                 {liveRun?.version_id
                   ? `ver_${liveRun.version_id.slice(0, 6)}`
                   : '尚未生成版本'}
@@ -936,7 +1016,7 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-icon"
+                  className="btn btn-ghost btn-icon desktop-panel-toggle"
                   onClick={() => setPanelHidden((h) => !h)}
                   title="显示/隐藏产物面板"
                 >
@@ -1003,11 +1083,35 @@ export const App: React.FC = () => {
           />
         ) : (
           /* ================= Workspace (Chat + Artifact Panel) ================= */
-          <section
-            className={`workspace ${panelHidden ? 'panel-hidden' : ''} ${
-              panelFullscreen ? 'panel-fullscreen' : ''
-            }`}
-          >
+          <>
+            <div className="mobile-pane-bar">
+              <button
+                type="button"
+                className={`mobile-pane-tab ${mobilePane === 'chat' ? 'active' : ''}`}
+                onClick={() => setMobilePane('chat')}
+              >
+                <MessageSquare className="icon icon-sm" />
+                对话
+              </button>
+              <button
+                type="button"
+                className={`mobile-pane-tab ${mobilePane === 'panel' ? 'active' : ''}`}
+                onClick={() => setMobilePane('panel')}
+              >
+                <Layers className="icon icon-sm" />
+                预览与产物
+                {liveArtifacts.length > 0 && (
+                  <span className="badge badge-accent" style={{ height: 18, padding: '0 6px' }}>
+                    {liveArtifacts.length}
+                  </span>
+                )}
+              </button>
+            </div>
+            <section
+              className={`workspace ${panelHidden ? 'panel-hidden' : ''} ${
+                panelFullscreen ? 'panel-fullscreen' : ''
+              } mobile-show-${mobilePane}`}
+            >
             {/* ---------- Chat Column ---------- */}
             <div className="chat">
               <div className="thread scroll" ref={threadRef}>
@@ -1079,7 +1183,10 @@ export const App: React.FC = () => {
                               busy={actionBusy}
                               onApprove={() => handleLiveDecision('approve')}
                               onReject={() => handleLiveDecision('reject')}
-                              onEditParams={() => setActiveTab('params')}
+                              onEditParams={() => {
+                                setActiveTab('params');
+                                setMobilePane('panel');
+                              }}
                             />
                           )}
 
@@ -1770,6 +1877,7 @@ export const App: React.FC = () => {
               </div>
             </aside>
           </section>
+          </>
         )}
       </main>
 
@@ -1874,12 +1982,17 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* ================= Modal: Manual Design Run (/design-runs) ================= */}
+      {/* ================= Modal: Manual Design Run ================= */}
       {showManualModal && (
         <div className="modal-backdrop" onClick={() => setShowManualModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal modal-manual" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>参数化建模直连 (POST /api/projects/&#123;id&#125;/design-runs)</span>
+              <div>
+                <div>参数化建模</div>
+                <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-3)', marginTop: 2 }}>
+                  直接按微流控几何尺寸生成闭合 DXF 轮廓与二维预览
+                </div>
+              </div>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon btn-sm"
@@ -1889,251 +2002,312 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="modal-body">
-              <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                无需调用大模型，直接向后端提交结构化 <span className="mono">Design</span> 参数并生成闭合 DXF 流道轮廓、端口元数据与二维预览。
-              </div>
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setFormDesign({
-                      chip_type: 'straight',
-                      geometry: {
-                        unit: 'um',
-                        continuous_channel_width: 100,
-                        continuous_channel_length: 1000,
-                        outlet_width: 100,
-                        outlet_length: 1000,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    })
-                  }
-                >
-                  载入契约示例：直通道 (仅 CAD)
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setFormDesign({
-                      chip_type: 'T_junction',
-                      geometry: {
-                        unit: 'um',
-                        continuous_channel_width: 100,
-                        continuous_channel_length: 1500,
-                        dispersed_channel_width: 120,
-                        dispersed_channel_length: 800,
-                        outlet_width: 150,
-                        outlet_length: 2500,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    })
-                  }
-                >
-                  载入 T 型芯片 (仅 CAD)
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setFormDesign({
-                      chip_type: 'Y_junction',
-                      geometry: {
-                        unit: 'um',
-                        continuous_channel_width: 120,
-                        continuous_channel_length: 1200,
-                        dispersed_channel_width: 120,
-                        dispersed_channel_length: 1200,
-                        outlet_width: 160,
-                        outlet_length: 2000,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    })
-                  }
-                >
-                  载入 Y 型混合器
-                </button>
-              </div>
-
-              <div className="field">
-                <div className="field-label">芯片拓扑 (chip_type)</div>
-                <label className="input">
-                  <select
-                    value={formDesign.chip_type}
-                    onChange={(e) => {
-                      const ct = e.target.value as ChipType;
+              <div>
+                <div className="form-group-title">快速预设</div>
+                <div className="preset-bar">
+                  <button
+                    type="button"
+                    className={`preset-btn ${formDesign.chip_type === 'straight' ? 'active' : ''}`}
+                    onClick={() =>
                       setFormDesign((prev) => ({
-                        ...prev,
-                        chip_type: ct,
+                        chip_type: 'straight',
                         geometry: {
-                          ...prev.geometry,
-                          outlet_width:
-                            ct === 'straight'
-                              ? prev.geometry.continuous_channel_width
-                              : prev.geometry.outlet_width,
-                          dispersed_channel_width:
-                            ct === 'straight' ? null : prev.geometry.dispersed_channel_width || 100,
-                          dispersed_channel_length:
-                            ct === 'straight' ? null : prev.geometry.dispersed_channel_length || 800,
+                          unit: 'um',
+                          continuous_channel_width: 100,
+                          continuous_channel_length: 1000,
+                          outlet_width: 100,
+                          outlet_length: 1000,
+                          channel_height: 50,
                         },
-                      }));
-                    }}
+                        simulation: prev.simulation
+                          ? { ...prev.simulation, inlet_flow_ul_min: [2] }
+                          : null,
+                      }))
+                    }
                   >
-                    <option value="straight">straight (直通道)</option>
-                    <option value="T_junction">T_junction (T 型通道)</option>
-                    <option value="Y_junction">Y_junction (Y 型通道)</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="field">
-                <div className="field-label">连续相宽度 / 长度</div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <label className="input" style={{ flex: 1 }}>
-                    <input
-                      type="number"
-                      value={formDesign.geometry.continuous_channel_width}
-                      onChange={(e) => {
-                        const w = Number(e.target.value) || 100;
-                        setFormDesign((prev) => ({
-                          ...prev,
-                          geometry: {
-                            ...prev.geometry,
-                            continuous_channel_width: w,
-                            outlet_width:
-                              prev.chip_type === 'straight' ? w : prev.geometry.outlet_width,
-                          },
-                        }));
-                      }}
-                    />
-                    <span className="unit">W</span>
-                  </label>
-                  <label className="input" style={{ flex: 1 }}>
-                    <input
-                      type="number"
-                      value={formDesign.geometry.continuous_channel_length}
-                      onChange={(e) =>
-                        setFormDesign((prev) => ({
-                          ...prev,
-                          geometry: {
-                            ...prev.geometry,
-                            continuous_channel_length: Number(e.target.value) || 1000,
-                          },
-                        }))
-                      }
-                    />
-                    <span className="unit">L</span>
-                  </label>
+                    <strong>直通道</strong>
+                    <span>单入口 · 100×2000 μm</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-btn ${formDesign.chip_type === 'T_junction' ? 'active' : ''}`}
+                    onClick={() =>
+                      setFormDesign((prev) => ({
+                        chip_type: 'T_junction',
+                        geometry: {
+                          unit: 'um',
+                          continuous_channel_width: 100,
+                          continuous_channel_length: 1500,
+                          dispersed_channel_width: 120,
+                          dispersed_channel_length: 800,
+                          outlet_width: 150,
+                          outlet_length: 2500,
+                          channel_height: 50,
+                        },
+                        simulation: prev.simulation
+                          ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
+                          : null,
+                      }))
+                    }
+                  >
+                    <strong>T 型液滴芯片</strong>
+                    <span>正交汇流 · 100/120/150 μm</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-btn ${formDesign.chip_type === 'Y_junction' ? 'active' : ''}`}
+                    onClick={() =>
+                      setFormDesign((prev) => ({
+                        chip_type: 'Y_junction',
+                        geometry: {
+                          unit: 'um',
+                          continuous_channel_width: 120,
+                          continuous_channel_length: 1200,
+                          dispersed_channel_width: 120,
+                          dispersed_channel_length: 1200,
+                          outlet_width: 160,
+                          outlet_length: 2000,
+                          channel_height: 50,
+                        },
+                        simulation: prev.simulation
+                          ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
+                          : null,
+                      }))
+                    }
+                  >
+                    <strong>Y 型混合器</strong>
+                    <span>60° 汇流 · 120/120/160 μm</span>
+                  </button>
                 </div>
               </div>
 
-              {formDesign.chip_type !== 'straight' && (
-                <div className="field">
-                  <div className="field-label">分散相宽度 / 长度</div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <label className="input" style={{ flex: 1 }}>
-                      <input
-                        type="number"
-                        value={formDesign.geometry.dispersed_channel_width ?? 100}
-                        onChange={(e) =>
+              <div className="manual-section">
+                <div className="form-group-title">
+                  <span>几何尺寸</span>
+                  <span className="mono">单位: μm</span>
+                </div>
+
+                <div className="manual-grid">
+                  <div className="form-field">
+                    <label>芯片拓扑</label>
+                    <label className="input">
+                      <select
+                        value={formDesign.chip_type}
+                        onChange={(e) => {
+                          const ct = e.target.value as ChipType;
                           setFormDesign((prev) => ({
                             ...prev,
+                            chip_type: ct,
                             geometry: {
                               ...prev.geometry,
-                              dispersed_channel_width: Number(e.target.value) || 100,
+                              outlet_width:
+                                ct === 'straight'
+                                  ? prev.geometry.continuous_channel_width
+                                  : prev.geometry.outlet_width,
+                              dispersed_channel_width:
+                                ct === 'straight' ? null : prev.geometry.dispersed_channel_width || 100,
+                              dispersed_channel_length:
+                                ct === 'straight' ? null : prev.geometry.dispersed_channel_length || 800,
                             },
-                          }))
-                        }
-                      />
-                      <span className="unit">W</span>
+                            simulation: prev.simulation
+                              ? {
+                                  ...prev.simulation,
+                                  inlet_flow_ul_min:
+                                    ct === 'straight'
+                                      ? [prev.simulation.inlet_flow_ul_min[0] || 2]
+                                      : [
+                                          prev.simulation.inlet_flow_ul_min[0] || 2,
+                                          prev.simulation.inlet_flow_ul_min[1] || 4,
+                                        ],
+                                }
+                              : null,
+                          }));
+                        }}
+                      >
+                        <option value="straight">直通道 (straight)</option>
+                        <option value="T_junction">T 型通道 (T_junction)</option>
+                        <option value="Y_junction">Y 型通道 (Y_junction)</option>
+                      </select>
                     </label>
-                    <label className="input" style={{ flex: 1 }}>
+                  </div>
+
+                  <div className="form-field">
+                    <label>通道高度</label>
+                    <label className="input">
                       <input
                         type="number"
-                        value={formDesign.geometry.dispersed_channel_length ?? 800}
+                        value={formDesign.geometry.channel_height}
                         onChange={(e) =>
                           setFormDesign((prev) => ({
                             ...prev,
                             geometry: {
                               ...prev.geometry,
-                              dispersed_channel_length: Number(e.target.value) || 800,
+                              channel_height: Number(e.target.value) || 50,
                             },
                           }))
                         }
                       />
-                      <span className="unit">L</span>
+                      <span className="unit">μm</span>
+                    </label>
+                  </div>
+
+                  <div className="form-field">
+                    <label>{formDesign.chip_type === 'T_junction' ? '连续相入口宽度' : '入口 1 宽度'}</label>
+                    <label className="input">
+                      <input
+                        type="number"
+                        value={formDesign.geometry.continuous_channel_width}
+                        onChange={(e) => {
+                          const w = Number(e.target.value) || 100;
+                          setFormDesign((prev) => ({
+                            ...prev,
+                            geometry: {
+                              ...prev.geometry,
+                              continuous_channel_width: w,
+                              outlet_width:
+                                prev.chip_type === 'straight' ? w : prev.geometry.outlet_width,
+                            },
+                          }));
+                        }}
+                      />
+                      <span className="unit">μm</span>
+                    </label>
+                  </div>
+
+                  <div className="form-field">
+                    <label>{formDesign.chip_type === 'T_junction' ? '连续相入口长度' : '入口 1 长度'}</label>
+                    <label className="input">
+                      <input
+                        type="number"
+                        value={formDesign.geometry.continuous_channel_length}
+                        onChange={(e) =>
+                          setFormDesign((prev) => ({
+                            ...prev,
+                            geometry: {
+                              ...prev.geometry,
+                              continuous_channel_length: Number(e.target.value) || 1000,
+                            },
+                          }))
+                        }
+                      />
+                      <span className="unit">μm</span>
+                    </label>
+                  </div>
+
+                  {formDesign.chip_type !== 'straight' && (
+                    <>
+                      <div className="form-field">
+                        <label>{formDesign.chip_type === 'T_junction' ? '分散相入口宽度' : '入口 2 宽度'}</label>
+                        <label className="input">
+                          <input
+                            type="number"
+                            value={formDesign.geometry.dispersed_channel_width ?? 100}
+                            onChange={(e) =>
+                              setFormDesign((prev) => ({
+                                ...prev,
+                                geometry: {
+                                  ...prev.geometry,
+                                  dispersed_channel_width: Number(e.target.value) || 100,
+                                },
+                              }))
+                            }
+                          />
+                          <span className="unit">μm</span>
+                        </label>
+                      </div>
+
+                      <div className="form-field">
+                        <label>{formDesign.chip_type === 'T_junction' ? '分散相入口长度' : '入口 2 长度'}</label>
+                        <label className="input">
+                          <input
+                            type="number"
+                            value={formDesign.geometry.dispersed_channel_length ?? 800}
+                            onChange={(e) =>
+                              setFormDesign((prev) => ({
+                                ...prev,
+                                geometry: {
+                                  ...prev.geometry,
+                                  dispersed_channel_length: Number(e.target.value) || 800,
+                                },
+                              }))
+                            }
+                          />
+                          <span className="unit">μm</span>
+                        </label>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="form-field">
+                    <label>出口宽度</label>
+                    <label className="input">
+                      <input
+                        type="number"
+                        value={formDesign.geometry.outlet_width}
+                        onChange={(e) => {
+                          const w = Number(e.target.value) || 100;
+                          setFormDesign((prev) => ({
+                            ...prev,
+                            geometry: {
+                              ...prev.geometry,
+                              outlet_width: w,
+                              continuous_channel_width:
+                                prev.chip_type === 'straight'
+                                  ? w
+                                  : prev.geometry.continuous_channel_width,
+                            },
+                          }));
+                        }}
+                      />
+                      <span className="unit">μm</span>
+                    </label>
+                  </div>
+
+                  <div className="form-field">
+                    <label>出口长度</label>
+                    <label className="input">
+                      <input
+                        type="number"
+                        value={formDesign.geometry.outlet_length}
+                        onChange={(e) =>
+                          setFormDesign((prev) => ({
+                            ...prev,
+                            geometry: {
+                              ...prev.geometry,
+                              outlet_length: Number(e.target.value) || 1000,
+                            },
+                          }))
+                        }
+                      />
+                      <span className="unit">μm</span>
                     </label>
                   </div>
                 </div>
-              )}
-
-              <div className="field">
-                <div className="field-label">出口宽度 / 长度</div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <label className="input" style={{ flex: 1 }}>
-                    <input
-                      type="number"
-                      value={formDesign.geometry.outlet_width}
-                      onChange={(e) => {
-                        const w = Number(e.target.value) || 100;
-                        setFormDesign((prev) => ({
-                          ...prev,
-                          geometry: {
-                            ...prev.geometry,
-                            outlet_width: w,
-                            continuous_channel_width:
-                              prev.chip_type === 'straight'
-                                ? w
-                                : prev.geometry.continuous_channel_width,
-                          },
-                        }));
-                      }}
-                    />
-                    <span className="unit">W</span>
-                  </label>
-                  <label className="input" style={{ flex: 1 }}>
-                    <input
-                      type="number"
-                      value={formDesign.geometry.outlet_length}
-                      onChange={(e) =>
-                        setFormDesign((prev) => ({
-                          ...prev,
-                          geometry: {
-                            ...prev.geometry,
-                            outlet_length: Number(e.target.value) || 1000,
-                          },
-                        }))
-                      }
-                    />
-                    <span className="unit">L</span>
-                  </label>
-                </div>
               </div>
 
-              <div className="field">
-                <div className="field-label">通道高度 (channel_height)</div>
-                <label className="input">
-                  <input
-                    type="number"
-                    value={formDesign.geometry.channel_height}
-                    onChange={(e) =>
-                      setFormDesign((prev) => ({
-                        ...prev,
-                        geometry: {
-                          ...prev.geometry,
-                          channel_height: Number(e.target.value) || 50,
-                        },
-                      }))
-                    }
-                  />
-                  <span className="unit">μm</span>
-                </label>
-              </div>
+              <label className="manual-sim-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(formDesign.simulation)}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setFormDesign((prev) => ({
+                      ...prev,
+                      simulation: enabled
+                        ? prev.simulation || {
+                            physics: 'laminar_flow',
+                            study_type: 'stationary',
+                            density_kg_m3: 998,
+                            dynamic_viscosity_pa_s: 0.001,
+                            inlet_flow_ul_min: prev.chip_type === 'straight' ? [2] : [2, 4],
+                            outlet_pressure_pa: 0,
+                          }
+                        : null,
+                    }));
+                  }}
+                />
+                <span>同时提交 COMSOL 单相层流仿真（需后端已配置求解器）</span>
+              </label>
             </div>
             <div className="modal-foot">
               <button
@@ -2149,7 +2323,7 @@ export const App: React.FC = () => {
                 disabled={actionBusy}
                 onClick={() => handleStartDesignRun(formDesign)}
               >
-                提交参数并生成待确认快照
+                开始建模
               </button>
             </div>
           </div>
@@ -2171,7 +2345,7 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="template-grid">
                 {[
                   {
                     name: '直通道结构 (straight)',

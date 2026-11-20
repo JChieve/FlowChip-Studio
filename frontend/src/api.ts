@@ -127,6 +127,12 @@ export async function createProject(name: string, idempotencyKey?: string): Prom
   });
 }
 
+export async function deleteProject(projectId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/api/projects/${projectId}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function fetchProjectVersions(projectId: string, limit = 50, offset = 0): Promise<VersionRecord[]> {
   return requestJson<VersionRecord[]>(`/api/projects/${projectId}/versions?limit=${limit}&offset=${offset}`);
 }

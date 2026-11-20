@@ -128,3 +128,17 @@ def test_model_disabled_and_bad_geometry(client):
     response = send(client, f"/api/projects/{pid}/agent-runs", {"message": "设计一个流道"}, status=503)
     assert response["detail"] == "MODEL_NOT_CONFIGURED"
     send(client, f"/api/projects/{pid}/design-runs", DESIGN | {"chip_type": "straight"}, status=422)
+
+
+def test_delete_project_cascades(client):
+    pid = project(client)
+    run = send(client, f"/api/projects/{pid}/design-runs", DESIGN)
+    approve(client, run)
+    worker.tick()
+    other = {"Authorization": "Bearer " + "B" * 32}
+    assert client.delete(f"/api/projects/{pid}", headers=other).status_code == 404
+    deleted = client.delete(f"/api/projects/{pid}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert client.get("/api/projects").json() == []
+    assert client.get(f"/api/projects/{pid}/runs").status_code == 404
