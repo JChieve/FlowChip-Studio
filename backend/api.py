@@ -130,6 +130,14 @@ def projects(identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int 
             (identity, limit, offset))]
 
 
+@app.put("/api/projects/{project_id}")
+def rename_project(project_id: ID, body: ProjectInput, identity: Owner):
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        conn.execute("UPDATE projects SET name=? WHERE id=? AND owner=?", (body.name, project_id, identity))
+        return dict(project(conn, project_id, identity))
+
+
 @app.get("/api/projects/{project_id}/versions")
 def versions(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
     with db() as conn:
