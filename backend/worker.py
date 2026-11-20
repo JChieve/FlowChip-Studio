@@ -31,23 +31,34 @@ RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solut
            "streamlines.png": "image/png"}
 
 
+# --- 上方是 RESULTS = {...}，从 def process_round(row): 开始整体替换 ---
 def process_round(row):
     run_id = row["id"]
     try:
         with db() as conn:
+            proj = conn.execute("SELECT name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
             parent = conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
             history = [dict(r) for r in conn.execute(
                 """SELECT message, answer, status FROM runs WHERE project_id=? AND thread_id=? AND id<>?
                    ORDER BY created_at DESC LIMIT 6""", (row["project_id"], row["thread_id"], run_id))][::-1]
+        need_title = bool(proj and (proj["name"].startswith("新建设计") or proj["name"].startswith("未命名")))
+        new_title = ""
         with llm.use_config(run_model_config(run_id), row["thread_id"]):
             output = agent.graph.invoke({
                 "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
             })
+            if need_title:
+                try:
+                    new_title = agent.summarize_title(row["message"], output.get("answer", ""))
+                except Exception as title_exc:
+                    LOG.warning("Auto-title for %s skipped (%s)", row["project_id"], type(title_exc).__name__)
         pending = None
         if output.get("proposal"):
             design = Design.model_validate(output["proposal"])
             pending = {"decision_id": uid(), "parameters": output["proposal"], "preview": preview(design)}
         with db(write=True) as conn:
+            if new_title:
+                conn.execute("UPDATE projects SET name=? WHERE id=?", (new_title, row["project_id"]))
             event(conn, run_id, "assistant.message", text=output["answer"])
             if pending:
                 event(conn, run_id, "decision.required", **pending)
