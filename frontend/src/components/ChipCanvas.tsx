@@ -24,6 +24,7 @@ interface ChipCanvasProps {
     pressure?: string;
     streamlines?: string;
   };
+  onSwitchTo3D?: () => void;
 }
 
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
@@ -38,6 +39,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   simField = 'velocity',
   onChangeSimField,
   simImageUrls,
+  onSwitchTo3D,
 }) => {
   const [panMode, setPanMode] = useState<boolean>(false);
   const [zoom, setZoom] = useState<number>(100);
@@ -301,6 +303,17 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </>
         )}
       </div>
+
+      {mode === 'preview' && onSwitchTo3D && (
+        <div className="canvas-mode-switch">
+          <button type="button" className="active">
+            2D
+          </button>
+          <button type="button" onClick={onSwitchTo3D}>
+            3D
+          </button>
+        </div>
+      )}
 
       {activeSimImageUrl ? (
         <div

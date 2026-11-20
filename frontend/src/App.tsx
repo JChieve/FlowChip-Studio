@@ -70,6 +70,8 @@ import {
   ToolCallList,
 } from './components/Widgets';
 
+const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
+
 const ACTIVE_RUN_STORAGE_KEY = 'fc-active-run-id';
 const ACTIVE_PROJECT_STORAGE_KEY = 'fc-active-project-id';
 
@@ -186,6 +188,7 @@ export const App: React.FC = () => {
   const [panelHidden, setPanelHidden] = useState(false);
   const [panelFullscreen, setPanelFullscreen] = useState(false);
   const [activeTab, setActiveTab] = useState<'preview' | 'sim' | 'params' | 'files' | 'versions'>('preview');
+  const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
   const [simField, setSimField] = useState<'velocity' | 'pressure' | 'streamlines'>('velocity');
 
   // Toast message
@@ -1298,7 +1301,7 @@ export const App: React.FC = () => {
                     className={`tab ${activeTab === 'preview' ? 'active' : ''}`}
                     onClick={() => setActiveTab('preview')}
                   >
-                    二维预览
+                    芯片预览
                   </button>
                   <button
                     type="button"
@@ -1359,17 +1362,40 @@ export const App: React.FC = () => {
               </div>
 
               <div className="panel-body">
-                {/* 1. 二维预览 Tab */}
+                {/* 1. 芯片预览 Tab (2D / 3D) */}
                 {activeTab === 'preview' && (
                   <div className="pane">
-                    {hasDesign ? <ChipCanvas
-                      mode="preview"
-                      design={formDesign}
-                      previewData={activePreviewData}
-                      preferServerOutline={hasServerPreview}
-                      versionLabel={versionLabel}
-                      geometryId={liveJob?.output?.geometry_id}
-                    /> : <div className="pane-section subtle">提交并确认设计参数后显示二维预览。</div>}
+                    {hasDesign ? (
+                      previewMode === '3d' ? (
+                        <React.Suspense
+                          fallback={
+                            <div className="canvas canvas-3d" style={{ display: 'grid', placeItems: 'center', color: '#94a3b8', fontSize: 13 }}>
+                              正在加载 3D 光学引擎…
+                            </div>
+                          }
+                        >
+                          <ChipCanvas3D
+                            design={formDesign}
+                            previewData={activePreviewData}
+                            versionLabel={versionLabel}
+                            geometryId={liveJob?.output?.geometry_id}
+                            onSwitchTo2D={() => setPreviewMode('2d')}
+                          />
+                        </React.Suspense>
+                      ) : (
+                        <ChipCanvas
+                          mode="preview"
+                          design={formDesign}
+                          previewData={activePreviewData}
+                          preferServerOutline={hasServerPreview}
+                          versionLabel={versionLabel}
+                          geometryId={liveJob?.output?.geometry_id}
+                          onSwitchTo3D={() => setPreviewMode('3d')}
+                        />
+                      )
+                    ) : (
+                      <div className="pane-section subtle">提交并确认设计参数后显示 2D / 3D 预览。</div>
+                    )}
                   </div>
                 )}
 
