@@ -235,6 +235,8 @@ export const App: React.FC = () => {
     streamlines?: string;
   }>({});
   const [actionBusy, setActionBusy] = useState(false);
+  const [projectSwitching, setProjectSwitching] = useState(false);
+  const projectSwitchSeqRef = useRef(0);
   const decisionKeyRef = useRef<{ runId: string; decision: string; key: string } | null>(null);
   const sseCleanupRef = useRef<(() => void) | null>(null);
 
@@ -328,7 +330,7 @@ export const App: React.FC = () => {
           setLiveJob(job);
           if (job.artifacts?.length) {
             setLiveArtifacts(job.artifacts);
-            void loadSimImages(job.artifacts);
+            await loadSimImages(job.artifacts);
           }
         } catch {
           // ignore
@@ -557,6 +559,49 @@ export const App: React.FC = () => {
     setActiveProjectName(created.name);
     localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, created.id);
     return created.id;
+  };
+
+  // Switch to a cloud project cleanly with loading state & stale-response guard
+  const handleSelectProject = async (proj: ProjectSummary) => {
+    const seq = ++projectSwitchSeqRef.current;
+    setProjectSwitching(true);
+    clearWorkspace();
+    setActiveProjectId(proj.id);
+    setActiveProjectName(proj.name);
+    localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
+    setMobileSidebarOpen(false);
+    setMobilePane('chat');
+    setView('workspace');
+
+    try {
+      const [vers, runsList] = await Promise.all([
+        fetchProjectVersions(proj.id),
+        fetchProjectRuns(proj.id),
+      ]);
+      if (seq !== projectSwitchSeqRef.current) return;
+      setProjectVersions(vers);
+      setProjectRuns(runsList);
+      if (vers.length > 0) {
+        setFormDesign(vers[0].parameters);
+      }
+      if (runsList.length > 0) {
+        const snap = await fetchRunSnapshot(runsList[0].id);
+        if (seq !== projectSwitchSeqRef.current) return;
+        if (snap.job_id) {
+          await syncJobAndProject(snap.job_id, null);
+          if (seq !== projectSwitchSeqRef.current) return;
+        }
+        attachRunSSE(snap);
+      }
+    } catch {
+      if (seq === projectSwitchSeqRef.current) {
+        showToast('加载项目记录失败');
+      }
+    } finally {
+      if (seq === projectSwitchSeqRef.current) {
+        setProjectSwitching(false);
+      }
+    }
   };
 
   // Delete a backend project
@@ -886,19 +931,7 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className={`history-item ${activeProjectId === proj.id ? 'active' : ''}`}
-                    onClick={() => {
-                      clearWorkspace();
-                      setActiveProjectId(proj.id);
-                      setActiveProjectName(proj.name);
-                      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
-                      setMobileSidebarOpen(false);
-                      setMobilePane('chat');
-                      setView('workspace');
-                      void syncJobAndProject(null, proj.id);
-                      void fetchProjectRuns(proj.id).then(async (runs) => {
-                        if (runs.length > 0) attachRunSSE(await fetchRunSnapshot(runs[0].id));
-                      }).catch(() => showToast('加载项目记录失败'));
-                    }}
+                    onClick={() => void handleSelectProject(proj)}
                   >
                     <span>{proj.name}</span>
                   </button>
@@ -1365,12 +1398,23 @@ export const App: React.FC = () => {
                 {/* 1. 芯片预览 Tab (2D / 3D) */}
                 {activeTab === 'preview' && (
                   <div className="pane">
-                    {hasDesign ? (
+                    {projectSwitching ? (
+                      <div className={`canvas canvas-loading ${previewMode === '3d' ? 'canvas-3d' : ''}`}>
+                        <div className="canvas-loading-card">
+                          <div className="canvas-loading-ring" />
+                          <div className="canvas-loading-title">正在加载芯片预览…</div>
+                          <div className="canvas-loading-sub">{activeProjectName}</div>
+                        </div>
+                      </div>
+                    ) : hasDesign ? (
                       previewMode === '3d' ? (
                         <React.Suspense
                           fallback={
-                            <div className="canvas canvas-3d" style={{ display: 'grid', placeItems: 'center', color: '#94a3b8', fontSize: 13 }}>
-                              正在加载 3D 光学引擎…
+                            <div className="canvas canvas-loading canvas-3d">
+                              <div className="canvas-loading-card">
+                                <div className="canvas-loading-ring" />
+                                <div className="canvas-loading-title">正在加载 3D 光学引擎…</div>
+                              </div>
                             </div>
                           }
                         >
@@ -1402,6 +1446,15 @@ export const App: React.FC = () => {
                 {/* 2. 仿真结果 Tab */}
                 {activeTab === 'sim' && (
                   <div className="pane">
+                    {projectSwitching ? (
+                      <div className="canvas canvas-loading">
+                        <div className="canvas-loading-card">
+                          <div className="canvas-loading-ring" />
+                          <div className="canvas-loading-title">正在加载仿真结果…</div>
+                          <div className="canvas-loading-sub">{activeProjectName}</div>
+                        </div>
+                      </div>
+                    ) : (
                     <ChipCanvas
                       mode="simulation"
                       design={formDesign}
@@ -1413,6 +1466,7 @@ export const App: React.FC = () => {
                       onChangeSimField={setSimField}
                       simImageUrls={simImageUrls}
                     />
+                    )}
                     <div className="pane-section">
                       <div className="pane-section-title">
                         <span>关键指标</span>

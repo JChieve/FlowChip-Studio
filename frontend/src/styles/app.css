@@ -500,6 +500,57 @@ a { color: var(--accent-text); text-decoration: none; }
   color: #7dd3fc;
 }
 .canvas-toolbar-3d .sep { background: rgba(148, 163, 184, 0.25); }
+
+/* 预览切换缓冲状态 */
+.canvas-loading {
+  display: grid;
+  place-items: center;
+}
+.canvas-loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 28px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+  animation: fadeIn 180ms var(--ease) both;
+}
+.canvas-3d .canvas-loading-card {
+  background: rgba(15, 23, 42, 0.76);
+  border-color: rgba(125, 211, 252, 0.26);
+  backdrop-filter: blur(12px);
+}
+.canvas-loading-ring {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2.5px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  border-top-color: var(--accent);
+  animation: spin 0.85s linear infinite;
+}
+.canvas-3d .canvas-loading-ring {
+  border-color: rgba(56, 189, 248, 0.2);
+  border-top-color: #38bdf8;
+}
+.canvas-loading-title {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+}
+.canvas-3d .canvas-loading-title { color: #e2e8f0; }
+.canvas-loading-sub {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-3d .canvas-loading-sub { color: #94a3b8; }
 .canvas-legend {
   position: absolute; top: 14px; right: 14px; padding: 10px 12px; border-radius: var(--r-md);
   background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm);
