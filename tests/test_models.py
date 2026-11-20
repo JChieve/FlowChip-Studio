@@ -134,14 +134,14 @@ def test_opencode_go_model_discovery(client, monkeypatch):
 
 def test_anthropic_protocol():
     from anthropic import Anthropic
-    import httpx2
     from langchain_core.messages import HumanMessage, SystemMessage
+    import httpx2
     calls = []
 
     def respond(request):
         calls.append(json.loads(request.content))
         assert request.headers["authorization"] == "Bearer test"
-        return httpx2.Response(200, json={"id": "test", "type": "message", "role": "assistant",
+        return httpx.Response(200, json={"id": "test", "type": "message", "role": "assistant",
             "model": "test-model", "content": [{"type": "tool_use", "id": "tool-1", "name": "llm_probe",
                                                   "input": {"value": "ok"}}],
             "stop_reason": "tool_use", "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})

@@ -90,3 +90,16 @@ def explain_results(parameters, metrics):
         HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
     ])
     return response.text.strip()[:6000]
+
+
+def summarize_title(message: str, answer: str = "") -> str:
+    response = model().invoke([
+        SystemMessage(
+            content="你是微流控芯片设计助手。请根据用户的设计需求，提炼一个简短准确的中文项目标题"
+                    "（6到14个字，例如“10μm细胞挤压微流控通道”、“T型液滴生成芯片”）。"
+                    "只输出标题文本本身，不要引号、句号或任何多余解释。"
+        ),
+        HumanMessage(content=encode({"request": message[:1000], "assistant_reply": answer[:500]})),
+    ])
+    title = response.text.strip().strip('"\'“”《》。，、：: ')
+    return title[:24] if title else ""
