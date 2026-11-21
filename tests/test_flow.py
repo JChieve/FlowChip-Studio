@@ -51,7 +51,9 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
     def model_api(request):
         body = json.loads(request.content)
         calls.append(body)
-        assert {t["function"]["name"] for t in body["tools"]} == {"list_templates", "propose_design"}
+        assert {t["function"]["name"] for t in body["tools"]} == {
+            "list_templates", "propose_design", "ask_clarification",
+        }
         if len(calls) == 1:
             name, args = "list_templates", {}
         else:

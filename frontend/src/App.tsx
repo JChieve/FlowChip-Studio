@@ -10,12 +10,12 @@ import {
   Download,
   Maximize2,
   SquarePen,
+  Trash2,
   KeyRound,
   Check,
   AlertTriangle,
   X,
   Cpu,
-  Trash2,
   MessageSquare,
   Layers,
 } from 'lucide-react';
@@ -26,6 +26,7 @@ import {
   Design,
   ModelConfigPublic,
   ModelProviderInfo,
+  ModularSegment,
   ParamRow,
   PreviewData,
   ProjectSummary,
@@ -39,6 +40,7 @@ import {
   checkHealth,
   computeClientPreview,
   createProject,
+  renameProject,
   deleteProject,
   fetchArtifactBlob,
   fetchArtifactJson,
@@ -69,6 +71,7 @@ import {
   PipelineStepper,
   ToolCallList,
 } from './components/Widgets';
+import { ClarificationCard, parseClarification } from './ClarificationCard';
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -90,9 +93,71 @@ const DEFAULT_DESIGN: Design = {
   simulation: null,
 };
 
+function formatModularSegment(seg: ModularSegment): { name: string; detail: string } {
+  const segType = seg.type || seg.kind || 'segment';
+  if (segType === 'straight') {
+    return {
+      name: '直通道 (straight)',
+      detail: `长 ${seg.length ?? '-'} μm · 宽 ${seg.width ?? '-'} μm`,
+    };
+  }
+  if (segType === 'taper') {
+    return {
+      name: '渐缩/渐扩段 (taper)',
+      detail: `长 ${seg.length ?? '-'} μm · 宽 ${seg.width_start ?? '-'} → ${seg.width_end ?? '-'} μm`,
+    };
+  }
+  if (segType === 'serpentine') {
+    return {
+      name: '蛇形通道 (serpentine)',
+      detail: `${seg.cycles ?? '-'} 周期 · 振幅 ${seg.amplitude ?? '-'} μm · 节距 ${seg.pitch ?? '-'} μm · 宽 ${seg.width ?? '-'} μm`,
+    };
+  }
+  if (segType === 'side_inlet') {
+    const sideMap: Record<string, string> = { top: '上方', bottom: '下方', both: '上下双侧' };
+    const sideLabel = sideMap[String(seg.side || '')] || String(seg.side || '-');
+    const angle = seg.angle_deg ?? seg.branch_angle_deg;
+    return {
+      name: '侧向入口 (side_inlet)',
+      detail: `${sideLabel} · 宽 ${seg.width ?? '-'} μm · 支路长 ${seg.branch_length ?? '-'} μm${
+        angle != null ? ` · 夹角 ${angle}°` : ''
+      }`,
+    };
+  }
+  return { name: String(segType), detail: JSON.stringify(seg) };
+}
+
 function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   const g = design.geometry;
   const s = design.simulation;
+
+  if (design.chip_type === 'modular') {
+    const rows: ParamRow[] = [
+      {
+        label: '芯片类型',
+        value: '模块化组合结构 (modular)',
+        source: isAiProposal ? 'AI 识别' : '工程 DSL',
+        isAi: isAiProposal,
+      },
+      { label: '通道高度', value: `${g.channel_height} μm`, source: '设计参数' },
+    ];
+    (g.segments || []).forEach((seg, idx) => {
+      const { name, detail } = formatModularSegment(seg);
+      rows.push({
+        label: `第 ${idx + 1} 段 · ${name}`,
+        value: detail,
+        source: isAiProposal ? 'AI 生成' : '工程 DSL',
+        isAi: isAiProposal,
+      });
+    });
+    rows.push({
+      label: '仿真类型',
+      value: '仅生成 CAD（模块化结构）',
+      source: '系统限制',
+    });
+    return rows;
+  }
+
   const chipLabel =
     design.chip_type === 'T_junction'
       ? 'T 型液滴发生器 (T_junction)'
@@ -131,6 +196,12 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
     { label: '出口长度', value: `${g.outlet_length} μm`, source: '用户输入' },
     { label: '通道高度', value: `${g.channel_height} μm`, source: '用户输入' }
   );
+  if (g.transition_angle_deg != null) {
+    rows.push({ label: '变宽过渡角', value: `${g.transition_angle_deg}°`, source: '设计参数' });
+  }
+  if (g.branch_angle_deg != null) {
+    rows.push({ label: '支路夹角', value: `${g.branch_angle_deg}°`, source: '设计参数' });
+  }
   if (s) {
     rows.push(
       {
@@ -240,6 +311,11 @@ export const App: React.FC = () => {
   const projectSwitchSeqRef = useRef(0);
   const decisionKeyRef = useRef<{ runId: string; decision: string; key: string } | null>(null);
   const sseCleanupRef = useRef<(() => void) | null>(null);
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
 
   // Composer inputs
   const [homeInput, setHomeInput] = useState('');
@@ -247,13 +323,13 @@ export const App: React.FC = () => {
 
   // Editable Design Parameters in "参数" tab & Manual Design modal
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
-  const [changedFields, setChangedFields] = useState<Set<string>>(
-    () => new Set()
-  );
+  const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
 
   const threadRef = useRef<HTMLDivElement | null>(null);
 
   const clearWorkspace = useCallback(() => {
+    projectSwitchSeqRef.current += 1;
+    setProjectSwitching(false);
     sseCleanupRef.current?.();
     setLiveRun(null);
     setLiveJob(null);
@@ -269,81 +345,131 @@ export const App: React.FC = () => {
     localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
   }, []);
 
-  const handleNewDesign = useCallback(() => {
-    clearWorkspace();
-    setActiveProjectId(null);
-    setActiveProjectName('新项目');
-    localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
-    setMobileSidebarOpen(false);
-    setMobilePane('chat');
-    setView('home');
-  }, [clearWorkspace]);
+  // Immediately create a new backend project and switch into a clean workspace
+  const startNewDesign = useCallback(async () => {
+    if (actionBusy) return;
+    if (!apiHealthy || !getAuthToken()) {
+      setShowAuthModal(true);
+      showToast('请先连接后端并配置访问令牌');
+      return;
+    }
 
-  // Keyboard shortcut: Ctrl/Cmd + K -> New Design
+    setActionBusy(true);
+    try {
+      const timeLabel = new Date().toLocaleTimeString('zh-CN', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const created = await createProject(`新建设计 ${timeLabel}`);
+      activeProjectIdRef.current = created.id;
+      clearWorkspace();
+      setProjects((prev) => [created, ...prev]);
+      setActiveProjectId(created.id);
+      setActiveProjectName(created.name);
+      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, created.id);
+      setMobileSidebarOpen(false);
+      setMobilePane('chat');
+      setView('workspace');
+      showToast(`已新建项目：${created.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '新建项目失败');
+    } finally {
+      setActionBusy(false);
+    }
+  }, [actionBusy, apiHealthy, clearWorkspace, showToast]);
+
+  // Keyboard shortcut: Ctrl/Cmd + K -> Create new design project immediately
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        handleNewDesign();
+        void startNewDesign();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNewDesign]);
+  }, [startNewDesign]);
 
   // Load authenticated image blobs and preview.json when artifacts arrive
-  const loadSimImages = useCallback(async (arts: ArtifactItem[]) => {
-    const previewArt = arts.find((a) => a.name === 'preview.json');
-    if (previewArt) {
-      try {
-        const pData = await fetchArtifactJson<PreviewData>(previewArt.id);
-        if (pData && Array.isArray(pData.outline)) {
-          setServerPreview(pData);
-        }
-      } catch {
-        // ignore
-      }
-    }
-    const map: { velocity?: string; pressure?: string; streamlines?: string } = {};
-    for (const a of arts) {
-      if (a.name === 'velocity.png' || a.name === 'pressure.png' || a.name === 'streamlines.png') {
+  const loadSimImages = useCallback(
+    async (arts: ArtifactItem[], expectedProjectId?: string | null) => {
+      const previewArt = arts.find((a) => a.name === 'preview.json');
+      if (previewArt) {
         try {
-          const blob = await fetchArtifactBlob(a.id);
-          const url = URL.createObjectURL(blob);
-          if (a.name === 'velocity.png') map.velocity = url;
-          if (a.name === 'pressure.png') map.pressure = url;
-          if (a.name === 'streamlines.png') map.streamlines = url;
-        } catch {
-          // ignore
-        }
-      }
-    }
-    if (Object.keys(map).length > 0) {
-      setSimImageUrls((prev) => ({ ...prev, ...map }));
-    }
-  }, []);
-
-  // Refresh job details and project versions
-  const syncJobAndProject = useCallback(
-    async (jobId: string | null, projectId: string | null) => {
-      if (jobId) {
-        try {
-          const job = await fetchSimulationJob(jobId);
-          setLiveJob(job);
-          if (job.artifacts?.length) {
-            setLiveArtifacts(job.artifacts);
-            await loadSimImages(job.artifacts);
+          const pData = await fetchArtifactJson<PreviewData>(previewArt.id);
+          if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
+          if (pData && Array.isArray(pData.outline)) {
+            setServerPreview(pData);
           }
         } catch {
           // ignore
         }
       }
-      if (projectId) {
+      const map: { velocity?: string; pressure?: string; streamlines?: string } = {};
+      for (const a of arts) {
+        if (a.name === 'velocity.png' || a.name === 'pressure.png' || a.name === 'streamlines.png') {
+          try {
+            const blob = await fetchArtifactBlob(a.id);
+            if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
+            const url = URL.createObjectURL(blob);
+            if (a.name === 'velocity.png') map.velocity = url;
+            if (a.name === 'pressure.png') map.pressure = url;
+            if (a.name === 'streamlines.png') map.streamlines = url;
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
+      if (Object.keys(map).length > 0) {
+        setSimImageUrls((prev) => ({ ...prev, ...map }));
+      }
+    },
+    []
+  );
+
+  // Refresh job details and project versions
+  const refreshProjectsAndTitle = useCallback(async (targetProjectId?: string | null) => {
+    try {
+      const projs = await fetchProjects();
+      setProjects(projs);
+      if (targetProjectId && localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY) === targetProjectId) {
+        const matched = projs.find((p) => p.id === targetProjectId);
+        if (matched) {
+          setActiveProjectName(matched.name);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Refresh job details and project versions
+  const syncJobAndProject = useCallback(
+    async (jobId: string | null, projectId: string | null, refreshProject = true) => {
+      if (jobId) {
+        try {
+          const job = await fetchSimulationJob(jobId);
+          if (projectId && activeProjectIdRef.current !== projectId) return;
+          setLiveJob(job);
+          if (job.artifacts?.length) {
+            setLiveArtifacts(job.artifacts);
+            await loadSimImages(job.artifacts, projectId);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (projectId && refreshProject && activeProjectIdRef.current === projectId) {
+        void refreshProjectsAndTitle(projectId);
         try {
           const [vers, runsList] = await Promise.all([
             fetchProjectVersions(projectId),
             fetchProjectRuns(projectId),
           ]);
+          if (activeProjectIdRef.current !== projectId) return;
           setProjectVersions(vers);
           setProjectRuns(runsList);
           if (vers.length > 0) {
@@ -354,20 +480,23 @@ export const App: React.FC = () => {
         }
       }
     },
-    [loadSimImages]
+    [loadSimImages, refreshProjectsAndTitle]
   );
 
   // Connect SSE to a live run
   const attachRunSSE = useCallback(
     (snapshot: RunSnapshot) => {
+      if (snapshot.project_id !== activeProjectIdRef.current) {
+        return;
+      }
       sseCleanupRef.current?.();
       setLiveRun(snapshot);
       localStorage.setItem(ACTIVE_RUN_STORAGE_KEY, snapshot.id);
       if (snapshot.pending?.parameters) {
         setFormDesign(snapshot.pending.parameters);
       }
-      if (snapshot.job_id) {
-        void syncJobAndProject(snapshot.job_id, snapshot.project_id);
+      if (snapshot.project_id) {
+        void syncJobAndProject(snapshot.job_id ?? null, snapshot.project_id ?? null);
       }
 
       const terminal = new Set(['completed', 'failed', 'rejected', 'needs_input']);
@@ -377,26 +506,35 @@ export const App: React.FC = () => {
 
       const unsubscribe = subscribeRunEvents(snapshot.id, snapshot.last_event_id, {
         onStatus: (status) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveRun((prev) => (prev ? { ...prev, status } : prev));
+          if (status === 'awaiting_confirmation' || terminal.has(status)) {
+            void refreshProjectsAndTitle(snapshot.project_id);
+          }
           if (terminal.has(status)) {
             void fetchRunSnapshot(snapshot.id).then((fresh) => {
+              if (fresh.project_id !== activeProjectIdRef.current) return;
               setLiveRun(fresh);
               void syncJobAndProject(fresh.job_id, fresh.project_id);
             });
           }
         },
         onAssistantMessage: (text) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveRun((prev) => (prev ? { ...prev, answer: text } : prev));
         },
         onDecisionRequired: (pending) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveRun((prev) =>
             prev ? { ...prev, status: 'awaiting_confirmation', pending } : prev
           );
           if (pending?.parameters) {
             setFormDesign(pending.parameters);
           }
+          void refreshProjectsAndTitle(snapshot.project_id);
         },
         onToolProgress: (ev) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveTools((prev) => {
             const title =
               ev.tool === 'build_cad' ? '生成 CAD 几何 (MCP)' : 'COMSOL 层流仿真';
@@ -431,6 +569,7 @@ export const App: React.FC = () => {
           }
         },
         onArtifactReady: (art) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveArtifacts((prev) => {
             if (prev.some((a) => a.id === art.id)) return prev;
             return [...prev, art];
@@ -438,6 +577,7 @@ export const App: React.FC = () => {
           if (art.name === 'preview.json') {
             void fetchArtifactJson<PreviewData>(art.id)
               .then((pData) => {
+                if (snapshot.project_id !== activeProjectIdRef.current) return;
                 if (pData && Array.isArray(pData.outline)) {
                   setServerPreview(pData);
                 }
@@ -446,10 +586,12 @@ export const App: React.FC = () => {
           }
         },
         onRunError: (code) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveRun((prev) => (prev ? { ...prev, status: 'failed', error: code } : prev));
           showToast(`运行异常: ${code}`);
         },
         onSnapshotRefresh: (fresh) => {
+          if (fresh.project_id !== activeProjectIdRef.current) return;
           setLiveRun(fresh);
           void syncJobAndProject(fresh.job_id, fresh.project_id);
         },
@@ -457,7 +599,7 @@ export const App: React.FC = () => {
 
       sseCleanupRef.current = unsubscribe;
     },
-    [syncJobAndProject, showToast]
+    [syncJobAndProject, refreshProjectsAndTitle, showToast]
   );
 
   // Probe backend health & capabilities on startup or token change
@@ -484,8 +626,10 @@ export const App: React.FC = () => {
         fetchModelConfigs().catch(() => [] as ModelConfigPublic[]),
       ]);
       setProjects(projs);
+
       const savedProjectId = localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
       if (savedProjectId && !projs.some((item) => item.id === savedProjectId)) {
+        activeProjectIdRef.current = null;
         clearWorkspace();
         setActiveProjectId(null);
         setActiveProjectName('新项目');
@@ -499,19 +643,30 @@ export const App: React.FC = () => {
       if (savedRunId) {
         try {
           const snap = await fetchRunSnapshot(savedRunId);
+          activeProjectIdRef.current = snap.project_id;
           setActiveProjectId(snap.project_id);
           const foundProj = projs.find((p) => p.id === snap.project_id);
           if (foundProj) setActiveProjectName(foundProj.name);
           setView('workspace');
+
           attachRunSSE(snap);
         } catch {
           localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
           clearWorkspace();
         }
       } else if (savedProjectId && projs.some((p) => p.id === savedProjectId)) {
+        activeProjectIdRef.current = savedProjectId;
         setActiveProjectId(savedProjectId);
         setActiveProjectName(projs.find((p) => p.id === savedProjectId)?.name || '新项目');
-        void syncJobAndProject(null, savedProjectId);
+        setView('workspace');
+        const runs = await fetchProjectRuns(savedProjectId);
+        if (activeProjectIdRef.current !== savedProjectId) return;
+        if (runs.length > 0) {
+          const snap = await fetchRunSnapshot(runs[0].id);
+          if (activeProjectIdRef.current === savedProjectId) attachRunSSE(snap);
+        } else {
+          void syncJobAndProject(null, savedProjectId);
+        }
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -550,12 +705,16 @@ export const App: React.FC = () => {
   }, [probeBackend]);
 
   // Ensure a backend project exists before starting a run
-  const ensureBackendProject = async (preferredName?: string): Promise<string> => {
-    if (activeProjectId && projects.some((p) => p.id === activeProjectId)) {
+  const ensureBackendProject = async (
+    preferredName?: string,
+    forceNew = false
+  ): Promise<string> => {
+    if (!forceNew && activeProjectId && projects.some((p) => p.id === activeProjectId)) {
       return activeProjectId;
     }
     const name = preferredName?.slice(0, 60) || '微流控芯片设计项目';
     const created = await createProject(name);
+    activeProjectIdRef.current = created.id;
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.id);
     setActiveProjectName(created.name);
@@ -565,9 +724,10 @@ export const App: React.FC = () => {
 
   // Switch to a cloud project cleanly with loading state & stale-response guard
   const handleSelectProject = async (proj: ProjectSummary) => {
-    const seq = ++projectSwitchSeqRef.current;
-    setProjectSwitching(true);
     clearWorkspace();
+    const seq = projectSwitchSeqRef.current;
+    setProjectSwitching(true);
+    activeProjectIdRef.current = proj.id;
     setActiveProjectId(proj.id);
     setActiveProjectName(proj.name);
     localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, proj.id);
@@ -590,7 +750,7 @@ export const App: React.FC = () => {
         const snap = await fetchRunSnapshot(runsList[0].id);
         if (seq !== projectSwitchSeqRef.current) return;
         if (snap.job_id) {
-          await syncJobAndProject(snap.job_id, null);
+          await syncJobAndProject(snap.job_id, proj.id, false);
           if (seq !== projectSwitchSeqRef.current) return;
         }
         attachRunSSE(snap);
@@ -607,15 +767,15 @@ export const App: React.FC = () => {
   };
 
   // Delete a backend project
-  const handleDeleteProject = async (proj: ProjectSummary, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDeleteProject = async (proj: ProjectSummary) => {
     if (!window.confirm(`确定要删除项目「${proj.name}」吗？相关设计与产物记录将被永久移除。`)) {
       return;
     }
     try {
       await deleteProject(proj.id);
       setProjects((prev) => prev.filter((p) => p.id !== proj.id));
-      if (activeProjectId === proj.id) {
+      if (activeProjectIdRef.current === proj.id) {
+        activeProjectIdRef.current = null;
         clearWorkspace();
         setActiveProjectId(null);
         setActiveProjectName('新项目');
@@ -629,7 +789,7 @@ export const App: React.FC = () => {
   };
 
   // Start a natural language Agent run (or fallback if model not configured)
-  const handleSendPrompt = async (promptText: string) => {
+  const handleSendPrompt = async (promptText: string, forceNewProject = false) => {
     const clean = promptText.trim();
     if (!clean) return;
     setView('workspace');
@@ -644,9 +804,14 @@ export const App: React.FC = () => {
         return;
       }
       setActionBusy(true);
-      setLiveUserMessage(clean);
       try {
-        const pid = await ensureBackendProject(clean.slice(0, 28));
+        if (forceNewProject) {
+          activeProjectIdRef.current = null;
+          clearWorkspace();
+        }
+        setLiveUserMessage(clean);
+        const pid = await ensureBackendProject('未命名芯片设计', forceNewProject);
+        const isSameProject = !forceNewProject && activeProjectId === pid;
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
@@ -654,11 +819,12 @@ export const App: React.FC = () => {
         const snap = await startAgentRun(pid, {
           message: clean,
           thread_id:
-            liveRun && liveRun.project_id === pid && liveRun.status === 'needs_input'
+            isSameProject && liveRun && liveRun.project_id === pid && liveRun.status === 'needs_input'
               ? liveRun.thread_id
               : undefined,
-          parent_version_id:
-            liveRun?.version_id || projectVersions[0]?.id || undefined,
+          parent_version_id: isSameProject
+            ? liveRun?.version_id || projectVersions[0]?.id || undefined
+            : undefined,
           model_config_id: selectedModelConfigId || undefined,
         });
         setProjectRuns((prev) => [
@@ -700,9 +866,13 @@ export const App: React.FC = () => {
       setLiveUserMessage(manualLabel);
       try {
         const pid = await ensureBackendProject(`${designToSubmit.chip_type} 参数化设计`);
+        activeProjectIdRef.current = pid;
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
+        setServerPreview(null);
+        setLiveRun(null);
+        setFormDesign(designToSubmit);
         setSimImageUrls({});
         const snap = await startDesignRun(pid, designToSubmit);
         setProjectRuns((prev) => [
@@ -770,6 +940,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRenameProject = async (proj: ProjectSummary) => {
+    const nextName = window.prompt('请输入新的项目名称', proj.name)?.trim();
+    if (!nextName || nextName === proj.name) return;
+    try {
+      const updated = await renameProject(proj.id, nextName);
+      setProjects((prev) =>
+        prev.map((p) => (p.id === proj.id ? { ...p, name: updated.name } : p))
+      );
+      if (activeProjectIdRef.current === proj.id) {
+        setActiveProjectName(updated.name);
+      }
+      showToast(`已重命名为：${updated.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '重命名失败');
+    }
+  };
   // Download only artifacts registered by the backend.
   const handleDownloadArtifact = async (art: ArtifactItem) => {
     try {
@@ -797,7 +983,9 @@ export const App: React.FC = () => {
         case 'rejected':
           return { index: 1, hasError: false };
         case 'engineering': {
-          const isSimStage = liveJob?.stage === 'submit_simulation' || liveTools.some((t) => t.tool === 'submit_simulation');
+          const isSimStage =
+            liveJob?.stage === 'submit_simulation' ||
+            liveTools.some((t) => t.tool === 'submit_simulation');
           return { index: isSimStage ? 3 : 2, hasError: false };
         }
         case 'completed':
@@ -889,7 +1077,8 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="new-chat"
-            onClick={handleNewDesign}
+            disabled={actionBusy}
+            onClick={() => void startNewDesign()}
           >
             <SquarePen className="icon" />
             新建设计
@@ -967,10 +1156,19 @@ export const App: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    className="btn btn-ghost btn-icon btn-sm"
+                    title="重命名项目"
+                    aria-label={`重命名项目 ${proj.name}`}
+                    onClick={() => void handleRenameProject(proj)}
+                  >
+                    <SquarePen className="icon icon-sm" />
+                  </button>
+                  <button
+                    type="button"
                     className="history-del"
                     title="删除项目"
                     aria-label={`删除项目 ${proj.name}`}
-                    onClick={(e) => void handleDeleteProject(proj, e)}
+                    onClick={() => void handleDeleteProject(proj)}
                   >
                     <Trash2 className="icon icon-sm" />
                   </button>
@@ -1120,7 +1318,7 @@ export const App: React.FC = () => {
               <Composer
                 value={homeInput}
                 onChange={setHomeInput}
-                onSend={() => handleSendPrompt(homeInput)}
+                onSend={() => handleSendPrompt(homeInput, true)}
                 rows={2}
                 onOpenManualDesign={() => setShowManualModal(true)}
                 modelConfigs={modelConfigs}
@@ -1131,9 +1329,7 @@ export const App: React.FC = () => {
                 placeholder="例如：设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm…"
               />
 
-              <div className="home-foot">
-                仿真需要已配置的求解器，结果通过验证后显示。
-              </div>
+              <div className="home-foot">仿真需要已配置的求解器，结果通过验证后显示。</div>
             </div>
           </section>
         ) : view === 'models' ? (
@@ -1198,7 +1394,7 @@ export const App: React.FC = () => {
                                   <LogoMark />
                                 </div>
                                 <div className="msg-body">
-                                  <MarkdownMessage content={r.answer} />
+                                  <MarkdownMessage content={parseClarification(r.answer).cleanText} />
                                 </div>
                               </div>
                             )}
@@ -1216,14 +1412,31 @@ export const App: React.FC = () => {
                           <LogoMark />
                         </div>
                         <div className="msg-body">
-                          <MarkdownMessage
-                            content={
+                          {(() => {
+                            const rawAnswer =
                               liveRun.answer ||
                               (liveRun.status === 'queued' || liveRun.status === 'parsing'
                                 ? '正在解析设计需求并校验拓扑约束…'
-                                : '已整理出结构化设计参数，请核对后确认：')
-                            }
-                          />
+                                : liveRun.status === 'rejected'
+                                ? '该参数方案已被拒绝，可在下方重新描述需求。'
+                                : liveRun.pending
+                                ? '已整理出结构化设计参数，请核对后确认：'
+                                : '正在同步任务状态…');
+                            const { cleanText, questions } = parseClarification(rawAnswer);
+                            return (
+                              <>
+                                <MarkdownMessage content={cleanText} />
+                                {questions && (
+                                  <ClarificationCard
+                                    key={liveRun.id}
+                                    questions={questions}
+                                    disabled={actionBusy}
+                                    onSubmit={(text) => void handleSendPrompt(text)}
+                                  />
+                                )}
+                              </>
+                            );
+                          })()}
 
                           {(liveRun.pending || liveRun.version_id) && (
                             <ParamTableCard
@@ -1268,7 +1481,15 @@ export const App: React.FC = () => {
                                 background: 'var(--danger-soft)',
                               }}
                             >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--danger)', fontWeight: 500 }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  color: 'var(--danger)',
+                                  fontWeight: 500,
+                                }}
+                              >
                                 <AlertTriangle className="icon icon-sm" />
                                 运行状态：{liveRun.error}
                               </div>
@@ -1338,7 +1559,9 @@ export const App: React.FC = () => {
                     </>
                   ) : (
                     <div className="msg-agent">
-                      <div className="agent-avatar"><LogoMark /></div>
+                      <div className="agent-avatar">
+                        <LogoMark />
+                      </div>
                       <div className="msg-body">
                         <p>暂无设计记录。输入芯片需求，或提交结构参数开始设计。</p>
                       </div>
@@ -1729,7 +1952,6 @@ export const App: React.FC = () => {
                             <span className="unit">μm</span>
                           </label>
                         </div>
-
                       </div>
 
                       <div>
@@ -1948,7 +2170,9 @@ export const App: React.FC = () => {
                         </>
                       ) : (
                         <>
-                          <div className="subtle" style={{ padding: 16 }}>暂无生成文件</div>
+                          <div className="subtle" style={{ padding: 16 }}>
+                            暂无生成文件
+                          </div>
                         </>
                       )}
                     </div>
@@ -1980,21 +2204,36 @@ export const App: React.FC = () => {
                                 {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
                               </div>
                               <div className="tl-chips">
-                                <span className="badge">
-                                  入口 {ver.parameters.geometry.continuous_channel_width} μm
-                                </span>
-                                <span className="badge">
-                                  出口 {ver.parameters.geometry.outlet_width} μm
-                                </span>
-                                <span className="badge">
-                                  高度 {ver.parameters.geometry.channel_height} μm
-                                </span>
+                                {ver.parameters.chip_type === 'modular' ? (
+                                  <>
+                                    <span className="badge">
+                                      共 {ver.parameters.geometry.segments?.length ?? 0} 段结构
+                                    </span>
+                                    <span className="badge">
+                                      高度 {ver.parameters.geometry.channel_height} μm
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="badge">
+                                      入口 {ver.parameters.geometry.continuous_channel_width} μm
+                                    </span>
+                                    <span className="badge">
+                                      出口 {ver.parameters.geometry.outlet_width} μm
+                                    </span>
+                                    <span className="badge">
+                                      高度 {ver.parameters.geometry.channel_height} μm
+                                    </span>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>
                         ))
                       ) : (
-                        <div className="subtle" style={{ padding: 16 }}>暂无设计版本</div>
+                        <div className="subtle" style={{ padding: 16 }}>
+                          暂无设计版本
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2537,7 +2776,13 @@ export const App: React.FC = () => {
                       void handleStartDesignRun(tpl.design);
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
                       <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
                       <span className={`badge ${tpl.ready ? 'badge-success' : ''}`}>
                         {tpl.ready ? '已启用' : '规划中'}
@@ -2558,4 +2803,5 @@ export const App: React.FC = () => {
     </div>
   );
 };
+
 export default App;

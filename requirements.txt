@@ -7,4 +7,5 @@ cryptography>=44,<47
 langgraph>=1,<2
 mcp>=1.10,<2
 shapely>=2.1,<3
+ezdxf>=1.4,<2
 filelock>=3.16,<4

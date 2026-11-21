@@ -53,6 +53,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     origY: 0,
   });
 
+  const isModular = String(design.chip_type) === 'modular';
   const g = design.geometry;
   const cw = g.continuous_channel_width || 100;
   const dw = g.dispersed_channel_width ?? 100;
@@ -97,6 +98,28 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     setPan({ x: 0, y: 0 });
   };
 
+  const getPortLabel = (name: string) => {
+    if (name === 'inlet_1') {
+      return design.chip_type === 'T_junction' ? '入口 A · 连续相' : '入口 1';
+    }
+    if (name === 'inlet_2') {
+      return design.chip_type === 'T_junction' ? '入口 B · 分散相' : '入口 2';
+    }
+    if (name.startsWith('inlet_')) {
+      return `入口 ${name.slice('inlet_'.length)}`;
+    }
+    if (name.startsWith('inlet')) {
+      return '入口';
+    }
+    if (name === 'outlet') {
+      return '出口';
+    }
+    if (name.startsWith('outlet_')) {
+      return `出口 ${name.slice('outlet_'.length)}`;
+    }
+    return name;
+  };
+
   // Check if backend provided an actual PNG artifact for this simulation field
   const activeSimImageUrl =
     mode === 'simulation' && simConverged && simImageUrls
@@ -135,21 +158,16 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       })
       .join(' ');
 
+    const dimText = isModular
+      ? `总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`
+      : `${totalLen} μm · W=${cw}/${ow} μm`;
+
     return (
       <g>
         <polygon className="ch-body" points={pointsAttr} />
         {previewData.ports.map((port) => {
           const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-          const label =
-            port.name === 'inlet_1'
-              ? design.chip_type === 'T_junction'
-                ? '入口 A · 连续相'
-                : '入口 1'
-              : port.name === 'inlet_2'
-              ? design.chip_type === 'T_junction'
-                ? '入口 B · 分散相'
-                : '入口 2'
-              : '出口';
+          const label = getPortLabel(port.name);
           const offsetY = port.normal[1] > 0.3 ? -26 : 34;
           return (
             <g key={port.name}>
@@ -163,9 +181,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         {showDims && (
           <g className="dim">
             <line className="dim-line" x1={80} y1={315} x2={520} y2={315} />
-            <rect x={244} y={305} width={112} height={18} rx={4} fill="var(--surface-2)" />
+            <rect x={210} y={305} width={180} height={18} rx={4} fill="var(--surface-2)" />
             <text className="dim-text" x={300} y={318} textAnchor="middle">
-              {totalLen} μm · W={cw}/{ow} μm
+              {dimText}
             </text>
           </g>
         )}
@@ -345,6 +363,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           {mode === 'preview' ? (
             preferServerOutline && previewData && previewData.outline.length >= 3 ? (
               renderPolygonOutline()
+            ) : isModular ? (
+              <g>
+                <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
+                  正在等待服务端生成二维轮廓…
+                </text>
+              </g>
             ) : design.chip_type === 'T_junction' ? (
               renderTJunctionSchematic()
             ) : (
