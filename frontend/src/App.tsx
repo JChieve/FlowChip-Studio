@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Theme } from '@astryxdesign/core/theme';
+import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import {
   Folder,
   LayoutGrid,
@@ -1081,6 +1083,7 @@ export const App: React.FC = () => {
   const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
 
   return (
+    <Theme theme={neutralTheme} mode={theme}>
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       {mobileSidebarOpen && (
         <div
@@ -2761,6 +2764,7 @@ export const App: React.FC = () => {
 
       {toast && <div className="toast fade-in">{toast}</div>}
     </div>
+    </Theme>
   );
 };
 

@@ -1,28 +1,30 @@
 @import "./tokens.css";
 
-/* ---------- 2. Base ---------- */
-*,
-*::before,
-*::after { box-sizing: border-box; }
+/* ---------- 2. Base (placed in @layer base so Astryx @layer astryx-base components are not overridden) ---------- */
+@layer base {
+  *,
+  *::before,
+  *::after { box-sizing: border-box; }
 
-html, body, #root { height: 100%; margin: 0; }
+  html, body, #root, #root > [data-astryx-theme] { height: 100%; margin: 0; }
 
-body {
-  font-family: var(--font-sans);
-  font-size: var(--fs-base);
-  line-height: 1.6;
-  color: var(--text);
-  background: var(--bg);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: "cv11", "ss01";
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  body {
+    font-family: var(--font-sans);
+    font-size: var(--fs-base);
+    line-height: 1.6;
+    color: var(--text);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv11", "ss01";
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; padding: 0; }
+  a { color: var(--accent-text); text-decoration: none; }
+  ::selection { background: var(--accent-soft); }
 }
-
-button, input, textarea, select { font: inherit; color: inherit; }
-button { cursor: pointer; border: 0; background: none; padding: 0; }
-a { color: var(--accent-text); text-decoration: none; }
-::selection { background: var(--accent-soft); }
 
 .icon {
   width: 16px;
