@@ -63,6 +63,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const ol = g.outlet_length || 1000;
   const h = g.channel_height || 50;
   const totalLen = Math.round(cl + ol);
+  const safeId = (geometryId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panMode && e.button !== 1) return;
@@ -161,30 +162,37 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       : `${totalLen} μm · W=${cw}/${ow} μm`;
 
     const reservoirR = 20;
-    const strokeMaskId = `port-cutout-${geometryId || 'default'}`;
-    const fillMaskId = `port-fill-${geometryId || 'default'}`;
+    const polyStrokeMaskId = `poly-stroke-mask-${safeId}`;
+    const portStrokeMaskId = `port-stroke-mask-${safeId}`;
+    const fillMaskId = `union-fill-mask-${safeId}`;
 
     return (
       <g>
         <defs>
-          {/* 描边遮罩：抠除储液池圆内部，隐藏穿圆而过的端口端边 */}
-          <mask id={strokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+          {/* 1. 通道描边遮罩：抠除储液池圆内部，隐藏穿过圆心的端口端边 */}
+          <mask id={polyStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
             <rect x="0" y="0" width="600" height="380" fill="white" />
             {previewData.ports.map((port) => {
               const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
               return (
                 <circle
-                  key={`cut-${port.name}`}
+                  key={`cut-poly-${port.name}`}
                   cx={px}
                   cy={py}
-                  r={Math.max(0, reservoirR - 1)}
+                  r={Math.max(0, reservoirR - 0.5)}
                   fill="black"
                 />
               );
             })}
           </mask>
 
-          {/* 填充遮罩：多边形 + 储液池圆并集设为白色，保证半透明填充只叠一层、颜色均匀 */}
+          {/* 2. 储液池描边遮罩：抠除通道多边形内部，在圆与通道交界处留出缺口 */}
+          <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="white" />
+            <polygon points={pointsAttr} fill="black" />
+          </mask>
+
+          {/* 3. 统一填充遮罩：通道与储液池并集只涂一层半透明填充，避免重叠变深 */}
           <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
             <rect x="0" y="0" width="600" height="380" fill="black" />
             <polygon points={pointsAttr} fill="white" />
@@ -203,7 +211,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </mask>
         </defs>
 
-        {/* 1. 填充层：先垫 --surface-2 挡网格点，再通过统一遮罩叠一层 --channel-fill */}
+        {/* 1. 填充层：先垫 --surface-2 挡网格点，再通过并集遮罩叠一层 --channel-fill */}
         <g style={{ pointerEvents: 'none' }}>
           {previewData.ports.map((port) => {
             const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
@@ -230,14 +238,14 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           />
         </g>
 
-        {/* 2. 描边层 */}
+        {/* 2. 描边层：双方互相抠除内部，形成单一连续外轮廓 */}
         <polygon
           points={pointsAttr}
           fill="none"
           stroke="var(--channel-stroke)"
           strokeWidth={1.5}
           vectorEffect="non-scaling-stroke"
-          mask={`url(#${strokeMaskId})`}
+          mask={`url(#${polyStrokeMaskId})`}
         />
         {previewData.ports.map((port) => {
           const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
@@ -251,6 +259,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               stroke="var(--channel-stroke)"
               strokeWidth={1.5}
               vectorEffect="non-scaling-stroke"
+              mask={`url(#${portStrokeMaskId})`}
             />
           );
         })}
@@ -301,15 +310,28 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       { key: 'in2', cx: jx, cy: 70, r: 20 },
       { key: 'out', cx: 520, cy, r: 22 },
     ];
-    const tMaskId = `t-port-cutout-${geometryId || 'default'}`;
+    const tPolyMaskId = `t-poly-mask-${safeId}`;
+    const tPortMaskId = `t-port-mask-${safeId}`;
+    const tFillMaskId = `t-fill-mask-${safeId}`;
 
     return (
       <>
         <defs>
-          <mask id={tMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+          <mask id={tPolyMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
             <rect x="0" y="0" width="600" height="380" fill="white" />
             {portsSpec.map((p) => (
-              <circle key={`t-cut-${p.key}`} cx={p.cx} cy={p.cy} r={Math.max(0, p.r - 1)} fill="black" />
+              <circle key={`t-cut-${p.key}`} cx={p.cx} cy={p.cy} r={Math.max(0, p.r - 0.5)} fill="black" />
+            ))}
+          </mask>
+          <mask id={tPortMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="white" />
+            <path d={pathD} fill="black" />
+          </mask>
+          <mask id={tFillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="black" />
+            <path d={pathD} fill="white" />
+            {portsSpec.map((p) => (
+              <circle key={`t-fmask-${p.key}`} cx={p.cx} cy={p.cy} r={p.r} fill="white" />
             ))}
           </mask>
         </defs>
@@ -319,10 +341,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             <circle key={`t-bg-${p.key}`} cx={p.cx} cy={p.cy} r={p.r} fill="var(--surface-2)" stroke="none" />
           ))}
           <path d={pathD} fill="var(--surface-2)" stroke="none" />
-          {portsSpec.map((p) => (
-            <circle key={`t-fill-${p.key}`} cx={p.cx} cy={p.cy} r={p.r} fill="var(--channel-fill)" stroke="none" />
-          ))}
-          <path d={pathD} fill="var(--channel-fill)" stroke="none" />
+          <rect
+            x="0"
+            y="0"
+            width="600"
+            height="380"
+            fill="var(--channel-fill)"
+            stroke="none"
+            mask={`url(#${tFillMaskId})`}
+          />
         </g>
 
         <path
@@ -332,7 +359,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           strokeWidth={1.5}
           vectorEffect="non-scaling-stroke"
           strokeLinejoin="miter"
-          mask={`url(#${tMaskId})`}
+          mask={`url(#${tPolyMaskId})`}
         />
         {portsSpec.map((p) => (
           <circle
@@ -344,6 +371,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             stroke="var(--channel-stroke)"
             strokeWidth={1.5}
             vectorEffect="non-scaling-stroke"
+            mask={`url(#${tPortMaskId})`}
           />
         ))}
 
