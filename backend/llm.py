@@ -88,12 +88,13 @@ def public_config(row):
 
 
 def environment_config():
+    provider = os.getenv("FLOWCHIP_LLM_PROVIDER", "qwen").strip() or "qwen"
     key = os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")
-    if not key:
+    if not key and provider != "ollama":
         return None
     return ModelConfig(
-        name="Environment", provider=os.getenv("FLOWCHIP_LLM_PROVIDER", "qwen"),
-        model=os.getenv("FLOWCHIP_LLM_MODEL", "qwen-plus"), api_key=key,
+        name="Environment", provider=provider,
+        model=os.getenv("FLOWCHIP_LLM_MODEL", "qwen-plus"), api_key=key or "",
         base_url=os.getenv("FLOWCHIP_LLM_BASE_URL"),
     ).private_dict()
 
@@ -106,6 +107,27 @@ def selected_config(conn, owner, config_id=None):
     else:
         row = conn.execute("SELECT * FROM model_configs WHERE owner=? AND is_default=1", (owner,)).fetchone()
     return decrypt(row["config"]) if row else environment_config()
+
+
+def selected_config_summary(conn, owner):
+    row = conn.execute("SELECT * FROM model_configs WHERE owner=? AND is_default=1", (owner,)).fetchone()
+    if row is not None:
+        config = decrypt(row["config"])
+        return {
+            "name": config["name"],
+            "provider": config["provider"],
+            "model": config["model"],
+            "source": "user",
+        }
+    env_cfg = environment_config()
+    if env_cfg is not None:
+        return {
+            "name": env_cfg["name"],
+            "provider": env_cfg["provider"],
+            "model": env_cfg["model"],
+            "source": "env",
+        }
+    return None
 
 
 active_config = ContextVar("flowchip_model_config", default=None)

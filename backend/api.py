@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shutil
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -13,13 +14,66 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from backend.schema import Decision, Design, ID, ProjectInput, RunInput
+from backend.schema import Decision, Design, ID, LoginCodeInput, ProjectInput, RunInput
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
 from backend import llm
 from backend.model_api import register_routes
 
 TERMINAL = {"completed", "failed", "rejected", "needs_input"}
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILURES = 10
+_login_failures: dict[str, list[float]] = {}
+
+
+def login_codes() -> dict[str, str]:
+    raw = os.getenv("FLOWCHIP_LOGIN_CODE", "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and len(v.strip()) >= 4
+        }
+    if len(raw) < 4:
+        return {}
+    identity = os.getenv("FLOWCHIP_LOGIN_IDENTITY", "operator").strip() or "operator"
+    return {identity: raw}
+
+
+def _client_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def _prune_failures(client_key: str, current: float) -> list[float]:
+    recent = [ts for ts in _login_failures.get(client_key, []) if current - ts < LOGIN_WINDOW_SECONDS]
+    if recent:
+        _login_failures[client_key] = recent
+    else:
+        _login_failures.pop(client_key, None)
+    return recent
+
+
+def capabilities_payload(conn, identity: str):
+    active = llm.selected_config_summary(conn, identity)
+    return {
+        "model_configured": active is not None,
+        "active_model": active,
+        "templates": ["straight", "T_junction", "Y_junction"],
+        "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
+        "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
+                                  and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION")),
+    }
 
 
 @asynccontextmanager
@@ -37,11 +91,25 @@ if origins:
 
 
 def owner(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+    if not auth or not auth.credentials:
+        raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
     tokens = json.loads(os.getenv("FLOWCHIP_TOKENS", "{}"))
-    provided = hashlib.sha256(auth.credentials.encode()).digest() if auth else b""
+    provided_bytes = hashlib.sha256(auth.credentials.encode()).digest()
     for identity, token in tokens.items():
-        if len(token) >= 24 and secrets.compare_digest(hashlib.sha256(token.encode()).digest(), provided):
+        if len(token) >= 24 and secrets.compare_digest(hashlib.sha256(token.encode()).digest(), provided_bytes):
             return identity
+    codes = login_codes()
+    if codes:
+        token_hash = provided_bytes.hex()
+        with db() as conn:
+            row = conn.execute("SELECT identity, code_hash FROM auth_sessions WHERE token_hash=?",
+                               (token_hash,)).fetchone()
+        if row is not None:
+            expected_code = codes.get(row["identity"])
+            if expected_code:
+                expected_hash = hashlib.sha256(expected_code.encode()).hexdigest()
+                if secrets.compare_digest(expected_hash, row["code_hash"]):
+                    return row["identity"]
     raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
 
 
@@ -100,15 +168,57 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/auth/mode")
+def auth_mode():
+    return {"login_code_enabled": bool(login_codes())}
+
+
+@app.post("/api/auth/login")
+def login_with_code(body: LoginCodeInput, request: Request):
+    codes = login_codes()
+    if not codes:
+        raise HTTPException(404, "LOGIN_CODE_NOT_ENABLED")
+    client_key = _client_key(request)
+    current = time.monotonic()
+    recent = _prune_failures(client_key, current)
+    if len(recent) >= LOGIN_MAX_FAILURES:
+        raise HTTPException(429, "TOO_MANY_LOGIN_ATTEMPTS")
+    provided_digest = hashlib.sha256(body.code.encode()).digest()
+    matched_identity = None
+    matched_code_hash = None
+    for identity, expected_code in codes.items():
+        expected_digest = hashlib.sha256(expected_code.encode()).digest()
+        if secrets.compare_digest(expected_digest, provided_digest):
+            matched_identity = identity
+            matched_code_hash = expected_digest.hex()
+            break
+    if matched_identity is None:
+        recent.append(current)
+        _login_failures[client_key] = recent
+        raise HTTPException(401, "INVALID_LOGIN_CODE")
+    _login_failures.pop(client_key, None)
+    token = secrets.token_urlsafe(36)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    with db(write=True) as conn:
+        conn.execute("INSERT INTO auth_sessions VALUES(?,?,?,?)",
+                     (token_hash, matched_identity, matched_code_hash, now()))
+        caps = capabilities_payload(conn, matched_identity)
+    return {"token": token, "identity": matched_identity, "capabilities": caps}
+
+
+@app.post("/api/auth/logout")
+def logout(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+    if auth and auth.credentials:
+        token_hash = hashlib.sha256(auth.credentials.encode()).hexdigest()
+        with db(write=True) as conn:
+            conn.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+    return {"logged_out": True}
+
+
 @app.get("/api/capabilities")
 def capabilities(identity: Owner):
     with db() as conn:
-        configured = llm.selected_config(conn, identity) is not None
-    return {"model_configured": configured,
-            "templates": ["straight", "T_junction", "Y_junction"],
-            "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
-            "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
-                                                               and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION"))}
+        return capabilities_payload(conn, identity)
 
 
 @app.post("/api/projects", status_code=201)

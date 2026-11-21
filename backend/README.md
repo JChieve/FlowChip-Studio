@@ -7,12 +7,15 @@ python -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 python -m backend.worker
 ```
 
-必须设置 `FLOWCHIP_TOKENS`（JSON 对象，键是身份、值是至少 24 字符的随机访问令牌）。可选项：
+必须设置 `FLOWCHIP_TOKENS`（JSON 对象，键是身份、值是至少 24 字符的随机访问令牌）或 `FLOWCHIP_LOGIN_CODE`（快捷登录码，至少 4 个字符）。可选项：
 
 | 变量 | 用途 |
 | --- | --- |
+| `FLOWCHIP_LOGIN_CODE` | 快捷登录码（至少 4 字符），前端输入后自动换取会话令牌直连后端；也支持 JSON 多用户映射 `{"alice":"code1"}` |
+| `FLOWCHIP_LOGIN_IDENTITY` | 单登录码模式对应的身份名，默认 `operator`（与默认安装令牌身份一致） |
 | `FLOWCHIP_DATA` | 持久化目录，默认 `.flowchip`，API 和 Worker 必须一致 |
-| `FLOWCHIP_LLM_KEY` 或 `DASHSCOPE_API_KEY` | 模型 API 凭证。缺失时仍可手动出图 |
+| `FLOWCHIP_LLM_KEY` 或 `DASHSCOPE_API_KEY` | 模型 API 凭证。与 `FLOWCHIP_LOGIN_CODE` 同时设置时，前端输入登录码即可直连后端和大模型；缺失时仍可手动出图 |
+| `FLOWCHIP_LLM_PROVIDER` | 环境变量默认模型供应商，默认 `qwen` |
 | `FLOWCHIP_LLM_MODEL` | 默认 `qwen-plus` |
 | `FLOWCHIP_LLM_BASE_URL` | 默认百炼北京 OpenAI 兼容地址；按密钥所属工作空间修改 |
 | `FLOWCHIP_CORS_ORIGINS` | 跨域前端来源白名单，逗号分隔；Vite 代理和同源反代无需设置 |

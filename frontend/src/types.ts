@@ -164,11 +164,29 @@ export interface SimulationJobResponse {
   artifacts: ArtifactItem[];
 }
 
+export interface ActiveModelSummary {
+  name: string;
+  provider: string;
+  model: string;
+  source: 'user' | 'env';
+}
+
 export interface Capabilities {
   model_configured: boolean;
+  active_model?: ActiveModelSummary | null;
   templates: ChipType[];
   cad_formats: string[];
   solver_configured: boolean;
+}
+
+export interface AuthModeResponse {
+  login_code_enabled: boolean;
+}
+
+export interface LoginCodeResponse {
+  token: string;
+  identity: string;
+  capabilities: Capabilities;
 }
 
 export interface ToolProgressItem {

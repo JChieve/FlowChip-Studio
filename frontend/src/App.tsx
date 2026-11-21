@@ -43,6 +43,7 @@ import {
   deleteProject,
   fetchArtifactBlob,
   fetchArtifactJson,
+  fetchAuthMode,
   fetchCapabilities,
   fetchModelConfigs,
   fetchModelProviders,
@@ -52,6 +53,8 @@ import {
   fetchRunSnapshot,
   fetchSimulationJob,
   getAuthToken,
+  loginWithCode,
+  logoutSession,
   makeIdempotencyKey,
   setAuthToken,
   startAgentRun,
@@ -269,6 +272,11 @@ export const App: React.FC = () => {
 
   // Backend Connection & Capabilities state
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken());
+  const [loginCodeInput, setLoginCodeInput] = useState<string>('');
+  const [loginCodeEnabled, setLoginCodeEnabled] = useState<boolean | null>(null);
+  const [authModeTab, setAuthModeTab] = useState<'code' | 'token'>('code');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -343,7 +351,7 @@ export const App: React.FC = () => {
     if (actionBusy) return;
     if (!apiHealthy || !getAuthToken()) {
       setShowAuthModal(true);
-      showToast('请先连接后端并配置访问令牌');
+      showToast('请先输入登录码或配置访问令牌连接后端');
       return;
     }
 
@@ -605,6 +613,10 @@ export const App: React.FC = () => {
       return;
     }
 
+    fetchAuthMode()
+      .then((res) => setLoginCodeEnabled(res.login_code_enabled))
+      .catch(() => setLoginCodeEnabled(null));
+
     if (!getAuthToken()) {
       setCapabilities(null);
       return;
@@ -689,6 +701,49 @@ export const App: React.FC = () => {
       setModelConfigsLoading(false);
     }
   }, [apiHealthy]);
+
+  const handleLoginWithCode = useCallback(async () => {
+    const code = loginCodeInput.trim();
+    if (!code) {
+      setAuthError('请输入后端设置的登录码');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await loginWithCode(code);
+      setAuthToken(res.token);
+      setTokenInput(res.token);
+      setLoginCodeInput('');
+      setCapabilities(res.capabilities);
+      setShowAuthModal(false);
+      await probeBackend();
+      if (res.capabilities.model_configured) {
+        const modelLabel = res.capabilities.active_model?.model
+          ? ` (${res.capabilities.active_model.model})`
+          : '';
+        showToast(`登录成功，已直连后端和大模型${modelLabel}`);
+      } else {
+        showToast('登录成功，已连接后端（后端未配置默认大模型，可在模型设置中配置）');
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.detail === 'INVALID_LOGIN_CODE' || err.status === 401) {
+          setAuthError('登录码错误，请核对后端 FLOWCHIP_LOGIN_CODE 配置');
+        } else if (err.detail === 'LOGIN_CODE_NOT_ENABLED' || err.status === 404) {
+          setAuthError('后端尚未设置 FLOWCHIP_LOGIN_CODE 登录码，请先在后端环境变量中配置或使用 Bearer Token');
+        } else if (err.detail === 'TOO_MANY_LOGIN_ATTEMPTS' || err.status === 429) {
+          setAuthError('尝试次数过多，请稍后再试');
+        } else {
+          setAuthError(`登录失败：${err.detail}`);
+        }
+      } else {
+        setAuthError('无法连接后端服务，请检查服务是否已启动');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [loginCodeInput, probeBackend, showToast]);
 
   useEffect(() => {
     void probeBackend();
@@ -844,7 +899,7 @@ export const App: React.FC = () => {
     }
 
     setShowAuthModal(true);
-    showToast('请先连接后端并配置访问令牌');
+    showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
   // Start a manual structured Design run (POST /api/projects/{id}/design-runs)
@@ -888,7 +943,7 @@ export const App: React.FC = () => {
     }
 
     setShowAuthModal(true);
-    showToast('请先连接后端并配置访问令牌');
+    showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
   // Approve or reject a pending backend run decision
@@ -1117,8 +1172,10 @@ export const App: React.FC = () => {
             <span className="count">
               {modelConfigs.length > 0
                 ? `${modelConfigs.length} 个`
+                : capabilities?.active_model
+                ? capabilities.active_model.model
                 : capabilities?.model_configured
-                ? '环境变量'
+                ? '后端预设'
                 : '未配置'}
             </span>
           </button>
@@ -1174,17 +1231,20 @@ export const App: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-sm"
             style={{ width: '100%', justifyContent: 'space-between' }}
-            onClick={() => setShowAuthModal(true)}
+            onClick={() => {
+              setAuthError(null);
+              setShowAuthModal(true);
+            }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <KeyRound className="icon icon-sm" />
-              {getAuthToken() ? '已配置访问令牌' : '配置 API 访问令牌'}
+              {apiHealthy && capabilities ? '已连接后端' : getAuthToken() ? '检查后端连接' : '登录码快速登录'}
             </span>
             <span
               className="dot"
               style={{
                 color:
-                  apiHealthy && getAuthToken()
+                  apiHealthy && capabilities
                     ? 'var(--success)'
                     : apiHealthy
                     ? 'var(--warning)'
@@ -1197,7 +1257,11 @@ export const App: React.FC = () => {
             <div className="user-meta">
               <div className="user-name">当前用户</div>
               <div className="user-plan">
-                {apiHealthy && getAuthToken() ? '已配置后端访问' : '等待连接后端'}
+                {apiHealthy && capabilities
+                  ? capabilities.model_configured
+                    ? '后端与大模型已连接'
+                    : '已连接后端 (未配模型)'
+                  : '点击上方输入登录码'}
               </div>
             </div>
             <button
@@ -2047,12 +2111,12 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* ================= Modal: API Token & Backend Capabilities ================= */}
+      {/* ================= Modal: Login Code & Backend Capabilities ================= */}
       {showAuthModal && (
         <div className="modal-backdrop" onClick={() => setShowAuthModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>后端联调与访问令牌配置</span>
+              <span>连接后端与登录</span>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon btn-sm"
@@ -2062,22 +2126,94 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="modal-body">
-              <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                按照《前后端联调契约》，所有 <span className="mono">/api/*</span> 接口均需携带{' '}
-                <span className="mono">Authorization: Bearer &lt;Token&gt;</span>。令牌仅保存在当前浏览器本地存储中，不会写入代码或构建产物。
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${authModeTab === 'code' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setAuthModeTab('code');
+                    setAuthError(null);
+                  }}
+                >
+                  登录码快速登录
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${authModeTab === 'token' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setAuthModeTab('token');
+                    setAuthError(null);
+                  }}
+                >
+                  Bearer Token（高级）
+                </button>
               </div>
 
-              <div>
-                <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
-                <label className="input" style={{ height: 36 }}>
-                  <input
-                    type="password"
-                    value={tokenInput}
-                    onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
-                  />
-                </label>
-              </div>
+              {authModeTab === 'code' ? (
+                <>
+                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
+                    输入后端环境变量 <span className="mono">FLOWCHIP_LOGIN_CODE</span> 设置的登录码即可一键连接后端；若后端同时配置了默认大模型，登录后将直接可用。
+                  </div>
+                  {loginCodeEnabled === false && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--warning)',
+                        background: 'var(--surface-2)',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                      }}
+                    >
+                      当前后端未检测到 <span className="mono">FLOWCHIP_LOGIN_CODE</span>，请在后端启动环境设置后重启，或切换到 Bearer Token。
+                    </div>
+                  )}
+                  <div>
+                    <div className="form-group-title">后端登录码</div>
+                    <label className="input" style={{ height: 36 }}>
+                      <input
+                        type="password"
+                        autoFocus
+                        value={loginCodeInput}
+                        onChange={(e) => {
+                          setLoginCodeInput(e.target.value);
+                          if (authError) setAuthError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !authBusy) {
+                            e.preventDefault();
+                            void handleLoginWithCode();
+                          }
+                        }}
+                        placeholder="输入后端设置的登录码…"
+                      />
+                    </label>
+                  </div>
+                  {authError && (
+                    <div style={{ fontSize: 12, color: 'var(--danger, #ef4444)' }}>
+                      {authError}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
+                    按照《前后端联调契约》，所有 <span className="mono">/api/*</span> 接口均需携带{' '}
+                    <span className="mono">Authorization: Bearer &lt;Token&gt;</span>。令牌仅保存在当前浏览器本地存储中，不会写入代码或构建产物。
+                  </div>
+
+                  <div>
+                    <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
+                    <label className="input" style={{ height: 36 }}>
+                      <input
+                        type="password"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
 
               <div className="card" style={{ padding: 12, background: 'var(--surface-2)' }}>
                 <div className="form-group-title" style={{ marginBottom: 8 }}>
@@ -2092,7 +2228,12 @@ export const App: React.FC = () => {
                       capabilities?.model_configured ? 'badge-success' : 'badge-warning'
                     }`}
                   >
-                    LLM 模型: {capabilities?.model_configured ? '已配置' : '未配置 (手动参数可用)'}
+                    LLM 模型:{' '}
+                    {capabilities?.active_model
+                      ? `已直连 (${capabilities.active_model.model})`
+                      : capabilities?.model_configured
+                      ? '已配置'
+                      : '未配置 (手动参数可用)'}
                   </span>
                   <span
                     className={`badge ${
@@ -2121,28 +2262,45 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => {
+                onClick={async () => {
+                  await logoutSession();
                   setTokenInput('');
+                  setLoginCodeInput('');
                   setAuthToken('');
                   setCapabilities(null);
-                  showToast('已清除本地访问令牌');
+                  setProjects([]);
+                  setModelConfigs([]);
+                  setAuthError(null);
+                  showToast('已退出登录并清除本地凭证');
                 }}
               >
-                清除令牌
+                退出登录
               </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={async () => {
-                  setAuthToken(tokenInput);
-                  setShowAuthModal(false);
-                  await probeBackend();
-                  showToast('令牌已保存并刷新后端能力状态');
-                }}
-              >
-                <Check className="icon icon-sm" />
-                保存并检测连接
-              </button>
+              {authModeTab === 'code' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={authBusy}
+                  onClick={() => void handleLoginWithCode()}
+                >
+                  <Check className="icon icon-sm" />
+                  {authBusy ? '登录中…' : '登录并连接'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    setAuthToken(tokenInput);
+                    setShowAuthModal(false);
+                    await probeBackend();
+                    showToast('令牌已保存并刷新后端能力状态');
+                  }}
+                >
+                  <Check className="icon icon-sm" />
+                  保存并检测连接
+                </button>
+              )}
             </div>
           </div>
         </div>
