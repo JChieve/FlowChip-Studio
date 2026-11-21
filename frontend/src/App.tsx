@@ -13,7 +13,6 @@ import {
   Trash2,
   KeyRound,
   Check,
-  AlertTriangle,
   X,
   Cpu,
   MessageSquare,
@@ -61,17 +60,14 @@ import {
   subscribeRunEvents,
 } from './api';
 import { ChipCanvas } from './components/ChipCanvas';
-import { MarkdownMessage } from './components/MarkdownMessage';
 import { ModelSettingsPage } from './components/ModelSettingsPage';
 import {
   Composer,
   FileRow,
   LogoMark,
-  ParamTableCard,
   PipelineStepper,
-  ToolCallList,
 } from './components/Widgets';
-import { ClarificationCard, parseClarification } from './ClarificationCard';
+import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -317,15 +313,12 @@ export const App: React.FC = () => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
 
-  // Composer inputs
+  // Composer input (Home view)
   const [homeInput, setHomeInput] = useState('');
-  const [chatInput, setChatInput] = useState('');
 
   // Editable Design Parameters in "参数" tab & Manual Design modal
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
-
-  const threadRef = useRef<HTMLDivElement | null>(null);
 
   const clearWorkspace = useCallback(() => {
     projectSwitchSeqRef.current += 1;
@@ -794,7 +787,6 @@ export const App: React.FC = () => {
     if (!clean) return;
     setView('workspace');
     setHomeInput('');
-    setChatInput('');
 
     // If connected to backend with valid token
     if (apiHealthy && getAuthToken()) {
@@ -1374,220 +1366,30 @@ export const App: React.FC = () => {
                 panelFullscreen ? 'panel-fullscreen' : ''
               } mobile-show-${mobilePane}`}
             >
-            {/* ---------- Chat Column ---------- */}
-            <div className="chat">
-              <div className="thread scroll" ref={threadRef}>
-                <div className="thread-inner">
-                  {liveRun ? (
-                    /* ---------- Live Backend Run Thread ---------- */
-                    <>
-                      {projectRuns
-                        .filter((r) => r.id !== liveRun.id)
-                        .slice(0, 5)
-                        .reverse()
-                        .map((r) => (
-                          <React.Fragment key={r.id}>
-                            <div className="msg-user">{r.message}</div>
-                            {r.answer && (
-                              <div className="msg-agent">
-                                <div className="agent-avatar">
-                                  <LogoMark />
-                                </div>
-                                <div className="msg-body">
-                                  <MarkdownMessage content={parseClarification(r.answer).cleanText} />
-                                </div>
-                              </div>
-                            )}
-                          </React.Fragment>
-                        ))}
-
-                      <div className="msg-user">
-                        {projectRuns.find((r) => r.id === liveRun.id)?.message ||
-                          liveUserMessage ||
-                          '参数化建模请求'}
-                      </div>
-
-                      <div className="msg-agent">
-                        <div className="agent-avatar">
-                          <LogoMark />
-                        </div>
-                        <div className="msg-body">
-                          {(() => {
-                            const rawAnswer =
-                              liveRun.answer ||
-                              (liveRun.status === 'queued' || liveRun.status === 'parsing'
-                                ? '正在解析设计需求并校验拓扑约束…'
-                                : liveRun.status === 'rejected'
-                                ? '该参数方案已被拒绝，可在下方重新描述需求。'
-                                : liveRun.pending
-                                ? '已整理出结构化设计参数，请核对后确认：'
-                                : '正在同步任务状态…');
-                            const { cleanText, questions } = parseClarification(rawAnswer);
-                            return (
-                              <>
-                                <MarkdownMessage content={cleanText} />
-                                {questions && (
-                                  <ClarificationCard
-                                    key={liveRun.id}
-                                    questions={questions}
-                                    disabled={actionBusy}
-                                    onSubmit={(text) => void handleSendPrompt(text)}
-                                  />
-                                )}
-                              </>
-                            );
-                          })()}
-
-                          {(liveRun.pending || liveRun.version_id) && (
-                            <ParamTableCard
-                              title="结构参数表"
-                              versionBadge={
-                                liveRun.version_id
-                                  ? `ver_${liveRun.version_id.slice(0, 6)}`
-                                  : '待确认'
-                              }
-                              status={
-                                liveRun.status === 'awaiting_confirmation'
-                                  ? 'awaiting'
-                                  : liveRun.status === 'rejected'
-                                  ? 'rejected'
-                                  : 'confirmed'
-                              }
-                              rows={designToParamRows(
-                                liveRun.pending?.parameters || formDesign,
-                                false
-                              )}
-                              decidedText={
-                                liveRun.status === 'rejected' ? '已拒绝该方案' : '已确认并进入工程队列'
-                              }
-                              busy={actionBusy}
-                              onApprove={() => handleLiveDecision('approve')}
-                              onReject={() => handleLiveDecision('reject')}
-                              onEditParams={() => {
-                                setActiveTab('params');
-                                setMobilePane('panel');
-                              }}
-                            />
-                          )}
-
-                          <ToolCallList items={liveTools} />
-
-                          {liveRun.error && (
-                            <div
-                              className="card"
-                              style={{
-                                padding: '12px 16px',
-                                borderColor: 'var(--danger)',
-                                background: 'var(--danger-soft)',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 8,
-                                  color: 'var(--danger)',
-                                  fontWeight: 500,
-                                }}
-                              >
-                                <AlertTriangle className="icon icon-sm" />
-                                运行状态：{liveRun.error}
-                              </div>
-                              <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 4 }}>
-                                {liveRun.error === 'SOLVER_NOT_CONFIGURED'
-                                  ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 MCP 生成的 CAD (geometry.dxf) 已就绪并可在右侧“文件”面板下载。'
-                                  : '请检查参数约束或稍后重试。'}
-                              </div>
-                            </div>
-                          )}
-
-                          {simConverged && liveMetrics && (
-                            <>
-                              <p>
-                                仿真已完成并通过流量守恒检查（误差{' '}
-                                {(liveMetrics.mass_balance_error_fraction * 100).toFixed(2)}%）。关键结果：
-                              </p>
-                              <div className="inline-metrics">
-                                <div>
-                                  <div className="im-k">最大流速</div>
-                                  <div className="im-v">
-                                    {(liveMetrics.max_velocity_m_s * 1000).toFixed(2)}
-                                    <small>mm/s</small>
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="im-k">入口-出口压降</div>
-                                  <div className="im-v">
-                                    {liveMetrics.pressure_drop_pa.toFixed(1)}
-                                    <small>Pa</small>
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="im-k">网格加密误差</div>
-                                  <div className="im-v">
-                                    {(liveMetrics.mesh_refinement_delta_fraction * 100).toFixed(2)}
-                                    <small>%</small>
-                                  </div>
-                                </div>
-                              </div>
-                            </>
-                          )}
-
-                          {liveJob?.output?.analysis && (
-                            <div className="card" style={{ padding: '12px 16px' }}>
-                              <div className="card-title" style={{ marginBottom: 6 }}>
-                                AI 仿真结果解读（待复算验证）
-                              </div>
-                              <MarkdownMessage
-                                content={liveJob.output.analysis}
-                                className="md-analysis"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  ) : liveUserMessage && actionBusy ? (
-                    <>
-                      <div className="msg-user">{liveUserMessage}</div>
-                      <div className="msg-agent">
-                        <div className="agent-avatar"><LogoMark /></div>
-                        <div className="msg-body">
-                          <p>正在解析设计需求并校验拓扑约束…</p>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="msg-agent">
-                      <div className="agent-avatar">
-                        <LogoMark />
-                      </div>
-                      <div className="msg-body">
-                        <p>暂无设计记录。输入芯片需求，或提交结构参数开始设计。</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="chat-foot">
-                <Composer
-                  value={chatInput}
-                  onChange={setChatInput}
-                  onSend={() => handleSendPrompt(chatInput)}
-                  rows={1}
-                  disabled={actionBusy}
-                  onOpenManualDesign={() => setShowManualModal(true)}
-                  modelConfigs={modelConfigs}
-                  selectedModelConfigId={selectedModelConfigId}
-                  onSelectModelConfig={setSelectedModelConfigId}
-                  onOpenModelSettings={() => setView('models')}
-                />
-                <div className="disclaimer">
-                  AI 建议须经仿真验证。物理参数来源可在“参数”面板中追溯。
-                </div>
-              </div>
-            </div>
+            {/* ---------- Chat Column (Assistant UI) ---------- */}
+            <FlowChipChatThread
+              projectRuns={projectRuns}
+              liveRun={liveRun}
+              liveJob={liveJob}
+              liveTools={liveTools}
+              liveUserMessage={liveUserMessage}
+              formDesign={formDesign}
+              actionBusy={actionBusy}
+              simConverged={Boolean(simConverged)}
+              liveMetrics={liveMetrics}
+              designToParamRows={designToParamRows}
+              onSendPrompt={(text) => handleSendPrompt(text)}
+              onLiveDecision={handleLiveDecision}
+              onEditParams={() => {
+                setActiveTab('params');
+                setMobilePane('panel');
+              }}
+              onOpenManualDesign={() => setShowManualModal(true)}
+              modelConfigs={modelConfigs}
+              selectedModelConfigId={selectedModelConfigId}
+              onSelectModelConfig={setSelectedModelConfigId}
+              onOpenModelSettings={() => setView('models')}
+            />
 
             {/* ---------- Artifact Panel ---------- */}
             <aside className="panel">

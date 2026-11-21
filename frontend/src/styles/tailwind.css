@@ -1,0 +1,142 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Assistant UI 作用域基础重置，不影响外部 app.css 样式 */
+.aui-root {
+  font-family: var(--font-sans);
+  color: var(--text);
+}
+
+.aui-root *,
+.aui-root *::before,
+.aui-root *::after {
+  box-sizing: border-box;
+  border-color: var(--border);
+}
+
+.aui-root button {
+  font-family: inherit;
+}
+
+/* Assistant UI Markdown 样式微调 */
+.aui-md {
+  font-size: var(--fs-base);
+  line-height: 1.65;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.aui-md > :first-child {
+  margin-top: 0;
+}
+
+.aui-md > :last-child {
+  margin-bottom: 0;
+}
+
+.aui-md p {
+  margin: 0.5em 0;
+}
+
+.aui-md ul,
+.aui-md ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+
+.aui-md ul {
+  list-style-type: disc;
+}
+
+.aui-md ol {
+  list-style-type: decimal;
+}
+
+.aui-md li {
+  margin: 0.2em 0;
+}
+
+.aui-md li::marker {
+  color: var(--text-3);
+}
+
+.aui-md h1,
+.aui-md h2,
+.aui-md h3,
+.aui-md h4 {
+  font-weight: 600;
+  color: var(--text);
+  margin: 0.85em 0 0.4em;
+  line-height: 1.35;
+}
+
+.aui-md h1 { font-size: 1.25em; }
+.aui-md h2 { font-size: 1.15em; }
+.aui-md h3 { font-size: 1.05em; }
+
+.aui-md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.aui-md code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0.12em 0.36em;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.aui-md pre {
+  margin: 0.65em 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.aui-md pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: inherit;
+}
+
+.aui-md blockquote {
+  margin: 0.6em 0;
+  padding: 0.25em 0.9em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+.aui-md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65em 0;
+  font-size: 13px;
+}
+
+.aui-md th,
+.aui-md td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.aui-md th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+
+.aui-md hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.85em 0;
+}
