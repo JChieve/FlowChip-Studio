@@ -33,12 +33,255 @@ def _point(dx: float, dy: float, distance: float, side: float) -> tuple[float, f
     return (dx * distance - dy * side, dy * distance + dx * side)
 
 
+def _local_to_global(
+    x0: float, y0: float, heading: float, lx: float, ly: float
+) -> tuple[float, float]:
+    cos_h = math.cos(heading)
+    sin_h = math.sin(heading)
+    return (x0 + lx * cos_h - ly * sin_h, y0 + lx * sin_h + ly * cos_h)
+
+
+def _local_poly(
+    x0: float, y0: float, heading: float, local_pts: list[tuple[float, float]]
+) -> Polygon:
+    return Polygon([_local_to_global(x0, y0, heading, lx, ly) for lx, ly in local_pts])
+
+
+def _reservoir_polygon(
+    px: float,
+    py: float,
+    nx: float,
+    ny: float,
+    width: float,
+    diameter: float,
+    step_deg: float = 5.0,
+) -> tuple[Polygon, tuple[float, float]]:
+    """在端口外侧构造与通道角点精确衔接的圆形储液池多边形，避免吃掉通道有效长度。"""
+    r = diameter / 2.0
+    w2 = width / 2.0
+    if r < w2 - 1e-9:
+        raise ValueError(f"Port diameter ({diameter} um) must be >= channel width ({width} um)")
+
+    norm_len = math.hypot(nx, ny)
+    if norm_len < 1e-12:
+        raise ValueError("Invalid port normal vector")
+    nx, ny = nx / norm_len, ny / norm_len
+
+    d_out = math.sqrt(max(0.0, r * r - w2 * w2))
+    cx = px + nx * d_out
+    cy = py + ny * d_out
+
+    bx, by = -nx, -ny
+    tx, ty = ny, -nx
+
+    alpha = math.asin(min(1.0, w2 / r))
+    sweep = 2.0 * math.pi - 2.0 * alpha
+    steps = max(24, int(math.ceil(math.degrees(sweep) / step_deg)))
+
+    p_left = (px + tx * w2, py + ty * w2)
+    p_right = (px - tx * w2, py - ty * w2)
+    overlap = min(0.25, width * 0.1)
+    p_tip = (px + bx * overlap, py + by * overlap)
+
+    arc_pts: list[tuple[float, float]] = []
+    for i in range(1, steps):
+        phi = alpha + sweep * (i / steps)
+        cos_p = math.cos(phi)
+        sin_p = math.sin(phi)
+        arc_pts.append((
+            cx + r * (cos_p * bx + sin_p * tx),
+            cy + r * (cos_p * by + sin_p * ty),
+        ))
+
+    poly = Polygon([p_tip, p_left, *arc_pts, p_right])
+    if not poly.is_valid or poly.area <= 0:
+        raise ValueError("Failed to construct valid port reservoir polygon")
+    return poly, (cx, cy)
+
+
+def _attach_port_reservoirs(
+    base_polys: list[Polygon],
+    ports: list[dict],
+    port_widths: list[float],
+    port_diameters: list[float | None],
+    channel_height: float,
+) -> Polygon:
+    all_polys = list(base_polys)
+    reservoir_polys: list[tuple[str, Polygon]] = []
+
+    for port, width, diameter in zip(ports, port_widths, port_diameters, strict=True):
+        if diameter is None:
+            port["port_diameter_um"] = None
+            port["reservoir_center_um"] = None
+            continue
+        px, py = port["center_um"][0], port["center_um"][1]
+        nx, ny = port["normal"][0], port["normal"][1]
+        r_poly, (rcx, rcy) = _reservoir_polygon(px, py, nx, ny, width, diameter)
+        for other_name, other_poly in reservoir_polys:
+            if r_poly.intersects(other_poly):
+                raise ValueError(
+                    f"Port reservoirs '{port['name']}' and '{other_name}' overlap; "
+                    "reduce port diameters or increase channel lengths"
+                )
+        reservoir_polys.append((port["name"], r_poly))
+        all_polys.append(r_poly)
+        port["port_diameter_um"] = float(diameter)
+        port["reservoir_center_um"] = [rcx, rcy, channel_height / 2]
+
+    merged = unary_union(all_polys)
+    if merged.geom_type != "Polygon" or not merged.is_valid or merged.area <= 0 or merged.interiors:
+        raise ValueError("Layout with port reservoirs did not produce a single valid flow domain")
+    return merged
+
+
+def _arc_ribbon_points(
+    x0: float,
+    y0: float,
+    heading: float,
+    width: float,
+    radius: float,
+    angle_rad: float,
+    step_deg: float = 3.0,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]], tuple[float, float, float]]:
+    w2 = width / 2.0
+    steps = max(8, int(math.ceil(abs(math.degrees(angle_rad)) / step_deg)))
+
+    if angle_rad > 0:
+        cx = x0 - radius * math.sin(heading)
+        cy = y0 + radius * math.cos(heading)
+        phi0 = heading - math.pi / 2.0
+        r_left = radius - w2
+        r_right = radius + w2
+    else:
+        cx = x0 + radius * math.sin(heading)
+        cy = y0 - radius * math.cos(heading)
+        phi0 = heading + math.pi / 2.0
+        r_left = radius + w2
+        r_right = radius - w2
+
+    phi1 = phi0 + angle_rad
+    x1 = cx + radius * math.cos(phi1)
+    y1 = cy + radius * math.sin(phi1)
+    h1 = heading + angle_rad
+
+    left_pts = [_local_to_global(x0, y0, heading, 0.0, w2)]
+    right_pts = [_local_to_global(x0, y0, heading, 0.0, -w2)]
+    for i in range(1, steps):
+        phi = phi0 + angle_rad * (i / steps)
+        cos_p = math.cos(phi)
+        sin_p = math.sin(phi)
+        left_pts.append((cx + r_left * cos_p, cy + r_left * sin_p))
+        right_pts.append((cx + r_right * cos_p, cy + r_right * sin_p))
+    left_pts.append(_local_to_global(x1, y1, h1, 0.0, w2))
+    right_pts.append(_local_to_global(x1, y1, h1, 0.0, -w2))
+    return left_pts, right_pts, (x1, y1, h1)
+
+
+def _serpentine_rounded_polygon(
+    x0: float,
+    y0: float,
+    heading: float,
+    width: float,
+    cycles: int,
+    amplitude: float,
+    pitch: float,
+) -> tuple[Polygon, tuple[float, float, float]]:
+    w2 = width / 2.0
+    r = min(pitch / 4.0, amplitude / 2.0)
+    horiz_span = pitch / 2.0 - 2.0 * r
+    vert_half = amplitude - 2.0 * r
+    vert_full = 2.0 * (amplitude - r)
+
+    px, py, ph = x0, y0, heading
+    left_pts = [_local_to_global(px, py, ph, 0.0, w2)]
+    right_pts = [_local_to_global(px, py, ph, 0.0, -w2)]
+
+    def add_straight(dist: float):
+        nonlocal px, py
+        if dist <= 1e-6:
+            return
+        px, py = _local_to_global(px, py, ph, dist, 0.0)
+        left_pts.append(_local_to_global(px, py, ph, 0.0, w2))
+        right_pts.append(_local_to_global(px, py, ph, 0.0, -w2))
+
+    def add_arc(angle_rad: float):
+        nonlocal px, py, ph
+        lp, rp, (px, py, ph) = _arc_ribbon_points(px, py, ph, width, r, angle_rad, step_deg=5.0)
+        left_pts.extend(lp[1:])
+        right_pts.extend(rp[1:])
+
+    add_arc(math.pi / 2.0)
+    add_straight(vert_half)
+    for i in range(cycles):
+        if i > 0:
+            add_straight(vert_full)
+        add_arc(-math.pi / 2.0)
+        add_straight(horiz_span)
+        add_arc(-math.pi / 2.0)
+        add_straight(vert_full)
+        add_arc(math.pi / 2.0)
+        add_straight(horiz_span)
+        add_arc(math.pi / 2.0)
+    add_straight(vert_half)
+    add_arc(-math.pi / 2.0)
+
+    total_dx = 2.0 * r + cycles * pitch
+    end_x, end_y = _local_to_global(x0, y0, heading, total_dx, 0.0)
+    left_pts[-1] = _local_to_global(end_x, end_y, heading, 0.0, w2)
+    right_pts[-1] = _local_to_global(end_x, end_y, heading, 0.0, -w2)
+
+    poly = Polygon(right_pts + list(reversed(left_pts)))
+    return poly, (end_x, end_y, heading)
+
+
+def _clean_outline(
+    coords: list[tuple[float, float]], min_dist: float = 0.01
+) -> list[tuple[float, float]]:
+    """清理极短微边（默认 0.01 um = 1e-5 mm，安全避开 OpenCASCADE 1e-7 mm 容差）及直边冗余共线点。"""
+    pts: list[tuple[float, float]] = []
+    for x, y in coords:
+        px, py = float(x), float(y)
+        if not pts or math.hypot(px - pts[-1][0], py - pts[-1][1]) >= min_dist:
+            pts.append((px, py))
+    while len(pts) > 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < min_dist:
+        pts.pop()
+    if len(pts) < 3:
+        return [(float(x), float(y)) for x, y in coords]
+
+    simplified: list[tuple[float, float]] = []
+    n = len(pts)
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p_curr = pts[i]
+        p_next = pts[(i + 1) % n]
+        vx, vy = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
+        base = math.hypot(vx, vy)
+        if base < min_dist:
+            continue
+        cross = abs((p_curr[0] - p_prev[0]) * vy - (p_curr[1] - p_prev[1]) * vx)
+        dot = (p_curr[0] - p_prev[0]) * (p_next[0] - p_curr[0]) + (p_curr[1] - p_prev[1]) * (
+            p_next[1] - p_curr[1]
+        )
+        if cross / base < 1e-5 and dot > 0:
+            continue
+        simplified.append(p_curr)
+
+    if len(simplified) >= 3:
+        candidate = Polygon(simplified)
+        if candidate.is_valid and candidate.area > 0 and not candidate.interiors:
+            return simplified
+    return pts
+
+
 def _modular_layout(design: Design):
-    h = design.geometry.channel_height
-    segs = design.geometry.segments or []
-    x_cur = 0.0
+    g = design.geometry
+    h = g.channel_height
+    segs = g.segments or []
+    x_cur, y_cur, heading = 0.0, 0.0, 0.0
     polys: list[Polygon] = []
-    ports = []
+    ports: list[dict] = []
+    port_widths: list[float] = []
+    port_diameters: list[float | None] = []
 
     first = segs[0]
     first_w = first.width_start if first.kind == "taper" else first.width
@@ -48,77 +291,173 @@ def _modular_layout(design: Design):
         "normal": [-1.0, 0.0, 0],
         "area_um2": first_w * h,
     })
+    port_widths.append(first_w)
+    port_diameters.append(g.inlet_port_diameter)
 
     side_idx = 2
     last_w = first_w
+
     for seg in segs:
+        curr_start_w = seg.width_start if seg.kind == "taper" else seg.width
+        if polys and not math.isclose(last_w, curr_start_w, rel_tol=0.0, abs_tol=1e-6):
+            narrow_w = min(last_w, curr_start_w)
+            pen = min(0.05, 0.05 * narrow_w)
+            lx0, lx1 = (0.0, pen) if curr_start_w > last_w else (-pen, 0.0)
+            nw2 = narrow_w / 2.0
+            polys.append(_local_poly(x_cur, y_cur, heading, [
+                (lx0, -nw2), (lx1, -nw2), (lx1, nw2), (lx0, nw2),
+            ]))
+
         if seg.kind == "straight":
-            x1 = x_cur + seg.length
-            w2 = seg.width / 2
-            polys.append(Polygon([(x_cur, -w2), (x1, -w2), (x1, w2), (x_cur, w2)]))
-            x_cur = x1
+            w2 = seg.width / 2.0
+            polys.append(_local_poly(x_cur, y_cur, heading, [
+                (0.0, -w2), (seg.length, -w2), (seg.length, w2), (0.0, w2),
+            ]))
+            x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, seg.length, 0.0)
             last_w = seg.width
+
         elif seg.kind == "taper":
-            x1 = x_cur + seg.length
-            ws2, we2 = seg.width_start / 2, seg.width_end / 2
-            polys.append(Polygon([(x_cur, -ws2), (x1, -we2), (x1, we2), (x_cur, ws2)]))
-            x_cur = x1
+            ws2, we2 = seg.width_start / 2.0, seg.width_end / 2.0
+            polys.append(_local_poly(x_cur, y_cur, heading, [
+                (0.0, -ws2), (seg.length, -we2), (seg.length, we2), (0.0, ws2),
+            ]))
+            x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, seg.length, 0.0)
             last_w = seg.width_end
-        elif seg.kind == "serpentine":
-            w2 = seg.width / 2
-            amp = seg.amplitude
-            half_p = seg.pitch / 2
-            polys.append(Polygon([(x_cur, -w2), (x_cur + w2, -w2), (x_cur + w2, w2), (x_cur, w2)]))
-            xc = x_cur + w2
-            for _ in range(seg.cycles):
-                polys.append(Polygon([(xc - w2, -w2), (xc + w2, -w2), (xc + w2, amp + w2), (xc - w2, amp + w2)]))
-                polys.append(Polygon([(xc - w2, amp - w2), (xc + half_p + w2, amp - w2), (xc + half_p + w2, amp + w2), (xc - w2, amp + w2)]))
-                xc += half_p
-                polys.append(Polygon([(xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, amp + w2), (xc - w2, amp + w2)]))
-                polys.append(Polygon([(xc - w2, -amp - w2), (xc + half_p + w2, -amp - w2), (xc + half_p + w2, -amp + w2), (xc - w2, -amp + w2)]))
-                xc += half_p
-                polys.append(Polygon([(xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, w2), (xc - w2, w2)]))
-            x_cur = xc + w2
+
+        elif seg.kind == "arc":
+            angle_rad = math.radians(seg.angle_deg)
+            radius = seg.length / abs(angle_rad)
+            left_pts, right_pts, (x_cur, y_cur, heading) = _arc_ribbon_points(
+                x_cur, y_cur, heading, seg.width, radius, angle_rad, step_deg=3.0
+            )
+            polys.append(Polygon(right_pts + list(reversed(left_pts))))
             last_w = seg.width
+
+        elif seg.kind == "serpentine":
+            if (seg.corner_style or "square") == "rounded":
+                poly, (x_cur, y_cur, heading) = _serpentine_rounded_polygon(
+                    x_cur, y_cur, heading, seg.width, seg.cycles, seg.amplitude, seg.pitch
+                )
+                polys.append(poly)
+            else:
+                w2 = seg.width / 2.0
+                amp = seg.amplitude
+                half_p = seg.pitch / 2.0
+                polys.append(_local_poly(x_cur, y_cur, heading, [
+                    (0.0, -w2), (w2, -w2), (w2, w2), (0.0, w2),
+                ]))
+                xc = w2
+                for _ in range(seg.cycles):
+                    polys.append(_local_poly(x_cur, y_cur, heading, [
+                        (xc - w2, -w2), (xc + w2, -w2), (xc + w2, amp + w2), (xc - w2, amp + w2),
+                    ]))
+                    polys.append(_local_poly(x_cur, y_cur, heading, [
+                        (xc - w2, amp - w2), (xc + half_p + w2, amp - w2),
+                        (xc + half_p + w2, amp + w2), (xc - w2, amp + w2),
+                    ]))
+                    xc += half_p
+                    polys.append(_local_poly(x_cur, y_cur, heading, [
+                        (xc - w2, -amp - w2), (xc + w2, -amp - w2),
+                        (xc + w2, amp + w2), (xc - w2, amp + w2),
+                    ]))
+                    polys.append(_local_poly(x_cur, y_cur, heading, [
+                        (xc - w2, -amp - w2), (xc + half_p + w2, -amp - w2),
+                        (xc + half_p + w2, -amp + w2), (xc - w2, -amp + w2),
+                    ]))
+                    xc += half_p
+                    polys.append(_local_poly(x_cur, y_cur, heading, [
+                        (xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, w2), (xc - w2, w2),
+                    ]))
+                x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, xc + w2, 0.0)
+            last_w = seg.width
+
         elif seg.kind == "side_inlet":
-            w2 = seg.width / 2
-            x1 = x_cur + seg.width
-            x_mid = x_cur + w2
-            polys.append(Polygon([(x_cur, -w2), (x1, -w2), (x1, w2), (x_cur, w2)]))
+            w2 = seg.width / 2.0
+            branch_angle = seg.branch_angle_deg if seg.branch_angle_deg is not None else 90.0
+            theta = math.radians(branch_angle)
+            sin_t = math.sin(theta)
+            cos_t = math.cos(theta)
+            # 汇流区半长覆盖斜支路在主通道壁面上的投影，90° 时退化为 w/2（与原垂直汇流一致）
+            s_outer = w2 * (1.0 + abs(cos_t)) / sin_t
+            junction_len = 2.0 * s_outer
+            jx = s_outer
+            dist_end = s_outer + seg.branch_length
+
+            polys.append(_local_poly(x_cur, y_cur, heading, [
+                (0.0, -w2), (junction_len, -w2), (junction_len, w2), (0.0, w2),
+            ]))
+
+            cos_h = math.cos(heading)
+            sin_h = math.sin(heading)
+
             if seg.side in ("top", "both"):
-                y_top = w2 + seg.branch_length
-                polys.append(Polygon([(x_cur, 0.0), (x1, 0.0), (x1, y_top), (x_cur, y_top)]))
+                dx, dy = cos_t, sin_t
+                tx, ty = -dy, dx
+                d_top = (
+                    seg.top_port_diameter
+                    if seg.top_port_diameter is not None
+                    else (seg.port_diameter if seg.port_diameter is not None else g.inlet_port_diameter)
+                )
+                polys.append(_local_poly(x_cur, y_cur, heading, [
+                    (jx - tx * w2, -ty * w2),
+                    (jx + tx * w2, ty * w2),
+                    (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
+                    (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
+                ]))
+                px, py = _local_to_global(x_cur, y_cur, heading, jx + dx * dist_end, dy * dist_end)
+                nx = dx * cos_h - dy * sin_h
+                ny = dx * sin_h + dy * cos_h
                 ports.append({
                     "name": f"inlet_{side_idx}",
-                    "center_um": [x_mid, y_top, h / 2],
-                    "normal": [0.0, 1.0, 0],
+                    "center_um": [px, py, h / 2],
+                    "normal": [nx, ny, 0],
                     "area_um2": seg.width * h,
                 })
+                port_widths.append(seg.width)
+                port_diameters.append(d_top)
                 side_idx += 1
+
             if seg.side in ("bottom", "both"):
-                y_bot = -(w2 + seg.branch_length)
-                polys.append(Polygon([(x_cur, y_bot), (x1, y_bot), (x1, 0.0), (x_cur, 0.0)]))
+                dx, dy = cos_t, -sin_t
+                tx, ty = -dy, dx
+                d_bot = (
+                    seg.bottom_port_diameter
+                    if seg.bottom_port_diameter is not None
+                    else (seg.port_diameter if seg.port_diameter is not None else g.inlet_port_diameter)
+                )
+                polys.append(_local_poly(x_cur, y_cur, heading, [
+                    (jx - tx * w2, -ty * w2),
+                    (jx + tx * w2, ty * w2),
+                    (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
+                    (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
+                ]))
+                px, py = _local_to_global(x_cur, y_cur, heading, jx + dx * dist_end, dy * dist_end)
+                nx = dx * cos_h - dy * sin_h
+                ny = dx * sin_h + dy * cos_h
                 ports.append({
                     "name": f"inlet_{side_idx}",
-                    "center_um": [x_mid, y_bot, h / 2],
-                    "normal": [0.0, -1.0, 0],
+                    "center_um": [px, py, h / 2],
+                    "normal": [nx, ny, 0],
                     "area_um2": seg.width * h,
                 })
+                port_widths.append(seg.width)
+                port_diameters.append(d_bot)
                 side_idx += 1
-            x_cur = x1
+
+            x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, junction_len, 0.0)
             last_w = seg.width
 
     ports.append({
         "name": "outlet",
-        "center_um": [x_cur, 0.0, h / 2],
-        "normal": [1.0, 0.0, 0],
+        "center_um": [x_cur, y_cur, h / 2],
+        "normal": [math.cos(heading), math.sin(heading), 0],
         "area_um2": last_w * h,
     })
+    port_widths.append(last_w)
+    port_diameters.append(g.outlet_port_diameter)
 
-    merged = unary_union(polys)
-    if merged.geom_type != "Polygon" or not merged.is_valid or merged.area <= 0 or merged.interiors:
-        raise ValueError("Modular layout did not produce a single valid flow domain")
-    return list(merged.exterior.coords)[:-1], ports
+    merged = _attach_port_reservoirs(polys, ports, port_widths, port_diameters, h)
+    return _clean_outline(list(merged.exterior.coords)[:-1]), ports
 
 
 def layout(design: Design):
@@ -138,11 +477,19 @@ def layout(design: Design):
         "Y_junction": [(-half_sqrt3, -0.5), (-half_sqrt3, 0.5), (1.0, 0.0)],
     }[design.chip_type]
     dimensions = [(g.continuous_channel_width, g.continuous_channel_length)]
+    port_diameters: list[float | None] = [g.inlet_port_diameter]
     if branch:
         dimensions.append((g.dispersed_channel_width, g.dispersed_channel_length))
+        port_diameters.append(
+            g.dispersed_inlet_port_diameter
+            if g.dispersed_inlet_port_diameter is not None
+            else g.inlet_port_diameter
+        )
     dimensions.append((g.outlet_width, g.outlet_length))
+    port_diameters.append(g.outlet_port_diameter)
 
     ports = []
+    port_widths = []
     arms = []
     for i, ((dx, dy), (width, length)) in enumerate(zip(directions, dimensions, strict=True)):
         name = "outlet" if i == len(dimensions) - 1 else f"inlet_{i + 1}"
@@ -152,9 +499,9 @@ def layout(design: Design):
             "normal": [dx, dy, 0],
             "area_um2": width * g.channel_height,
         })
+        port_widths.append(width)
         arms.append((dx, dy, width, length))
 
-    # 按逆时针方向排序各通道臂，依次连接端口边与相邻壁面的精确交点
     arms.sort(key=lambda arm: math.atan2(arm[1], arm[0]))
     vertices = []
     count = len(arms)
@@ -171,7 +518,7 @@ def layout(design: Design):
         elif not math.isclose(width_a, width_b, rel_tol=0.0, abs_tol=1e-6):
             angle = g.transition_angle_deg if g.transition_angle_deg is not None else 45.0
             half_run = 0.0 if math.isclose(angle, 90.0, abs_tol=1e-6) else (
-                    abs(width_a - width_b) / (4 * math.tan(math.radians(angle)))
+                abs(width_a - width_b) / (4 * math.tan(math.radians(angle)))
             )
             vertices.append(_point(dx_a, dy_a, half_run, width_a / 2))
             vertices.append(_point(dx_b, dy_b, half_run, -width_b / 2))
@@ -179,7 +526,9 @@ def layout(design: Design):
     outline = Polygon(vertices)
     if outline.geom_type != "Polygon" or not outline.is_valid or outline.area <= 0 or outline.interiors:
         raise ValueError("Layout did not produce a single valid flow domain")
-    return list(outline.exterior.coords)[:-1], ports
+
+    merged = _attach_port_reservoirs([outline], ports, port_widths, port_diameters, g.channel_height)
+    return _clean_outline(list(merged.exterior.coords)[:-1]), ports
 
 
 def preview(design: Design):

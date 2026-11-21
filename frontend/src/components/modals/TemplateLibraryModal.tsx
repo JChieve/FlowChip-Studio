@@ -82,13 +82,16 @@ export interface TemplateLibraryModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectTemplate: (design: Design) => void;
+  extraTemplates?: TemplatePreset[];
 }
 
 export const TemplateLibraryModal: React.FC<TemplateLibraryModalProps> = ({
   isOpen,
   onOpenChange,
   onSelectTemplate,
+  extraTemplates = [],
 }) => {
+  const allTemplates = [...CHIP_TEMPLATES, ...extraTemplates];
   return (
     <Dialog isOpen={isOpen} onOpenChange={onOpenChange} width={560} purpose="info">
       <Layout
@@ -103,7 +106,7 @@ export const TemplateLibraryModal: React.FC<TemplateLibraryModalProps> = ({
         content={
           <LayoutContent>
             <div className="flex flex-col gap-3 py-1">
-              {CHIP_TEMPLATES.map((tpl) => (
+              {allTemplates.map((tpl) => (
                 <button
                   key={tpl.name}
                   type="button"
