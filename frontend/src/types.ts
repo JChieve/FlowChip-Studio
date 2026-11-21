@@ -1,4 +1,20 @@
-export type ChipType = 'straight' | 'T_junction' | 'Y_junction';
+export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular';
+
+export interface ModularSegment {
+  type?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | string;
+  kind?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | string;
+  length?: number;
+  width?: number;
+  width_start?: number;
+  width_end?: number;
+  cycles?: number;
+  amplitude?: number;
+  pitch?: number;
+  side?: 'top' | 'bottom' | 'both' | string;
+  branch_length?: number;
+  angle_deg?: number;
+  branch_angle_deg?: number;
+}
 
 export interface Geometry {
   unit: 'um';
@@ -9,6 +25,9 @@ export interface Geometry {
   continuous_channel_length: number;
   dispersed_channel_width?: number | null;
   dispersed_channel_length?: number | null;
+  transition_angle_deg?: number | null;
+  branch_angle_deg?: number | null;
+  segments?: ModularSegment[] | null;
 }
 
 export interface Simulation {

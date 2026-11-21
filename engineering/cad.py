@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from shapely.geometry import Polygon
+import ezdxf
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
@@ -127,9 +127,14 @@ def layout(design: Design):
     g = design.geometry
     branch = design.chip_type != "straight"
     half_sqrt3 = math.sqrt(3) / 2
+    branch_angle = g.branch_angle_deg if g.branch_angle_deg is not None else 90.0
+    branch_dir = (0.0, 1.0) if math.isclose(branch_angle, 90.0, abs_tol=1e-6) else (
+        math.cos(math.radians(branch_angle)),
+        math.sin(math.radians(branch_angle)),
+    )
     directions = {
         "straight": [(-1.0, 0.0), (1.0, 0.0)],
-        "T_junction": [(-1.0, 0.0), (0.0, 1.0), (1.0, 0.0)],
+        "T_junction": [(-1.0, 0.0), branch_dir, (1.0, 0.0)],
         "Y_junction": [(-half_sqrt3, -0.5), (-half_sqrt3, 0.5), (1.0, 0.0)],
     }[design.chip_type]
     dimensions = [(g.continuous_channel_width, g.continuous_channel_length)]
@@ -164,8 +169,12 @@ def layout(design: Design):
                 (width_a * dy_b + width_b * dy_a) / (2 * cross),
             ))
         elif not math.isclose(width_a, width_b, rel_tol=0.0, abs_tol=1e-6):
-            vertices.append(_point(dx_a, dy_a, 0.0, width_a / 2))
-            vertices.append(_point(dx_b, dy_b, 0.0, -width_b / 2))
+            angle = g.transition_angle_deg if g.transition_angle_deg is not None else 45.0
+            half_run = 0.0 if math.isclose(angle, 90.0, abs_tol=1e-6) else (
+                    abs(width_a - width_b) / (4 * math.tan(math.radians(angle)))
+            )
+            vertices.append(_point(dx_a, dy_a, half_run, width_a / 2))
+            vertices.append(_point(dx_b, dy_b, half_run, -width_b / 2))
 
     outline = Polygon(vertices)
     if outline.geom_type != "Polygon" or not outline.is_valid or outline.area <= 0 or outline.interiors:
@@ -181,15 +190,27 @@ def preview(design: Design):
 def generate(design: Design, target: Path):
     points, ports = layout(design)
     target.mkdir(parents=True, exist_ok=True)
-    # AC1015 uses INSUNITS=13 for micrometers.
-    dxf = ["0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1015",
-           "9", "$INSUNITS", "70", "13", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES",
-           "0", "LWPOLYLINE", "100", "AcDbEntity", "8", "0", "100", "AcDbPolyline",
-           "90", str(len(points)), "70", "1"]
-    for x, y in points:
-        dxf.extend(["10", f"{x:.9f}", "20", f"{y:.9f}"])
-    dxf.extend(["0", "ENDSEC", "0", "EOF"])
-    (target / "geometry.dxf").write_text("\n".join(dxf) + "\n", encoding="ascii")
+
+    doc = ezdxf.new("R2000")
+    doc.header["$INSUNITS"] = 13  # 13 = micrometers (um)
+    msp = doc.modelspace()
+    pts = [(float(x), float(y)) for x, y in points]
+    msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "0"})
+
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
+    doc.header["$EXTMAX"] = (max_x, max_y, 0.0)
+    if hasattr(doc, "set_modelspace_vport"):
+        span = max(max_x - min_x, max_y - min_y, 1.0)
+        doc.set_modelspace_vport(
+            height=span * 1.2,
+            center=((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),
+        )
+    doc.saveas(target / "geometry.dxf")
+
     for name, value in [
         ("parameters.json", design.model_dump(mode="json")),
         ("ports.json", {"unit": "um", "ports": ports}),

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -137,6 +138,43 @@ def rename_project(project_id: ID, body: ProjectInput, identity: Owner):
         conn.execute("UPDATE projects SET name=? WHERE id=? AND owner=?", (body.name, project_id, identity))
         return dict(project(conn, project_id, identity))
 
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: ID, identity: Owner):
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        busy_run = conn.execute(
+            "SELECT 1 FROM runs WHERE project_id=? AND status IN ('queued','parsing','engineering') LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        busy_job = conn.execute(
+            "SELECT 1 FROM jobs WHERE project_id=? AND state IN ('queued','running') LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if busy_run or busy_job:
+            raise HTTPException(409, "项目仍有运行中的任务，请等待完成后再删除")
+        job_ids = [r["id"] for r in conn.execute("SELECT id FROM jobs WHERE project_id=?", (project_id,))]
+        conn.execute("DELETE FROM artifacts WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM jobs WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
+        conn.execute("DELETE FROM run_model_configs WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
+        conn.execute(
+            """DELETE FROM requests WHERE owner=? AND (
+                   scope IN (?, ?)
+                   OR (scope='project' AND resource_id=?)
+                   OR resource_id IN (SELECT id FROM runs WHERE project_id=?)
+               )""",
+            (identity, f"run:{project_id}", f"design:{project_id}", project_id, project_id),
+        )
+        conn.execute("DELETE FROM runs WHERE project_id=?", (project_id,))
+        conn.execute("UPDATE versions SET parent_id=NULL WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM versions WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM projects WHERE id=? AND owner=?", (project_id, identity))
+    jobs_root = (root() / "jobs").resolve()
+    for job_id in job_ids:
+        job_dir = (jobs_root / job_id).resolve()
+        if job_dir.is_relative_to(jobs_root) and job_dir.is_dir():
+            shutil.rmtree(job_dir, ignore_errors=True)
+    return {"deleted": True}
 
 @app.get("/api/projects/{project_id}/versions")
 def versions(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
