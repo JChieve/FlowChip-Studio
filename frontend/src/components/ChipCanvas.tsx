@@ -162,58 +162,63 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       : `${totalLen} μm · W=${cw}/${ow} μm`;
 
     const reservoirR = 20;
+    // 仅对后端未合并真实圆形储液池的端口绘制前端示意圆
+    const schematicPorts = previewData.ports.filter((p) => !p.port_diameter_um);
+    const hasSchematicPorts = schematicPorts.length > 0;
     const polyStrokeMaskId = `poly-stroke-mask-${safeId}`;
     const portStrokeMaskId = `port-stroke-mask-${safeId}`;
     const fillMaskId = `union-fill-mask-${safeId}`;
 
     return (
       <g>
-        <defs>
-          {/* 1. 通道描边遮罩：抠除储液池圆内部，隐藏穿过圆心的端口端边 */}
-          <mask id={polyStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
-            <rect x="0" y="0" width="600" height="380" fill="white" />
-            {previewData.ports.map((port) => {
-              const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-              return (
-                <circle
-                  key={`cut-poly-${port.name}`}
-                  cx={px}
-                  cy={py}
-                  r={Math.max(0, reservoirR - 0.5)}
-                  fill="black"
-                />
-              );
-            })}
-          </mask>
+        {hasSchematicPorts && (
+          <defs>
+            {/* 1. 通道描边遮罩：抠除示意圆内部，隐藏穿圆而过的端口端边 */}
+            <mask id={polyStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+              <rect x="0" y="0" width="600" height="380" fill="white" />
+              {schematicPorts.map((port) => {
+                const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+                return (
+                  <circle
+                    key={`cut-poly-${port.name}`}
+                    cx={px}
+                    cy={py}
+                    r={Math.max(0, reservoirR - 0.5)}
+                    fill="black"
+                  />
+                );
+              })}
+            </mask>
 
-          {/* 2. 储液池描边遮罩：抠除通道多边形内部，在圆与通道交界处留出缺口 */}
-          <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
-            <rect x="0" y="0" width="600" height="380" fill="white" />
-            <polygon points={pointsAttr} fill="black" />
-          </mask>
+            {/* 2. 示意圆描边遮罩：抠除通道多边形内部，在交界处留出缺口 */}
+            <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+              <rect x="0" y="0" width="600" height="380" fill="white" />
+              <polygon points={pointsAttr} fill="black" />
+            </mask>
 
-          {/* 3. 统一填充遮罩：通道与储液池并集只涂一层半透明填充，避免重叠变深 */}
-          <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
-            <rect x="0" y="0" width="600" height="380" fill="black" />
-            <polygon points={pointsAttr} fill="white" />
-            {previewData.ports.map((port) => {
-              const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-              return (
-                <circle
-                  key={`fill-mask-${port.name}`}
-                  cx={px}
-                  cy={py}
-                  r={reservoirR}
-                  fill="white"
-                />
-              );
-            })}
-          </mask>
-        </defs>
+            {/* 3. 并集填充遮罩：通道与示意圆只叠一层半透明填充，避免重叠区域变深 */}
+            <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+              <rect x="0" y="0" width="600" height="380" fill="black" />
+              <polygon points={pointsAttr} fill="white" />
+              {schematicPorts.map((port) => {
+                const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+                return (
+                  <circle
+                    key={`fill-mask-${port.name}`}
+                    cx={px}
+                    cy={py}
+                    r={reservoirR}
+                    fill="white"
+                  />
+                );
+              })}
+            </mask>
+          </defs>
+        )}
 
-        {/* 1. 填充层：先垫 --surface-2 挡网格点，再通过并集遮罩叠一层 --channel-fill */}
+        {/* 1. 填充层 */}
         <g style={{ pointerEvents: 'none' }}>
-          {previewData.ports.map((port) => {
+          {schematicPorts.map((port) => {
             const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
             return (
               <circle
@@ -227,27 +232,31 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             );
           })}
           <polygon points={pointsAttr} fill="var(--surface-2)" stroke="none" />
-          <rect
-            x="0"
-            y="0"
-            width="600"
-            height="380"
-            fill="var(--channel-fill)"
-            stroke="none"
-            mask={`url(#${fillMaskId})`}
-          />
+          {hasSchematicPorts ? (
+            <rect
+              x="0"
+              y="0"
+              width="600"
+              height="380"
+              fill="var(--channel-fill)"
+              stroke="none"
+              mask={`url(#${fillMaskId})`}
+            />
+          ) : (
+            <polygon points={pointsAttr} fill="var(--channel-fill)" stroke="none" />
+          )}
         </g>
 
-        {/* 2. 描边层：双方互相抠除内部，形成单一连续外轮廓 */}
+        {/* 2. 描边层 */}
         <polygon
           points={pointsAttr}
           fill="none"
           stroke="var(--channel-stroke)"
           strokeWidth={1.5}
           vectorEffect="non-scaling-stroke"
-          mask={`url(#${polyStrokeMaskId})`}
+          mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
         />
-        {previewData.ports.map((port) => {
+        {schematicPorts.map((port) => {
           const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
           return (
             <circle
@@ -266,15 +275,21 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
         {/* 3. 顶层端口标签 */}
         {previewData.ports.map((port) => {
-          const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-          const label = getPortLabel(port.name);
-          const offsetY = port.normal[1] > 0.3 ? -26 : 34;
+          const hasRealReservoir = Boolean(port.port_diameter_um && port.reservoir_center_um);
+          const anchor = hasRealReservoir ? port.reservoir_center_um! : port.center_um;
+          const [px, py] = mapPt(anchor[0], anchor[1]);
+          const baseLabel = getPortLabel(port.name);
+          const label = port.port_diameter_um
+            ? `${baseLabel} (Ø${port.port_diameter_um} μm)`
+            : baseLabel;
+          const rPx = hasRealReservoir ? (port.port_diameter_um! / 2) * scale : reservoirR;
+          const offsetY = port.normal[1] > 0.3 ? -(rPx + 8) : rPx + 14;
           return (
             <text
               key={`lbl-${port.name}`}
               className="lbl-text"
               x={px}
-              y={py + offsetY}
+              y={Math.max(16, Math.min(368, py + offsetY))}
               textAnchor="middle"
             >
               {label}

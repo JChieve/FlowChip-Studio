@@ -1,8 +1,8 @@
 export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular';
 
 export interface ModularSegment {
-  type?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | string;
-  kind?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | string;
+  type?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | 'arc' | string;
+  kind?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | 'arc' | string;
   length?: number;
   width?: number;
   width_start?: number;
@@ -10,10 +10,14 @@ export interface ModularSegment {
   cycles?: number;
   amplitude?: number;
   pitch?: number;
+  corner_style?: 'square' | 'rounded';
   side?: 'top' | 'bottom' | 'both' | string;
   branch_length?: number;
+  branch_angle_deg?: number | null;
+  port_diameter?: number | null;
+  top_port_diameter?: number | null;
+  bottom_port_diameter?: number | null;
   angle_deg?: number;
-  branch_angle_deg?: number;
 }
 
 export interface Geometry {
@@ -25,6 +29,9 @@ export interface Geometry {
   continuous_channel_length: number;
   dispersed_channel_width?: number | null;
   dispersed_channel_length?: number | null;
+  inlet_port_diameter?: number | null;
+  dispersed_inlet_port_diameter?: number | null;
+  outlet_port_diameter?: number | null;
   transition_angle_deg?: number | null;
   branch_angle_deg?: number | null;
   segments?: ModularSegment[] | null;
@@ -50,6 +57,8 @@ export interface PortInfo {
   center_um: [number, number, number];
   normal: [number, number, number];
   area_um2: number;
+  port_diameter_um?: number | null;
+  reservoir_center_um?: [number, number, number] | null;
 }
 
 export interface PreviewData {
