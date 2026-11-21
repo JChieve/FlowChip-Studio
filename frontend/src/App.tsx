@@ -13,7 +13,6 @@ import {
   Trash2,
   KeyRound,
   Check,
-  AlertTriangle,
   X,
   Cpu,
   MessageSquare,
@@ -44,6 +43,7 @@ import {
   deleteProject,
   fetchArtifactBlob,
   fetchArtifactJson,
+  fetchAuthMode,
   fetchCapabilities,
   fetchModelConfigs,
   fetchModelProviders,
@@ -53,6 +53,8 @@ import {
   fetchRunSnapshot,
   fetchSimulationJob,
   getAuthToken,
+  loginWithCode,
+  logoutSession,
   makeIdempotencyKey,
   setAuthToken,
   startAgentRun,
@@ -61,17 +63,14 @@ import {
   subscribeRunEvents,
 } from './api';
 import { ChipCanvas } from './components/ChipCanvas';
-import { MarkdownMessage } from './components/MarkdownMessage';
 import { ModelSettingsPage } from './components/ModelSettingsPage';
 import {
   Composer,
   FileRow,
   LogoMark,
-  ParamTableCard,
   PipelineStepper,
-  ToolCallList,
 } from './components/Widgets';
-import { ClarificationCard, parseClarification } from './ClarificationCard';
+import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -273,6 +272,11 @@ export const App: React.FC = () => {
 
   // Backend Connection & Capabilities state
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken());
+  const [loginCodeInput, setLoginCodeInput] = useState<string>('');
+  const [loginCodeEnabled, setLoginCodeEnabled] = useState<boolean | null>(null);
+  const [authModeTab, setAuthModeTab] = useState<'code' | 'token'>('code');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -317,15 +321,12 @@ export const App: React.FC = () => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
 
-  // Composer inputs
+  // Composer input (Home view)
   const [homeInput, setHomeInput] = useState('');
-  const [chatInput, setChatInput] = useState('');
 
   // Editable Design Parameters in "参数" tab & Manual Design modal
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
-
-  const threadRef = useRef<HTMLDivElement | null>(null);
 
   const clearWorkspace = useCallback(() => {
     projectSwitchSeqRef.current += 1;
@@ -350,7 +351,7 @@ export const App: React.FC = () => {
     if (actionBusy) return;
     if (!apiHealthy || !getAuthToken()) {
       setShowAuthModal(true);
-      showToast('请先连接后端并配置访问令牌');
+      showToast('请先输入登录码或配置访问令牌连接后端');
       return;
     }
 
@@ -612,6 +613,10 @@ export const App: React.FC = () => {
       return;
     }
 
+    fetchAuthMode()
+      .then((res) => setLoginCodeEnabled(res.login_code_enabled))
+      .catch(() => setLoginCodeEnabled(null));
+
     if (!getAuthToken()) {
       setCapabilities(null);
       return;
@@ -696,6 +701,49 @@ export const App: React.FC = () => {
       setModelConfigsLoading(false);
     }
   }, [apiHealthy]);
+
+  const handleLoginWithCode = useCallback(async () => {
+    const code = loginCodeInput.trim();
+    if (!code) {
+      setAuthError('请输入后端设置的登录码');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await loginWithCode(code);
+      setAuthToken(res.token);
+      setTokenInput(res.token);
+      setLoginCodeInput('');
+      setCapabilities(res.capabilities);
+      setShowAuthModal(false);
+      await probeBackend();
+      if (res.capabilities.model_configured) {
+        const modelLabel = res.capabilities.active_model?.model
+          ? ` (${res.capabilities.active_model.model})`
+          : '';
+        showToast(`登录成功，已直连后端和大模型${modelLabel}`);
+      } else {
+        showToast('登录成功，已连接后端（后端未配置默认大模型，可在模型设置中配置）');
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.detail === 'INVALID_LOGIN_CODE' || err.status === 401) {
+          setAuthError('登录码错误，请核对后端 FLOWCHIP_LOGIN_CODE 配置');
+        } else if (err.detail === 'LOGIN_CODE_NOT_ENABLED' || err.status === 404) {
+          setAuthError('后端尚未设置 FLOWCHIP_LOGIN_CODE 登录码，请先在后端环境变量中配置或使用 Bearer Token');
+        } else if (err.detail === 'TOO_MANY_LOGIN_ATTEMPTS' || err.status === 429) {
+          setAuthError('尝试次数过多，请稍后再试');
+        } else {
+          setAuthError(`登录失败：${err.detail}`);
+        }
+      } else {
+        setAuthError('无法连接后端服务，请检查服务是否已启动');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [loginCodeInput, probeBackend, showToast]);
 
   useEffect(() => {
     void probeBackend();
@@ -794,7 +842,6 @@ export const App: React.FC = () => {
     if (!clean) return;
     setView('workspace');
     setHomeInput('');
-    setChatInput('');
 
     // If connected to backend with valid token
     if (apiHealthy && getAuthToken()) {
@@ -852,7 +899,7 @@ export const App: React.FC = () => {
     }
 
     setShowAuthModal(true);
-    showToast('请先连接后端并配置访问令牌');
+    showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
   // Start a manual structured Design run (POST /api/projects/{id}/design-runs)
@@ -896,7 +943,7 @@ export const App: React.FC = () => {
     }
 
     setShowAuthModal(true);
-    showToast('请先连接后端并配置访问令牌');
+    showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
   // Approve or reject a pending backend run decision
@@ -1125,8 +1172,10 @@ export const App: React.FC = () => {
             <span className="count">
               {modelConfigs.length > 0
                 ? `${modelConfigs.length} 个`
+                : capabilities?.active_model
+                ? capabilities.active_model.model
                 : capabilities?.model_configured
-                ? '环境变量'
+                ? '后端预设'
                 : '未配置'}
             </span>
           </button>
@@ -1182,17 +1231,20 @@ export const App: React.FC = () => {
             type="button"
             className="btn btn-secondary btn-sm"
             style={{ width: '100%', justifyContent: 'space-between' }}
-            onClick={() => setShowAuthModal(true)}
+            onClick={() => {
+              setAuthError(null);
+              setShowAuthModal(true);
+            }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <KeyRound className="icon icon-sm" />
-              {getAuthToken() ? '已配置访问令牌' : '配置 API 访问令牌'}
+              {apiHealthy && capabilities ? '已连接后端' : getAuthToken() ? '检查后端连接' : '登录码快速登录'}
             </span>
             <span
               className="dot"
               style={{
                 color:
-                  apiHealthy && getAuthToken()
+                  apiHealthy && capabilities
                     ? 'var(--success)'
                     : apiHealthy
                     ? 'var(--warning)'
@@ -1205,7 +1257,11 @@ export const App: React.FC = () => {
             <div className="user-meta">
               <div className="user-name">当前用户</div>
               <div className="user-plan">
-                {apiHealthy && getAuthToken() ? '已配置后端访问' : '等待连接后端'}
+                {apiHealthy && capabilities
+                  ? capabilities.model_configured
+                    ? '后端与大模型已连接'
+                    : '已连接后端 (未配模型)'
+                  : '点击上方输入登录码'}
               </div>
             </div>
             <button
@@ -1374,220 +1430,30 @@ export const App: React.FC = () => {
                 panelFullscreen ? 'panel-fullscreen' : ''
               } mobile-show-${mobilePane}`}
             >
-            {/* ---------- Chat Column ---------- */}
-            <div className="chat">
-              <div className="thread scroll" ref={threadRef}>
-                <div className="thread-inner">
-                  {liveRun ? (
-                    /* ---------- Live Backend Run Thread ---------- */
-                    <>
-                      {projectRuns
-                        .filter((r) => r.id !== liveRun.id)
-                        .slice(0, 5)
-                        .reverse()
-                        .map((r) => (
-                          <React.Fragment key={r.id}>
-                            <div className="msg-user">{r.message}</div>
-                            {r.answer && (
-                              <div className="msg-agent">
-                                <div className="agent-avatar">
-                                  <LogoMark />
-                                </div>
-                                <div className="msg-body">
-                                  <MarkdownMessage content={parseClarification(r.answer).cleanText} />
-                                </div>
-                              </div>
-                            )}
-                          </React.Fragment>
-                        ))}
-
-                      <div className="msg-user">
-                        {projectRuns.find((r) => r.id === liveRun.id)?.message ||
-                          liveUserMessage ||
-                          '参数化建模请求'}
-                      </div>
-
-                      <div className="msg-agent">
-                        <div className="agent-avatar">
-                          <LogoMark />
-                        </div>
-                        <div className="msg-body">
-                          {(() => {
-                            const rawAnswer =
-                              liveRun.answer ||
-                              (liveRun.status === 'queued' || liveRun.status === 'parsing'
-                                ? '正在解析设计需求并校验拓扑约束…'
-                                : liveRun.status === 'rejected'
-                                ? '该参数方案已被拒绝，可在下方重新描述需求。'
-                                : liveRun.pending
-                                ? '已整理出结构化设计参数，请核对后确认：'
-                                : '正在同步任务状态…');
-                            const { cleanText, questions } = parseClarification(rawAnswer);
-                            return (
-                              <>
-                                <MarkdownMessage content={cleanText} />
-                                {questions && (
-                                  <ClarificationCard
-                                    key={liveRun.id}
-                                    questions={questions}
-                                    disabled={actionBusy}
-                                    onSubmit={(text) => void handleSendPrompt(text)}
-                                  />
-                                )}
-                              </>
-                            );
-                          })()}
-
-                          {(liveRun.pending || liveRun.version_id) && (
-                            <ParamTableCard
-                              title="结构参数表"
-                              versionBadge={
-                                liveRun.version_id
-                                  ? `ver_${liveRun.version_id.slice(0, 6)}`
-                                  : '待确认'
-                              }
-                              status={
-                                liveRun.status === 'awaiting_confirmation'
-                                  ? 'awaiting'
-                                  : liveRun.status === 'rejected'
-                                  ? 'rejected'
-                                  : 'confirmed'
-                              }
-                              rows={designToParamRows(
-                                liveRun.pending?.parameters || formDesign,
-                                false
-                              )}
-                              decidedText={
-                                liveRun.status === 'rejected' ? '已拒绝该方案' : '已确认并进入工程队列'
-                              }
-                              busy={actionBusy}
-                              onApprove={() => handleLiveDecision('approve')}
-                              onReject={() => handleLiveDecision('reject')}
-                              onEditParams={() => {
-                                setActiveTab('params');
-                                setMobilePane('panel');
-                              }}
-                            />
-                          )}
-
-                          <ToolCallList items={liveTools} />
-
-                          {liveRun.error && (
-                            <div
-                              className="card"
-                              style={{
-                                padding: '12px 16px',
-                                borderColor: 'var(--danger)',
-                                background: 'var(--danger-soft)',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 8,
-                                  color: 'var(--danger)',
-                                  fontWeight: 500,
-                                }}
-                              >
-                                <AlertTriangle className="icon icon-sm" />
-                                运行状态：{liveRun.error}
-                              </div>
-                              <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 4 }}>
-                                {liveRun.error === 'SOLVER_NOT_CONFIGURED'
-                                  ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 MCP 生成的 CAD (geometry.dxf) 已就绪并可在右侧“文件”面板下载。'
-                                  : '请检查参数约束或稍后重试。'}
-                              </div>
-                            </div>
-                          )}
-
-                          {simConverged && liveMetrics && (
-                            <>
-                              <p>
-                                仿真已完成并通过流量守恒检查（误差{' '}
-                                {(liveMetrics.mass_balance_error_fraction * 100).toFixed(2)}%）。关键结果：
-                              </p>
-                              <div className="inline-metrics">
-                                <div>
-                                  <div className="im-k">最大流速</div>
-                                  <div className="im-v">
-                                    {(liveMetrics.max_velocity_m_s * 1000).toFixed(2)}
-                                    <small>mm/s</small>
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="im-k">入口-出口压降</div>
-                                  <div className="im-v">
-                                    {liveMetrics.pressure_drop_pa.toFixed(1)}
-                                    <small>Pa</small>
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="im-k">网格加密误差</div>
-                                  <div className="im-v">
-                                    {(liveMetrics.mesh_refinement_delta_fraction * 100).toFixed(2)}
-                                    <small>%</small>
-                                  </div>
-                                </div>
-                              </div>
-                            </>
-                          )}
-
-                          {liveJob?.output?.analysis && (
-                            <div className="card" style={{ padding: '12px 16px' }}>
-                              <div className="card-title" style={{ marginBottom: 6 }}>
-                                AI 仿真结果解读（待复算验证）
-                              </div>
-                              <MarkdownMessage
-                                content={liveJob.output.analysis}
-                                className="md-analysis"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  ) : liveUserMessage && actionBusy ? (
-                    <>
-                      <div className="msg-user">{liveUserMessage}</div>
-                      <div className="msg-agent">
-                        <div className="agent-avatar"><LogoMark /></div>
-                        <div className="msg-body">
-                          <p>正在解析设计需求并校验拓扑约束…</p>
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="msg-agent">
-                      <div className="agent-avatar">
-                        <LogoMark />
-                      </div>
-                      <div className="msg-body">
-                        <p>暂无设计记录。输入芯片需求，或提交结构参数开始设计。</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="chat-foot">
-                <Composer
-                  value={chatInput}
-                  onChange={setChatInput}
-                  onSend={() => handleSendPrompt(chatInput)}
-                  rows={1}
-                  disabled={actionBusy}
-                  onOpenManualDesign={() => setShowManualModal(true)}
-                  modelConfigs={modelConfigs}
-                  selectedModelConfigId={selectedModelConfigId}
-                  onSelectModelConfig={setSelectedModelConfigId}
-                  onOpenModelSettings={() => setView('models')}
-                />
-                <div className="disclaimer">
-                  AI 建议须经仿真验证。物理参数来源可在“参数”面板中追溯。
-                </div>
-              </div>
-            </div>
+            {/* ---------- Chat Column (Assistant UI) ---------- */}
+            <FlowChipChatThread
+              projectRuns={projectRuns}
+              liveRun={liveRun}
+              liveJob={liveJob}
+              liveTools={liveTools}
+              liveUserMessage={liveUserMessage}
+              formDesign={formDesign}
+              actionBusy={actionBusy}
+              simConverged={Boolean(simConverged)}
+              liveMetrics={liveMetrics}
+              designToParamRows={designToParamRows}
+              onSendPrompt={(text) => handleSendPrompt(text)}
+              onLiveDecision={handleLiveDecision}
+              onEditParams={() => {
+                setActiveTab('params');
+                setMobilePane('panel');
+              }}
+              onOpenManualDesign={() => setShowManualModal(true)}
+              modelConfigs={modelConfigs}
+              selectedModelConfigId={selectedModelConfigId}
+              onSelectModelConfig={setSelectedModelConfigId}
+              onOpenModelSettings={() => setView('models')}
+            />
 
             {/* ---------- Artifact Panel ---------- */}
             <aside className="panel">
@@ -2245,12 +2111,12 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* ================= Modal: API Token & Backend Capabilities ================= */}
+      {/* ================= Modal: Login Code & Backend Capabilities ================= */}
       {showAuthModal && (
         <div className="modal-backdrop" onClick={() => setShowAuthModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <span>后端联调与访问令牌配置</span>
+              <span>连接后端与登录</span>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon btn-sm"
@@ -2260,22 +2126,94 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="modal-body">
-              <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                按照《前后端联调契约》，所有 <span className="mono">/api/*</span> 接口均需携带{' '}
-                <span className="mono">Authorization: Bearer &lt;Token&gt;</span>。令牌仅保存在当前浏览器本地存储中，不会写入代码或构建产物。
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${authModeTab === 'code' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setAuthModeTab('code');
+                    setAuthError(null);
+                  }}
+                >
+                  登录码快速登录
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${authModeTab === 'token' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setAuthModeTab('token');
+                    setAuthError(null);
+                  }}
+                >
+                  Bearer Token（高级）
+                </button>
               </div>
 
-              <div>
-                <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
-                <label className="input" style={{ height: 36 }}>
-                  <input
-                    type="password"
-                    value={tokenInput}
-                    onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
-                  />
-                </label>
-              </div>
+              {authModeTab === 'code' ? (
+                <>
+                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
+                    输入后端环境变量 <span className="mono">FLOWCHIP_LOGIN_CODE</span> 设置的登录码即可一键连接后端；若后端同时配置了默认大模型，登录后将直接可用。
+                  </div>
+                  {loginCodeEnabled === false && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--warning)',
+                        background: 'var(--surface-2)',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                      }}
+                    >
+                      当前后端未检测到 <span className="mono">FLOWCHIP_LOGIN_CODE</span>，请在后端启动环境设置后重启，或切换到 Bearer Token。
+                    </div>
+                  )}
+                  <div>
+                    <div className="form-group-title">后端登录码</div>
+                    <label className="input" style={{ height: 36 }}>
+                      <input
+                        type="password"
+                        autoFocus
+                        value={loginCodeInput}
+                        onChange={(e) => {
+                          setLoginCodeInput(e.target.value);
+                          if (authError) setAuthError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !authBusy) {
+                            e.preventDefault();
+                            void handleLoginWithCode();
+                          }
+                        }}
+                        placeholder="输入后端设置的登录码…"
+                      />
+                    </label>
+                  </div>
+                  {authError && (
+                    <div style={{ fontSize: 12, color: 'var(--danger, #ef4444)' }}>
+                      {authError}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
+                    按照《前后端联调契约》，所有 <span className="mono">/api/*</span> 接口均需携带{' '}
+                    <span className="mono">Authorization: Bearer &lt;Token&gt;</span>。令牌仅保存在当前浏览器本地存储中，不会写入代码或构建产物。
+                  </div>
+
+                  <div>
+                    <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
+                    <label className="input" style={{ height: 36 }}>
+                      <input
+                        type="password"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
 
               <div className="card" style={{ padding: 12, background: 'var(--surface-2)' }}>
                 <div className="form-group-title" style={{ marginBottom: 8 }}>
@@ -2290,7 +2228,12 @@ export const App: React.FC = () => {
                       capabilities?.model_configured ? 'badge-success' : 'badge-warning'
                     }`}
                   >
-                    LLM 模型: {capabilities?.model_configured ? '已配置' : '未配置 (手动参数可用)'}
+                    LLM 模型:{' '}
+                    {capabilities?.active_model
+                      ? `已直连 (${capabilities.active_model.model})`
+                      : capabilities?.model_configured
+                      ? '已配置'
+                      : '未配置 (手动参数可用)'}
                   </span>
                   <span
                     className={`badge ${
@@ -2319,28 +2262,45 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => {
+                onClick={async () => {
+                  await logoutSession();
                   setTokenInput('');
+                  setLoginCodeInput('');
                   setAuthToken('');
                   setCapabilities(null);
-                  showToast('已清除本地访问令牌');
+                  setProjects([]);
+                  setModelConfigs([]);
+                  setAuthError(null);
+                  showToast('已退出登录并清除本地凭证');
                 }}
               >
-                清除令牌
+                退出登录
               </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={async () => {
-                  setAuthToken(tokenInput);
-                  setShowAuthModal(false);
-                  await probeBackend();
-                  showToast('令牌已保存并刷新后端能力状态');
-                }}
-              >
-                <Check className="icon icon-sm" />
-                保存并检测连接
-              </button>
+              {authModeTab === 'code' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={authBusy}
+                  onClick={() => void handleLoginWithCode()}
+                >
+                  <Check className="icon icon-sm" />
+                  {authBusy ? '登录中…' : '登录并连接'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    setAuthToken(tokenInput);
+                    setShowAuthModal(false);
+                    await probeBackend();
+                    showToast('令牌已保存并刷新后端能力状态');
+                  }}
+                >
+                  <Check className="icon icon-sm" />
+                  保存并检测连接
+                </button>
+              )}
             </div>
           </div>
         </div>

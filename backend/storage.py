@@ -89,6 +89,10 @@ def init():
         CREATE TABLE IF NOT EXISTS run_model_configs (
           run_id TEXT PRIMARY KEY REFERENCES runs(id), config TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+          token_hash TEXT PRIMARY KEY, identity TEXT NOT NULL,
+          code_hash TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         """)
     finally:
         conn.close()

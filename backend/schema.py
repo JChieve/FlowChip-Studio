@@ -141,3 +141,7 @@ class Decision(Strict):
         if self.decision == "reject" and self.parameters is not None:
             raise ValueError("Parameters can only be supplied when approving")
         return self
+
+
+class LoginCodeInput(Strict):
+    code: str = Field(min_length=1, max_length=256)

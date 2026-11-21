@@ -1,6 +1,8 @@
 import {
+  AuthModeResponse,
   Capabilities,
   Design,
+  LoginCodeResponse,
   ModelConfigInput,
   ModelConfigPublic,
   ModelDiscoveryResult,
@@ -109,6 +111,44 @@ export async function checkHealth(): Promise<{ status: string }> {
   const res = await fetch(`${getApiBase()}/healthz`);
   if (!res.ok) throw new ApiError(res.status, 'Health check failed');
   return res.json();
+}
+
+export async function fetchAuthMode(): Promise<AuthModeResponse> {
+  const res = await fetch(`${getApiBase()}/api/auth/mode`);
+  if (!res.ok) throw new ApiError(res.status, 'Auth mode check failed');
+  return res.json();
+}
+
+export async function loginWithCode(code: string): Promise<LoginCodeResponse> {
+  const res = await fetch(`${getApiBase()}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: code.trim() }),
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = await res.json();
+      detail = typeof errBody?.detail === 'string' ? errBody.detail : JSON.stringify(errBody?.detail || errBody);
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as LoginCodeResponse;
+}
+
+export async function logoutSession(): Promise<void> {
+  const token = getAuthToken();
+  if (!token) return;
+  try {
+    await fetch(`${getApiBase()}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // best-effort logout
+  }
 }
 
 export async function fetchCapabilities(): Promise<Capabilities> {
