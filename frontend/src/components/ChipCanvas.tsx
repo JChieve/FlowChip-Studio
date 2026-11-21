@@ -120,19 +120,17 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     return name;
   };
 
-  // Check if backend provided an actual PNG artifact for this simulation field
   const activeSimImageUrl =
     mode === 'simulation' && simConverged && simImageUrls
       ? simImageUrls[simField]
       : undefined;
 
-  // Render dynamic polygon from previewData.outline when available and not standard T-junction schematic
   const renderPolygonOutline = () => {
     if (!previewData || !previewData.outline || previewData.outline.length < 3) return null;
 
     const pts = previewData.outline;
     const xs = pts.map((p) => p[0]);
-    const ys = pts.map((p) => -p[1]); // Flip Y axis per contract
+    const ys = pts.map((p) => -p[1]);
     const minX = Math.min(...xs);
     const maxX = Math.max(...xs);
     const minY = Math.min(...ys);
@@ -162,22 +160,119 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       ? `总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`
       : `${totalLen} μm · W=${cw}/${ow} μm`;
 
+    const reservoirR = 20;
+    const strokeMaskId = `port-cutout-${geometryId || 'default'}`;
+    const fillMaskId = `port-fill-${geometryId || 'default'}`;
+
     return (
       <g>
-        <polygon className="ch-body" points={pointsAttr} />
+        <defs>
+          {/* 描边遮罩：抠除储液池圆内部，隐藏穿圆而过的端口端边 */}
+          <mask id={strokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="white" />
+            {previewData.ports.map((port) => {
+              const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+              return (
+                <circle
+                  key={`cut-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={Math.max(0, reservoirR - 1)}
+                  fill="black"
+                />
+              );
+            })}
+          </mask>
+
+          {/* 填充遮罩：多边形 + 储液池圆并集设为白色，保证半透明填充只叠一层、颜色均匀 */}
+          <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="black" />
+            <polygon points={pointsAttr} fill="white" />
+            {previewData.ports.map((port) => {
+              const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+              return (
+                <circle
+                  key={`fill-mask-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={reservoirR}
+                  fill="white"
+                />
+              );
+            })}
+          </mask>
+        </defs>
+
+        {/* 1. 填充层：先垫 --surface-2 挡网格点，再通过统一遮罩叠一层 --channel-fill */}
+        <g style={{ pointerEvents: 'none' }}>
+          {previewData.ports.map((port) => {
+            const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+            return (
+              <circle
+                key={`bg-${port.name}`}
+                cx={px}
+                cy={py}
+                r={reservoirR}
+                fill="var(--surface-2)"
+                stroke="none"
+              />
+            );
+          })}
+          <polygon points={pointsAttr} fill="var(--surface-2)" stroke="none" />
+          <rect
+            x="0"
+            y="0"
+            width="600"
+            height="380"
+            fill="var(--channel-fill)"
+            stroke="none"
+            mask={`url(#${fillMaskId})`}
+          />
+        </g>
+
+        {/* 2. 描边层 */}
+        <polygon
+          points={pointsAttr}
+          fill="none"
+          stroke="var(--channel-stroke)"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          mask={`url(#${strokeMaskId})`}
+        />
+        {previewData.ports.map((port) => {
+          const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+          return (
+            <circle
+              key={`ring-${port.name}`}
+              cx={px}
+              cy={py}
+              r={reservoirR}
+              fill="none"
+              stroke="var(--channel-stroke)"
+              strokeWidth={1.5}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+
+        {/* 3. 顶层端口标签 */}
         {previewData.ports.map((port) => {
           const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
           const label = getPortLabel(port.name);
           const offsetY = port.normal[1] > 0.3 ? -26 : 34;
           return (
-            <g key={port.name}>
-              <circle className="ch-port" cx={px} cy={py} r={18} />
-              <text className="lbl-text" x={px} y={py + offsetY} textAnchor="middle">
-                {label}
-              </text>
-            </g>
+            <text
+              key={`lbl-${port.name}`}
+              className="lbl-text"
+              x={px}
+              y={py + offsetY}
+              textAnchor="middle"
+            >
+              {label}
+            </text>
           );
         })}
+
         {showDims && (
           <g className="dim">
             <line className="dim-line" x1={80} y1={315} x2={520} y2={315} />
@@ -191,7 +286,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     );
   };
 
-  // Prototype-faithful CAD schematic for T_junction (with dynamic dimensions)
   const renderTJunctionSchematic = () => {
     const outHalf = Math.max(22, Math.min(42, (ow / 150) * 30));
     const inHalf = Math.max(16, Math.min(34, (cw / 100) * 20));
@@ -202,16 +296,59 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       cy + outHalf
     } H${jx + topHalf} V${cy + inHalf} H70 Z`;
 
+    const portsSpec = [
+      { key: 'in1', cx: 70, cy, r: 20 },
+      { key: 'in2', cx: jx, cy: 70, r: 20 },
+      { key: 'out', cx: 520, cy, r: 22 },
+    ];
+    const tMaskId = `t-port-cutout-${geometryId || 'default'}`;
+
     return (
       <>
-        <path className="ch-body" d={pathD} strokeLinejoin="miter" />
-        <circle className="ch-port" cx={70} cy={cy} r={20} />
-        <circle className="ch-port" cx={jx} cy={70} r={20} />
-        <circle className="ch-port" cx={520} cy={cy} r={22} />
+        <defs>
+          <mask id={tMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
+            <rect x="0" y="0" width="600" height="380" fill="white" />
+            {portsSpec.map((p) => (
+              <circle key={`t-cut-${p.key}`} cx={p.cx} cy={p.cy} r={Math.max(0, p.r - 1)} fill="black" />
+            ))}
+          </mask>
+        </defs>
+
+        <g style={{ pointerEvents: 'none' }}>
+          {portsSpec.map((p) => (
+            <circle key={`t-bg-${p.key}`} cx={p.cx} cy={p.cy} r={p.r} fill="var(--surface-2)" stroke="none" />
+          ))}
+          <path d={pathD} fill="var(--surface-2)" stroke="none" />
+          {portsSpec.map((p) => (
+            <circle key={`t-fill-${p.key}`} cx={p.cx} cy={p.cy} r={p.r} fill="var(--channel-fill)" stroke="none" />
+          ))}
+          <path d={pathD} fill="var(--channel-fill)" stroke="none" />
+        </g>
+
+        <path
+          d={pathD}
+          fill="none"
+          stroke="var(--channel-stroke)"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+          strokeLinejoin="miter"
+          mask={`url(#${tMaskId})`}
+        />
+        {portsSpec.map((p) => (
+          <circle
+            key={`t-ring-${p.key}`}
+            cx={p.cx}
+            cy={p.cy}
+            r={p.r}
+            fill="none"
+            stroke="var(--channel-stroke)"
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
 
         {showDims && (
           <>
-            {/* 尺寸：水相/连续相入口 */}
             <g className="dim">
               <line className="dim-line" x1={160} y1={cy - inHalf} x2={160} y2={cy + inHalf} />
               <line className="dim-line" x1={155} y1={cy - inHalf} x2={165} y2={cy - inHalf} />
@@ -220,7 +357,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 {cw} μm
               </text>
             </g>
-            {/* 尺寸：油相/分散相入口 */}
             <g className="dim">
               <line className="dim-line" x1={jx - topHalf} y1={120} x2={jx + topHalf} y2={120} />
               <line className="dim-line" x1={jx - topHalf} y1={115} x2={jx - topHalf} y2={125} />
@@ -229,7 +365,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 {dw} μm
               </text>
             </g>
-            {/* 尺寸：出口 */}
             <g className="dim">
               <line className="dim-line" x1={420} y1={cy - outHalf} x2={420} y2={cy + outHalf} />
               <line className="dim-line" x1={415} y1={cy - outHalf} x2={425} y2={cy - outHalf} />
@@ -238,7 +373,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 {ow} μm
               </text>
             </g>
-            {/* 总长 */}
             <g className="dim">
               <line className="dim-line" x1={70} y1={290} x2={520} y2={290} />
               <line className="dim-line" x1={70} y1={270} x2={70} y2={298} strokeDasharray="2 3" />
@@ -251,14 +385,13 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </>
         )}
 
-        {/* 端口标签 */}
-        <text className="lbl-text" x={70} y={234} textAnchor="middle">
+        <text className="lbl-text" x={70} y={236} textAnchor="middle">
           入口 A · 连续相 ({cl} μm)
         </text>
         <text className="lbl-text" x={jx} y={38} textAnchor="middle">
           入口 B · 分散相 ({dl} μm)
         </text>
-        <text className="lbl-text" x={520} y={236} textAnchor="middle">
+        <text className="lbl-text" x={520} y={238} textAnchor="middle">
           出口 ({ol} μm)
         </text>
       </>
@@ -286,7 +419,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </>
         ) : (
           <>
-            {/* Strict adherence to Design Spec 5.2: never show green unless converged */}
             {simConverged ? (
               <span className="badge badge-success">
                 <span className="dot"></span>已收敛
