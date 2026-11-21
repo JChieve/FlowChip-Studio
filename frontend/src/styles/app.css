@@ -1340,3 +1340,41 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+
+/* ---------- Astryx Design System Polish ---------- */
+.panel-head {
+  height: 48px;
+  padding: 0 var(--sp-3);
+  gap: var(--sp-2);
+}
+
+.panel-head > nav,
+.panel-head > [role="tablist"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.canvas-mode-switch-astryx {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm);
+}
+
+.composer {
+  box-shadow: var(--shadow-md);
+}
+.composer:focus-within {
+  box-shadow: var(--shadow-lg), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.home h1 {
+  font-family: var(--font-family-heading, var(--font-sans));
+  font-size: clamp(26px, 3vw, 34px);
+  letter-spacing: -0.03em;
+}

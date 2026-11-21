@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import {
   Hand,
   ZoomIn,
@@ -455,13 +456,18 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       </div>
 
       {mode === 'preview' && onSwitchTo3D && (
-        <div className="canvas-mode-switch">
-          <button type="button" className="active">
-            2D
-          </button>
-          <button type="button" onClick={onSwitchTo3D}>
-            3D
-          </button>
+        <div className="canvas-mode-switch-astryx">
+          <SegmentedControl
+            value="2d"
+            onChange={(val) => {
+              if (val === '3d') onSwitchTo3D();
+            }}
+            label="预览维度切换"
+            size="sm"
+          >
+            <SegmentedControlItem value="2d" label="2D" />
+            <SegmentedControlItem value="3d" label="3D" />
+          </SegmentedControl>
         </div>
       )}
 

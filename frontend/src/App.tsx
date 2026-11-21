@@ -1,6 +1,17 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Theme } from '@astryxdesign/core/theme';
 import { neutralTheme } from '@astryxdesign/theme-neutral/built';
+import { Button } from '@astryxdesign/core/Button';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Card } from '@astryxdesign/core/Card';
+import { Spinner } from '@astryxdesign/core/Spinner';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { TabList, Tab } from '@astryxdesign/core/TabList';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { Layout, LayoutContent, LayoutFooter } from '@astryxdesign/core/Layout';
+import { AuthCapabilitiesModal } from './components/modals/AuthCapabilitiesModal';
+import { TemplateLibraryModal } from './components/modals/TemplateLibraryModal';
 import {
   Folder,
   LayoutGrid,
@@ -1186,11 +1197,7 @@ export const App: React.FC = () => {
 
         <div className="section-label">
           <span>{projects.length > 0 ? '云端项目' : '最近'}</span>
-          {apiHealthy && (
-            <span className="badge badge-success" style={{ height: 18, fontSize: 10 }}>
-              API 在线
-            </span>
-          )}
+          {apiHealthy && <Badge variant="success" label="API 在线" />}
         </div>
         <div className="history scroll">
           {projects.length > 0
@@ -1243,16 +1250,9 @@ export const App: React.FC = () => {
               <KeyRound className="icon icon-sm" />
               {apiHealthy && capabilities ? '已连接后端' : getAuthToken() ? '检查后端连接' : '登录码快速登录'}
             </span>
-            <span
-              className="dot"
-              style={{
-                color:
-                  apiHealthy && capabilities
-                    ? 'var(--success)'
-                    : apiHealthy
-                    ? 'var(--warning)'
-                    : 'var(--text-3)',
-              }}
+            <StatusDot
+              variant={apiHealthy && capabilities ? 'success' : apiHealthy ? 'warning' : 'neutral'}
+              label={apiHealthy && capabilities ? '后端已连接' : apiHealthy ? '待认证' : '未连接'}
             />
           </button>
           <div className="user">
@@ -1267,14 +1267,13 @@ export const App: React.FC = () => {
                   : '点击上方输入登录码'}
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
+            <IconButton
+              variant="ghost"
+              size="sm"
+              label="切换浅色/深色主题"
+              icon={theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              title="切换浅色/深色主题"
-            >
-              {theme === 'dark' ? <Sun className="icon" /> : <Moon className="icon" />}
-            </button>
+            />
           </div>
         </div>
       </aside>
@@ -1307,11 +1306,15 @@ export const App: React.FC = () => {
               <span className="crumbs-prefix">我的项目</span>
               <span className="sep crumbs-prefix">/</span>
               <strong>{activeProjectName}</strong>
-              <span className="badge crumbs-ver" style={{ marginLeft: 6 }}>
-                {liveRun?.version_id
-                  ? `ver_${liveRun.version_id.slice(0, 6)}`
-                  : '尚未生成版本'}
-              </span>
+              <Badge
+                variant={liveRun?.version_id ? 'info' : 'neutral'}
+                label={
+                  liveRun?.version_id
+                    ? `ver_${liveRun.version_id.slice(0, 6)}`
+                    : '尚未生成版本'
+                }
+                className="crumbs-ver ml-1.5"
+              />
             </div>
           )}
 
@@ -1325,26 +1328,25 @@ export const App: React.FC = () => {
           <div className="topbar-right">
             {view === 'workspace' && (
               <>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={!liveArtifacts.some((art) => art.name === 'report.md')}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Download className="h-3.5 w-3.5" />}
+                  label="导出报告"
+                  isDisabled={!liveArtifacts.some((art) => art.name === 'report.md')}
                   onClick={() => {
                     const report = liveArtifacts.find((art) => art.name === 'report.md');
                     if (report) void handleDownloadArtifact(report);
                   }}
-                >
-                  <Download className="icon" />
-                  导出报告
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon desktop-panel-toggle"
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  label="显示/隐藏产物面板"
+                  icon={<PanelRight className="h-4 w-4" />}
+                  className="desktop-panel-toggle"
                   onClick={() => setPanelHidden((h) => !h)}
-                  title="显示/隐藏产物面板"
-                >
-                  <PanelRight className="icon" />
-                </button>
+                />
               </>
             )}
           </div>
@@ -1355,17 +1357,16 @@ export const App: React.FC = () => {
           <section className="home">
             <div className="home-inner fade-in">
               <div className="home-eyebrow">
-                <span className="badge badge-accent">新</span>
-                {capabilities?.solver_configured ? '求解器已配置' : 'CAD 结构设计'}
+                <Badge variant="info" label="FlowChip Studio" />
+                <span>{capabilities?.solver_configured ? 'CAD + COMSOL 求解器已就绪' : 'AI 驱动微流控 CAD 工作台'}</span>
                 {capabilities && !capabilities.model_configured && (
                   <button
                     type="button"
-                    className="badge badge-warning"
-                    style={{ marginLeft: 4, cursor: 'pointer', border: 'none' }}
+                    className="cursor-pointer border-0 bg-transparent p-0"
                     onClick={() => setView('models')}
                     title="点击前往配置大模型 API"
                   >
-                    LLM 未配置 · 点击接入
+                    <Badge variant="warning" label="LLM 未配置 · 点击接入" />
                   </button>
                 )}
               </div>
@@ -1387,6 +1388,48 @@ export const App: React.FC = () => {
                 autoFocus
                 placeholder="例如：设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm…"
               />
+
+              <div className="mt-5 grid w-full grid-cols-1 gap-2.5 text-left sm:grid-cols-3">
+                {[
+                  {
+                    title: 'T 型液滴发生器',
+                    tag: 'T_junction',
+                    prompt:
+                      '设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm',
+                  },
+                  {
+                    title: 'Y 型微流控混合器',
+                    tag: 'Y_junction',
+                    prompt:
+                      '设计一个 Y 型微流控混合器，双入口宽 80 μm，支路夹角 60 度，出口宽 120 μm，通道高度 50 μm',
+                  },
+                  {
+                    title: '蛇形模块化芯片',
+                    tag: 'modular',
+                    prompt:
+                      '设计一个模块化芯片：直通道入口接 4 周期蛇形混合通道，通道宽 100 μm，高度 50 μm',
+                  },
+                ].map((item) => (
+                  <button
+                    key={item.title}
+                    type="button"
+                    onClick={() => void handleSendPrompt(item.prompt, true)}
+                    className="group flex cursor-pointer flex-col gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-[var(--border-strong)] hover:shadow-[var(--shadow-md)]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold text-[var(--text)] group-hover:text-[var(--accent-text)]">
+                        {item.title}
+                      </span>
+                      <span className="mono rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-3)]">
+                        {item.tag}
+                      </span>
+                    </div>
+                    <span className="line-clamp-2 text-[12px] leading-relaxed text-[var(--text-2)]">
+                      {item.prompt}
+                    </span>
+                  </button>
+                ))}
+              </div>
 
               <div className="home-foot">仿真需要已配置的求解器，结果通过验证后显示。</div>
             </div>
@@ -1461,69 +1504,45 @@ export const App: React.FC = () => {
             {/* ---------- Artifact Panel ---------- */}
             <aside className="panel">
               <div className="panel-head">
-                <div className="tabs">
-                  <button
-                    type="button"
-                    className={`tab ${activeTab === 'preview' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('preview')}
-                  >
-                    芯片预览
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab ${activeTab === 'sim' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('sim')}
-                  >
-                    仿真结果
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab ${activeTab === 'params' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('params')}
-                  >
-                    参数
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab ${activeTab === 'files' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('files')}
-                  >
-                    文件
-                    {liveArtifacts.length > 0 && (
-                      <span className="badge badge-accent" style={{ height: 18, padding: '0 6px' }}>
-                        {liveArtifacts.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className={`tab ${activeTab === 'versions' ? 'active' : ''}`}
-                    onClick={() => setActiveTab('versions')}
-                  >
-                    版本
-                  </button>
-                </div>
+                <TabList
+                  value={activeTab}
+                  onChange={(v) => setActiveTab(v as 'preview' | 'sim' | 'params' | 'files' | 'versions')}
+                  size="sm"
+                  role="tablist"
+                >
+                  <Tab value="preview" label="芯片预览" />
+                  <Tab value="sim" label="仿真结果" />
+                  <Tab value="params" label="参数" />
+                  <Tab
+                    value="files"
+                    label="文件"
+                    endContent={
+                      liveArtifacts.length > 0 ? (
+                        <Badge variant="info" label={liveArtifacts.length} />
+                      ) : undefined
+                    }
+                  />
+                  <Tab value="versions" label="版本" />
+                </TabList>
                 <div className="actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon"
-                    title="下载 DXF 几何文件"
-                    disabled={!liveArtifacts.some((art) => art.name.endsWith('.dxf'))}
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    label="下载 DXF 几何文件"
+                    icon={<Download className="h-4 w-4" />}
+                    isDisabled={!liveArtifacts.some((art) => art.name.endsWith('.dxf'))}
                     onClick={() => {
                       const dxfArt = liveArtifacts.find((art) => art.name.endsWith('.dxf'));
                       if (dxfArt) void handleDownloadArtifact(dxfArt);
                     }}
-                  >
-                    <Download className="icon" />
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon"
-                    title="全屏/还原产物面板"
+                  />
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    label="全屏/还原产物面板"
+                    icon={<Maximize2 className="h-4 w-4" />}
                     onClick={() => setPanelFullscreen((f) => !f)}
-                  >
-                    <Maximize2 className="icon" />
-                  </button>
+                  />
                 </div>
               </div>
 
@@ -1534,7 +1553,7 @@ export const App: React.FC = () => {
                     {projectSwitching ? (
                       <div className={`canvas canvas-loading ${previewMode === '3d' ? 'canvas-3d' : ''}`}>
                         <div className="canvas-loading-card">
-                          <div className="canvas-loading-ring" />
+                          <Spinner size="lg" />
                           <div className="canvas-loading-title">正在加载芯片预览…</div>
                           <div className="canvas-loading-sub">{activeProjectName}</div>
                         </div>
@@ -1545,7 +1564,7 @@ export const App: React.FC = () => {
                           fallback={
                             <div className="canvas canvas-loading canvas-3d">
                               <div className="canvas-loading-card">
-                                <div className="canvas-loading-ring" />
+                                <Spinner size="lg" />
                                 <div className="canvas-loading-title">正在加载 3D 光学引擎…</div>
                               </div>
                             </div>
@@ -1636,18 +1655,10 @@ export const App: React.FC = () => {
                           </div>
                         </div>
                       ) : (
-                        <div
-                          className="card"
-                          style={{
-                            padding: '14px 16px',
-                            background: 'var(--surface-2)',
-                            fontSize: 13,
-                            color: 'var(--text-2)',
-                          }}
-                        >
+                        <Card variant="muted" padding={3} className="rounded-xl text-[13px] text-[var(--text-2)]">
                           {simStatusText ||
                             '当前作业未执行或未完成 COMSOL 实际求解验证，严格遵循需求 5.2 不展示未验证的模拟数值。'}
-                        </div>
+                        </Card>
                       )}
                     </div>
                   </div>
@@ -2115,224 +2126,74 @@ export const App: React.FC = () => {
       </main>
 
       {/* ================= Modal: Login Code & Backend Capabilities ================= */}
-      {showAuthModal && (
-        <div className="modal-backdrop" onClick={() => setShowAuthModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <span>连接后端与登录</span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon btn-sm"
-                onClick={() => setShowAuthModal(false)}
-              >
-                <X className="icon icon-sm" />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${authModeTab === 'code' ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => {
-                    setAuthModeTab('code');
-                    setAuthError(null);
-                  }}
-                >
-                  登录码快速登录
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${authModeTab === 'token' ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => {
-                    setAuthModeTab('token');
-                    setAuthError(null);
-                  }}
-                >
-                  Bearer Token（高级）
-                </button>
-              </div>
-
-              {authModeTab === 'code' ? (
-                <>
-                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                    输入后端环境变量 <span className="mono">FLOWCHIP_LOGIN_CODE</span> 设置的登录码即可一键连接后端；若后端同时配置了默认大模型，登录后将直接可用。
-                  </div>
-                  {loginCodeEnabled === false && (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--warning)',
-                        background: 'var(--surface-2)',
-                        padding: '8px 10px',
-                        borderRadius: 8,
-                      }}
-                    >
-                      当前后端未检测到 <span className="mono">FLOWCHIP_LOGIN_CODE</span>，请在后端启动环境设置后重启，或切换到 Bearer Token。
-                    </div>
-                  )}
-                  <div>
-                    <div className="form-group-title">后端登录码</div>
-                    <label className="input" style={{ height: 36 }}>
-                      <input
-                        type="password"
-                        autoFocus
-                        value={loginCodeInput}
-                        onChange={(e) => {
-                          setLoginCodeInput(e.target.value);
-                          if (authError) setAuthError(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !authBusy) {
-                            e.preventDefault();
-                            void handleLoginWithCode();
-                          }
-                        }}
-                        placeholder="输入后端设置的登录码…"
-                      />
-                    </label>
-                  </div>
-                  {authError && (
-                    <div style={{ fontSize: 12, color: 'var(--danger, #ef4444)' }}>
-                      {authError}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  <div style={{ fontSize: 13, color: 'var(--text-2)' }}>
-                    按照《前后端联调契约》，所有 <span className="mono">/api/*</span> 接口均需携带{' '}
-                    <span className="mono">Authorization: Bearer &lt;Token&gt;</span>。令牌仅保存在当前浏览器本地存储中，不会写入代码或构建产物。
-                  </div>
-
-                  <div>
-                    <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
-                    <label className="input" style={{ height: 36 }}>
-                      <input
-                        type="password"
-                        value={tokenInput}
-                        onChange={(e) => setTokenInput(e.target.value)}
-                        placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
-                      />
-                    </label>
-                  </div>
-                </>
-              )}
-
-              <div className="card" style={{ padding: 12, background: 'var(--surface-2)' }}>
-                <div className="form-group-title" style={{ marginBottom: 8 }}>
-                  当前服务状态 (/healthz &amp; /api/capabilities)
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <span className={`badge ${apiHealthy ? 'badge-success' : 'badge-warning'}`}>
-                    Healthz: {apiHealthy ? 'OK' : '未连接'}
-                  </span>
-                  <span
-                    className={`badge ${
-                      capabilities?.model_configured ? 'badge-success' : 'badge-warning'
-                    }`}
-                  >
-                    LLM 模型:{' '}
-                    {capabilities?.active_model
-                      ? `已直连 (${capabilities.active_model.model})`
-                      : capabilities?.model_configured
-                      ? '已配置'
-                      : '未配置 (手动参数可用)'}
-                  </span>
-                  <span
-                    className={`badge ${
-                      capabilities?.solver_configured ? 'badge-success' : 'badge'
-                    }`}
-                  >
-                    COMSOL 求解器: {capabilities?.solver_configured ? '已配置' : '未配置 (仅出 CAD)'}
-                  </span>
-                </div>
-                <div style={{ marginTop: 10 }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setShowAuthModal(false);
-                      setView('models');
-                    }}
-                  >
-                    <Cpu className="icon icon-sm" />
-                    前往配置通用大模型 API →
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div className="modal-foot">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={async () => {
-                  await logoutSession();
-                  setTokenInput('');
-                  setLoginCodeInput('');
-                  setAuthToken('');
-                  setCapabilities(null);
-                  setProjects([]);
-                  setModelConfigs([]);
-                  setAuthError(null);
-                  showToast('已退出登录并清除本地凭证');
-                }}
-              >
-                退出登录
-              </button>
-              {authModeTab === 'code' ? (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={authBusy}
-                  onClick={() => void handleLoginWithCode()}
-                >
-                  <Check className="icon icon-sm" />
-                  {authBusy ? '登录中…' : '登录并连接'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={async () => {
-                    setAuthToken(tokenInput);
-                    setShowAuthModal(false);
-                    await probeBackend();
-                    showToast('令牌已保存并刷新后端能力状态');
-                  }}
-                >
-                  <Check className="icon icon-sm" />
-                  保存并检测连接
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <AuthCapabilitiesModal
+        isOpen={showAuthModal}
+        onOpenChange={setShowAuthModal}
+        authModeTab={authModeTab}
+        onChangeAuthModeTab={(tab) => {
+          setAuthModeTab(tab);
+          setAuthError(null);
+        }}
+        loginCodeEnabled={loginCodeEnabled}
+        loginCodeInput={loginCodeInput}
+        onChangeLoginCodeInput={(v) => {
+          setLoginCodeInput(v);
+          if (authError) setAuthError(null);
+        }}
+        tokenInput={tokenInput}
+        onChangeTokenInput={setTokenInput}
+        authBusy={authBusy}
+        authError={authError}
+        apiHealthy={apiHealthy}
+        capabilities={capabilities}
+        onLoginWithCode={() => void handleLoginWithCode()}
+        onSaveToken={async () => {
+          setAuthToken(tokenInput);
+          setShowAuthModal(false);
+          await probeBackend();
+          showToast('令牌已保存并刷新后端能力状态');
+        }}
+        onLogout={async () => {
+          await logoutSession();
+          setTokenInput('');
+          setLoginCodeInput('');
+          setAuthToken('');
+          setCapabilities(null);
+          setProjects([]);
+          setModelConfigs([]);
+          setAuthError(null);
+          showToast('已退出登录并清除本地凭证');
+        }}
+        onOpenModels={() => {
+          setShowAuthModal(false);
+          setView('models');
+        }}
+      />
 
       {/* ================= Modal: Manual Design Run ================= */}
-      {showManualModal && (
-        <div className="modal-backdrop" onClick={() => setShowManualModal(false)}>
-          <div className="modal modal-manual" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <div>参数化建模</div>
-                <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--text-3)', marginTop: 2 }}>
-                  直接按微流控几何尺寸生成闭合 DXF 轮廓与二维预览
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon btn-sm"
-                onClick={() => setShowManualModal(false)}
-              >
-                <X className="icon icon-sm" />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div>
-                <div className="form-group-title">快速预设</div>
-                <div className="preset-bar">
-                  <button
+      <Dialog
+        isOpen={showManualModal}
+        onOpenChange={setShowManualModal}
+        width={680}
+        maxHeight="85dvh"
+        purpose="form"
+      >
+        <Layout
+          header={
+            <DialogHeader
+              title="参数化建模"
+              subtitle="直接按微流控几何尺寸生成闭合 DXF 轮廓与二维预览"
+              onOpenChange={setShowManualModal}
+              hasDivider
+            />
+          }
+          content={
+            <LayoutContent>
+              <div className="modal-body" style={{ padding: 0 }}>
+                <div>
+                  <div className="form-group-title">快速预设</div>
+                  <div className="preset-bar">
+                    <button
                     type="button"
                     className={`preset-btn ${formDesign.chip_type === 'straight' ? 'active' : ''}`}
                     onClick={() =>
@@ -2635,132 +2496,37 @@ export const App: React.FC = () => {
                 />
                 <span>同时提交 COMSOL 单相层流仿真（需后端已配置求解器）</span>
               </label>
-            </div>
-            <div className="modal-foot">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setShowManualModal(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={actionBusy}
-                onClick={() => handleStartDesignRun(formDesign)}
-              >
-                开始建模
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              </div>
+            </LayoutContent>
+          }
+          footer={
+            <LayoutFooter hasDivider>
+              <div className="flex w-full items-center justify-end gap-2">
+                <Button
+                  variant="ghost"
+                  size="md"
+                  label="取消"
+                  onClick={() => setShowManualModal(false)}
+                />
+                <Button
+                  variant="primary"
+                  size="md"
+                  isLoading={actionBusy}
+                  label="开始建模"
+                  onClick={() => handleStartDesignRun(formDesign)}
+                />
+              </div>
+            </LayoutFooter>
+          }
+        />
+      </Dialog>
 
       {/* ================= Modal: Structure Template Library ================= */}
-      {showTemplateModal && (
-        <div className="modal-backdrop" onClick={() => setShowTemplateModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <span>微流控结构模板库</span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon btn-sm"
-                onClick={() => setShowTemplateModal(false)}
-              >
-                <X className="icon icon-sm" />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="template-grid">
-                {[
-                  {
-                    name: '直通道结构 (straight)',
-                    desc: '单入口单出口直通道 · 已接入 MCP 自动 CAD',
-                    ready: true,
-                    design: {
-                      chip_type: 'straight' as const,
-                      geometry: {
-                        unit: 'um' as const,
-                        continuous_channel_width: 100,
-                        continuous_channel_length: 1000,
-                        outlet_width: 100,
-                        outlet_length: 1000,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    },
-                  },
-                  {
-                    name: 'T 型液滴发生器 (T_junction)',
-                    desc: '正交汇流结构 · 已接入 MCP 自动 CAD',
-                    ready: true,
-                    design: {
-                      chip_type: 'T_junction' as const,
-                      geometry: {
-                        unit: 'um' as const,
-                        continuous_channel_width: 100,
-                        continuous_channel_length: 1500,
-                        dispersed_channel_width: 120,
-                        dispersed_channel_length: 800,
-                        outlet_width: 150,
-                        outlet_length: 2500,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    },
-                  },
-                  {
-                    name: 'Y 型混合器 (Y_junction)',
-                    desc: '双入口 60° 汇流 · 已接入 MCP 自动 CAD',
-                    ready: true,
-                    design: {
-                      chip_type: 'Y_junction' as const,
-                      geometry: {
-                        unit: 'um' as const,
-                        continuous_channel_width: 120,
-                        continuous_channel_length: 1200,
-                        dispersed_channel_width: 120,
-                        dispersed_channel_length: 1200,
-                        outlet_width: 160,
-                        outlet_length: 2000,
-                        channel_height: 50,
-                      },
-                      simulation: null,
-                    },
-                  },
-                ].map((tpl) => (
-                  <div
-                    key={tpl.name}
-                    className="card"
-                    style={{ padding: 12, cursor: 'pointer' }}
-                    onClick={() => {
-                      setShowTemplateModal(false);
-                      void handleStartDesignRun(tpl.design);
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
-                      <span className={`badge ${tpl.ready ? 'badge-success' : ''}`}>
-                        {tpl.ready ? '已启用' : '规划中'}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 6 }}>
-                      {tpl.desc}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <TemplateLibraryModal
+        isOpen={showTemplateModal}
+        onOpenChange={setShowTemplateModal}
+        onSelectTemplate={(design) => void handleStartDesignRun(design)}
+      />
 
       {toast && <div className="toast fade-in">{toast}</div>}
     </div>

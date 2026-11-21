@@ -1,15 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
   Eye,
   EyeOff,
   KeyRound,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -19,6 +16,13 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import {
   ApiError,
   createModelConfig,
@@ -478,70 +482,56 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
               </div>
             )}
 
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
+            <IconButton
+              variant="secondary"
+              size="sm"
+              label="刷新配置列表"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'spin' : ''}`} />}
+              isDisabled={loading}
               onClick={() => void onRefresh()}
-              disabled={loading}
-              title="刷新配置列表"
-            >
-              <RefreshCw className={`icon icon-sm ${loading ? 'spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus className="h-3.5 w-3.5" />}
+              label="添加模型"
               onClick={() => {
                 setSidebarTab('providers');
                 startCreateForProvider('openai');
               }}
-            >
-              <Plus className="icon icon-sm" />
-              添加模型
-            </button>
+            />
           </div>
         </div>
 
         {/* Auth Banner if needed */}
         {needsAuth && (
-          <div className="models-auth-banner">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <KeyRound className="icon" style={{ color: 'var(--warning)' }} />
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>
-                  {!apiHealthy ? '后端服务未连接' : '尚未配置服务访问令牌 (Bearer Token)'}
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-2)' }}>
-                  模型密钥加密存储在后端，请先连接后端并配置访问令牌。
-                </div>
-              </div>
-            </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenAuthModal}>
-              配置访问令牌
-            </button>
-          </div>
+          <Banner
+            status="warning"
+            container="card"
+            icon={<KeyRound className="h-4 w-4" />}
+            title={!apiHealthy ? '后端服务未连接' : '尚未配置服务访问令牌 (Bearer Token)'}
+            description="模型密钥加密存储在后端，请先连接后端并配置访问令牌。"
+            endContent={
+              <Button variant="primary" size="sm" label="配置访问令牌" onClick={onOpenAuthModal} />
+            }
+          />
         )}
 
         {/* Main Split Pane (Cherry Studio / Cursor Style) */}
-        <div className="models-split card">
+        <Card padding={0} elevation="low" className="models-split overflow-hidden">
           {/* Left Directory Pane */}
           <aside className="models-dir">
             <div className="models-dir-top">
-              <div className="models-seg">
-                <button
-                  type="button"
-                  className={sidebarTab === 'configured' ? 'active' : ''}
-                  onClick={() => setSidebarTab('configured')}
-                >
-                  已接入 ({configs.length})
-                </button>
-                <button
-                  type="button"
-                  className={sidebarTab === 'providers' ? 'active' : ''}
-                  onClick={() => setSidebarTab('providers')}
-                >
-                  全部供应商 ({providerList.length})
-                </button>
-              </div>
+              <SegmentedControl
+                value={sidebarTab}
+                onChange={(val) => setSidebarTab(val as 'configured' | 'providers')}
+                label="模型目录视图"
+                size="sm"
+                layout="fill"
+              >
+                <SegmentedControlItem value="configured" label={`已接入 (${configs.length})`} />
+                <SegmentedControlItem value="providers" label={`全部供应商 (${providerList.length})`} />
+              </SegmentedControl>
 
               <label className="input models-search">
                 <Search className="icon icon-sm" style={{ color: 'var(--text-3)' }} />
@@ -560,13 +550,12 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                   <div className="models-dir-empty">
                     <Cpu className="icon" style={{ width: 24, height: 24, color: 'var(--text-3)' }} />
                     <div>{configs.length === 0 ? '暂无已接入模型' : '无匹配配置'}</div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      label="去选择供应商 →"
                       onClick={() => setSidebarTab('providers')}
-                    >
-                      去选择供应商 →
-                    </button>
+                    />
                   </div>
                 ) : (
                   filteredConfigs.map((cfg) => {
@@ -593,18 +582,24 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                           </div>
                           <div className="dir-item-sub mono">{cfg.model}</div>
                         </div>
-                        <span
-                          className="dot"
-                          style={{
-                            color: testRes
+                        <StatusDot
+                          variant={
+                            testRes
                               ? testRes.ok
-                                ? 'var(--success)'
-                                : 'var(--danger)'
+                                ? 'success'
+                                : 'error'
                               : cfg.has_api_key || cfg.provider === 'ollama'
-                              ? 'var(--success)'
-                              : 'var(--text-3)',
-                          }}
-                          title={
+                              ? 'success'
+                              : 'neutral'
+                          }
+                          label={
+                            testRes
+                              ? testRes.ok
+                                ? `测试通过 (${testRes.latency_ms}ms)`
+                                : '测试失败'
+                              : '已保存'
+                          }
+                          tooltip={
                             testRes
                               ? testRes.ok
                                 ? `测试通过 (${testRes.latency_ms}ms)`
@@ -666,14 +661,16 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                     <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>
                       {editingConfig ? editingConfig.name : `接入 ${activeProvider.name}`}
                     </h2>
-                    <span className="badge" style={{ fontSize: 11 }}>
-                      {activeProvider.protocol === 'anthropic' ? 'Anthropic Native' : 'OpenAI Compatible'}
-                    </span>
+                    <Badge
+                      variant="neutral"
+                      label={activeProvider.protocol === 'anthropic' ? 'Anthropic Native' : 'OpenAI Compatible'}
+                    />
                     {editingConfig?.is_default && (
-                      <span className="badge badge-success" style={{ fontSize: 11 }}>
-                        <Star className="icon" style={{ width: 11, height: 11 }} />
-                        当前默认
-                      </span>
+                      <Badge
+                        variant="success"
+                        icon={<Star className="h-3 w-3" />}
+                        label="当前默认"
+                      />
                     )}
                   </div>
                   <div className="inspector-endpoint mono">
@@ -684,25 +681,22 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {editingConfig && !editingConfig.is_default && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<Star className="h-3.5 w-3.5" />}
+                    label="设为默认"
                     onClick={() => void handleSetDefault(editingConfig.id)}
-                  >
-                    <Star className="icon icon-sm" />
-                    设为默认
-                  </button>
+                  />
                 )}
                 {editingConfig && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon btn-sm"
-                    style={{ color: 'var(--danger)' }}
+                  <IconButton
+                    variant="destructive"
+                    size="sm"
+                    label="删除此配置"
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
                     onClick={() => void handleDelete(editingConfig)}
-                    title="删除此配置"
-                  >
-                    <Trash2 className="icon icon-sm" />
-                  </button>
+                  />
                 )}
               </div>
             </div>
@@ -761,14 +755,13 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                           : 'sk-...'
                       }
                     />
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon btn-sm"
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      label={showKey ? '隐藏密钥' : '显示密钥'}
+                      icon={showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       onClick={() => setShowKey((s) => !s)}
-                      title={showKey ? '隐藏密钥' : '显示密钥'}
-                    >
-                      {showKey ? <EyeOff className="icon icon-sm" /> : <Eye className="icon icon-sm" />}
-                    </button>
+                    />
                   </div>
                 </div>
               </div>
@@ -797,19 +790,14 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div className="inspector-label">模型设置</div>
                 {editingConfig && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={discoveringId === editingConfig.id}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    isLoading={discoveringId === editingConfig.id}
+                    icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    label="拉取可用模型列表"
                     onClick={() => void handleDiscoverModels(editingConfig.id)}
-                  >
-                    {discoveringId === editingConfig.id ? (
-                      <Loader2 className="icon icon-sm spin" />
-                    ) : (
-                      <RefreshCw className="icon icon-sm" />
-                    )}
-                    拉取可用模型列表
-                  </button>
+                  />
                 )}
               </div>
 
@@ -946,29 +934,25 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
 
             {/* Alerts */}
             {formError && (
-              <div className="models-alert error">
-                <AlertCircle className="icon icon-sm" />
-                <span>{formError}</span>
-              </div>
+              <Banner status="error" container="card" title="参数校验未通过" description={formError} />
             )}
 
             {activeTest && (
-              <div className={`models-alert ${activeTest.ok ? 'success' : 'error'}`}>
-                {activeTest.ok ? (
-                  <>
-                    <CheckCircle2 className="icon icon-sm" />
-                    <span>
-                      连通性与 Tool Calling 检查通过！模型 <span className="mono">{activeTest.model}</span> · 耗时{' '}
+              <Banner
+                status={activeTest.ok ? 'success' : 'error'}
+                container="card"
+                title={activeTest.ok ? '连通性与 Tool Calling 检查通过' : '连通性检查未通过'}
+                description={
+                  activeTest.ok ? (
+                    <>
+                      模型 <span className="mono">{activeTest.model}</span> · 耗时{' '}
                       <strong>{activeTest.latency_ms} ms</strong>
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <AlertCircle className="icon icon-sm" />
-                    <span>检查未通过：{formatBackendError(activeTest.error)}</span>
-                  </>
-                )}
-              </div>
+                    </>
+                  ) : (
+                    formatBackendError(activeTest.error)
+                  )
+                }
+              />
             )}
 
             {/* Footer Action Bar */}
@@ -979,32 +963,27 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                   : '首个保存的配置将自动设为默认模型'}
               </span>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={saving || needsAuth}
+                <Button
+                  variant="secondary"
+                  size="md"
+                  isDisabled={saving || needsAuth}
+                  icon={<Check className="h-4 w-4" />}
+                  label={saving ? '保存中…' : editingConfig ? '保存修改' : '保存配置'}
                   onClick={() => void handleSave(false)}
-                >
-                  <Check className="icon icon-sm" />
-                  {saving ? '保存中…' : editingConfig ? '保存修改' : '保存配置'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={saving || testingId !== null || needsAuth}
+                />
+                <Button
+                  variant="primary"
+                  size="md"
+                  isLoading={saving || testingId !== null}
+                  isDisabled={needsAuth}
+                  icon={<Zap className="h-4 w-4" />}
+                  label="保存并检查连通性"
                   onClick={() => void handleSave(true)}
-                >
-                  {saving || testingId ? (
-                    <Loader2 className="icon icon-sm spin" />
-                  ) : (
-                    <Zap className="icon icon-sm" />
-                  )}
-                  保存并检查连通性
-                </button>
+                />
               </div>
             </div>
           </section>
-        </div>
+        </Card>
       </div>
     </div>
   );

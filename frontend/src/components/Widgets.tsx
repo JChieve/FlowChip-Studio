@@ -11,6 +11,11 @@ import {
   Download,
   Cpu,
 } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Card } from '@astryxdesign/core/Card';
+import { Spinner } from '@astryxdesign/core/Spinner';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
 import {
   ArtifactItem,
   ModelConfigPublic,
@@ -56,10 +61,10 @@ export const PipelineStepper: React.FC<{
               hasError ? (
                 <AlertCircle className="icon" />
               ) : (
-                <span className="dot dot-pulse"></span>
+                <StatusDot variant="accent" label={label} isPulsing />
               )
             ) : (
-              <span className="dot" style={{ opacity: 0.4 }}></span>
+              <StatusDot variant="neutral" label={`${label} 待执行`} />
             )}
             <span>{label}</span>
           </div>
@@ -134,15 +139,14 @@ export const Composer: React.FC<{
       />
       <div className="composer-bar">
         {onOpenManualDesign && (
-          <button
-            type="button"
-            className="chip"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Sliders className="h-3.5 w-3.5" />}
+            label="参数化建模"
             onClick={onOpenManualDesign}
-            title="使用结构化参数直接发起设计运行 (/design-runs)"
-          >
-            <Sliders className="icon" />
-            参数化建模
-          </button>
+            tooltip="使用结构化参数直接发起设计运行 (/design-runs)"
+          />
         )}
         {modelConfigs.length > 0 && onSelectModelConfig ? (
           <label className="chip composer-model-select" title="选择本次对话使用的 LLM 模型">
@@ -162,15 +166,14 @@ export const Composer: React.FC<{
             </select>
           </label>
         ) : onOpenModelSettings ? (
-          <button
-            type="button"
-            className="chip"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Cpu className="h-3.5 w-3.5" />}
+            label="配置模型 API"
             onClick={onOpenModelSettings}
-            title="配置通用大模型 API 接入"
-          >
-            <Cpu className="icon" />
-            配置模型 API
-          </button>
+            tooltip="配置通用大模型 API 接入"
+          />
         ) : null}
         <button
           type="button"
@@ -197,24 +200,25 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
         const isOk = item.state === 'completed';
         const isFail = item.state === 'failed';
         return (
-          <div key={item.id} className="tool fade-in">
+          <Card key={item.id} padding={0} className="tool fade-in overflow-hidden">
             <div className="tool-head">
               <span className="tool-icon">
                 {isSim ? <Waves className="icon icon-sm" /> : <Box className="icon icon-sm" />}
               </span>
-              <div>
+              <div className="min-w-0">
                 <div className="tool-title">{item.title}</div>
-                <div className="tool-meta mono">{item.meta}</div>
+                <div className="tool-meta mono truncate">{item.meta}</div>
               </div>
               {isOk && (
-                <span className="tool-status ok">
-                  <CheckCircle2 className="icon icon-sm" />
-                  {item.durationText || '已完成'}
-                </span>
+                <Badge
+                  variant="success"
+                  icon={<CheckCircle2 className="h-3 w-3" />}
+                  label={item.durationText || '已完成'}
+                />
               )}
               {isRunning && (
                 <span className="tool-status run">
-                  <span className="spinner"></span>
+                  <Spinner size="sm" />
                   <span>
                     {typeof item.progressPct === 'number'
                       ? `${item.progressPct}%`
@@ -225,10 +229,11 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
                 </span>
               )}
               {isFail && (
-                <span className="tool-status fail">
-                  <AlertCircle className="icon icon-sm" />
-                  {item.error || '失败'}
-                </span>
+                <Badge
+                  variant="error"
+                  icon={<AlertCircle className="h-3 w-3" />}
+                  label={item.error || '失败'}
+                />
               )}
             </div>
             {isRunning && (
@@ -241,7 +246,7 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
                 />
               </div>
             )}
-          </div>
+          </Card>
         );
       })}
     </div>
@@ -271,20 +276,21 @@ export const ParamTableCard: React.FC<{
   busy = false,
 }) => {
   return (
-    <div className="card">
+    <Card padding={0} elevation="low" className="card overflow-hidden">
       <div className="card-head">
         <Sliders className="icon" style={{ color: 'var(--text-2)' }} />
         <span className="card-title">{title}</span>
         {status === 'confirmed' && (
-          <span className="badge badge-success">
-            <Check className="icon icon-sm" />
-            已确认 · {versionBadge}
-          </span>
+          <Badge
+            variant="success"
+            icon={<Check className="h-3 w-3" />}
+            label={`已确认 · ${versionBadge}`}
+          />
         )}
         {status === 'awaiting' && (
-          <span className="badge badge-warning">待确认 · {versionBadge}</span>
+          <Badge variant="warning" label={`待确认 · ${versionBadge}`} />
         )}
-        {status === 'rejected' && <span className="badge">已拒绝</span>}
+        {status === 'rejected' && <Badge variant="neutral" label="已拒绝" />}
       </div>
       <table className="ptable">
         <tbody>
@@ -305,38 +311,35 @@ export const ParamTableCard: React.FC<{
           参数与 CAD / COMSOL 单位一致性已校验
         </span>
         {status === 'awaiting' ? (
-          <>
+          <div className="flex items-center gap-2">
             {onReject && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={busy}
+              <Button
+                variant="ghost"
+                size="sm"
+                isDisabled={busy}
+                label="拒绝"
                 onClick={onReject}
-              >
-                拒绝
-              </button>
+              />
             )}
             {onEditParams && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={busy}
+              <Button
+                variant="secondary"
+                size="sm"
+                isDisabled={busy}
+                label="修改参数"
                 onClick={onEditParams}
-              >
-                修改参数
-              </button>
+              />
             )}
             {onApprove && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy}
+              <Button
+                variant="primary"
+                size="sm"
+                isLoading={busy}
+                label="确认并生成"
                 onClick={onApprove}
-              >
-                确认并生成
-              </button>
+              />
             )}
-          </>
+          </div>
         ) : (
           <span className="decided">
             <Check className="icon icon-sm" />
@@ -344,7 +347,7 @@ export const ParamTableCard: React.FC<{
           </span>
         )}
       </div>
-    </div>
+    </Card>
   );
 };
 
@@ -372,21 +375,20 @@ export const FileRow: React.FC<{
   return (
     <div className="file">
       <span className={`file-ext ${category}`}>{ext}</span>
-      <div>
-        <div className="file-name">{artifact.name}</div>
+      <div className="min-w-0">
+        <div className="file-name truncate">{artifact.name}</div>
         <div className="file-meta">
           {artifact.desc || artifact.media_type}
           {sizeStr ? ` · ${sizeStr}` : ''}
         </div>
       </div>
-      <button
-        type="button"
-        className="btn btn-secondary btn-sm"
+      <Button
+        variant="secondary"
+        size="sm"
+        icon={<Download className="h-3.5 w-3.5" />}
+        label="下载"
         onClick={() => onDownload(artifact)}
-      >
-        <Download className="icon icon-sm" />
-        下载
-      </button>
+      />
     </div>
   );
 };
