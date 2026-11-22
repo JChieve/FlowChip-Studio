@@ -31,16 +31,25 @@ RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solut
            "streamlines.png": "image/png"}
 
 
-# --- 上方是 RESULTS = {...}，从 def process_round(row): 开始整体替换 ---
 def process_round(row):
     run_id = row["id"]
     try:
         with db() as conn:
             proj = conn.execute("SELECT name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
-            parent = conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
+            parent = (
+                conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
+                if row["parent_id"]
+                else conn.execute(
+                    "SELECT parameters FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+                    (row["project_id"],),
+                ).fetchone()
+            )
             history = [dict(r) for r in conn.execute(
-                """SELECT message, answer, status FROM runs WHERE project_id=? AND thread_id=? AND id<>?
-                   ORDER BY created_at DESC LIMIT 6""", (row["project_id"], row["thread_id"], run_id))][::-1]
+                """SELECT message, answer, status FROM runs
+                   WHERE project_id=? AND id<>? AND created_at<=?
+                   ORDER BY created_at DESC LIMIT 12""",
+                (row["project_id"], run_id, row["created_at"]),
+            )][::-1]
         need_title = bool(proj and (proj["name"].startswith("新建设计") or proj["name"].startswith("未命名")))
         new_title = ""
         with llm.use_config(run_model_config(run_id), row["thread_id"]):
@@ -68,7 +77,7 @@ def process_round(row):
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
             "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
         } else llm.error_code(exc)
-        LOG.warning("Agent round %s: %s (%s)", run_id, code, type(exc).__name__)
+        LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
         with db(write=True) as conn:
             set_run(conn, run_id, "failed", error=code)
             event(conn, run_id, "run.error", code=code)
