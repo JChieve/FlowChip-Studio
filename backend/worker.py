@@ -62,17 +62,23 @@ def process_round(row):
                 except Exception as title_exc:
                     LOG.warning("Auto-title for %s skipped (%s)", row["project_id"], type(title_exc).__name__)
         pending = None
+        answer_text = output["answer"]
         if output.get("proposal"):
-            design = Design.model_validate(output["proposal"])
-            pending = {"decision_id": uid(), "parameters": output["proposal"], "preview": preview(design)}
+            try:
+                design = Design.model_validate(output["proposal"])
+                pending = {"decision_id": uid(), "parameters": output["proposal"], "preview": preview(design)}
+            except Exception as val_exc:
+                LOG.warning("Agent round %s geometry/schema rejected (%s: %s)",
+                            run_id, type(val_exc).__name__, str(val_exc)[:500])
+                answer_text = agent._constraint_reply(agent._format_constraint_hint(val_exc))
         with db(write=True) as conn:
             if new_title:
                 conn.execute("UPDATE projects SET name=? WHERE id=?", (new_title, row["project_id"]))
-            event(conn, run_id, "assistant.message", text=output["answer"])
+            event(conn, run_id, "assistant.message", text=answer_text)
             if pending:
                 event(conn, run_id, "decision.required", **pending)
             set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
-                    answer=output["answer"], pending=encode(pending) if pending else None)
+                    answer=answer_text, pending=encode(pending) if pending else None)
     except Exception as exc:
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
             "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"

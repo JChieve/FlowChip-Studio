@@ -79,6 +79,28 @@ def ask_clarification(summary: str, questions: list[ClarificationItem]) -> str:
     return "待用户补充参数"
 
 
+def _format_constraint_hint(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        parts: list[str] = []
+        for err in exc.errors(include_url=False, include_input=False):
+            loc = ".".join(str(x) for x in err.get("loc", ())) or "参数"
+            msg = str(err.get("msg", "不符合参数约束"))
+            parts.append(f"`{loc}`：{msg}")
+        return "；".join(parts[:4]) or "部分尺寸或字段不符合参数约束"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"参数 JSON 解析失败（{exc.msg}）"
+    text = str(exc).strip()
+    return text or "几何拓扑自交或端口净距不足"
+
+
+def _constraint_reply(hint: str) -> str:
+    return (
+        "当前尺寸参数未通过几何/工程约束校验，暂无法直接生成 CAD：\n\n"
+        f"- 校验提示：{hint}\n\n"
+        "请根据上述提示调整对应尺寸（如通道宽度、支路长度、分支角度、圆弧半径或储液孔直径）后告诉我，我再为你重新生成。"
+    )[:6000]
+
+
 class State(TypedDict, total=False):
     message: str
     history: list[dict]
@@ -93,8 +115,14 @@ def propose(state: State):
     messages = [SystemMessage(content=SYSTEM), HumanMessage(content=encode({
         "history": state["history"], "confirmed_parent": state["parent"], "request": state["message"],
     }))]
+    last_validation_hint: str | None = None
     for _ in range(6):
-        response = llm.invoke(messages)
+        try:
+            response = llm.invoke(messages)
+        except Exception:
+            if last_validation_hint:
+                return {"answer": _constraint_reply(last_validation_hint)}
+            raise
         if not response.tool_calls:
             if response.invalid_tool_calls:
                 err_msg = encode(response.invalid_tool_calls)
@@ -113,9 +141,13 @@ def propose(state: State):
                     if isinstance(raw, str):
                         raw = json.loads(raw)
                     design = Design.model_validate(raw)
-                    validate_layout(design)
+                    try:
+                        validate_layout(design)
+                    except Exception as layout_exc:
+                        raise ValueError(str(layout_exc) or type(layout_exc).__name__) from layout_exc
                     propose_design.invoke({"design": design})
                 except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                    last_validation_hint = _format_constraint_hint(exc)
                     if isinstance(exc, ValidationError):
                         result = encode(exc.errors(include_url=False, include_input=False, include_context=True))
                     elif isinstance(exc, json.JSONDecodeError):
@@ -143,6 +175,8 @@ def propose(state: State):
             else:
                 result = "Unsupported tool"
             messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
+    if last_validation_hint:
+        return {"answer": _constraint_reply(last_validation_hint)}
     return {"answer": "参数解析多次校验未通过，请确认通道类型、各段宽度/长度、转角及高度（单位 μm）后重试。"}
 
 
