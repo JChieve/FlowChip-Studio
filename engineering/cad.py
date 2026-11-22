@@ -55,6 +55,7 @@ def _reservoir_polygon(
     width: float,
     diameter: float,
     step_deg: float = 5.0,
+    include_overlap: bool = True,
 ) -> tuple[Polygon, tuple[float, float]]:
     """在端口外侧构造与通道角点精确衔接的圆形储液池多边形，避免吃掉通道有效长度。"""
     r = diameter / 2.0
@@ -80,8 +81,6 @@ def _reservoir_polygon(
 
     p_left = (px + tx * w2, py + ty * w2)
     p_right = (px - tx * w2, py - ty * w2)
-    overlap = min(0.25, width * 0.1)
-    p_tip = (px + bx * overlap, py + by * overlap)
 
     arc_pts: list[tuple[float, float]] = []
     for i in range(1, steps):
@@ -93,7 +92,13 @@ def _reservoir_polygon(
             cy + r * (cos_p * by + sin_p * ty),
         ))
 
-    poly = Polygon([p_tip, p_left, *arc_pts, p_right])
+    if include_overlap:
+        overlap = min(0.25, width * 0.1)
+        p_tip = (px + bx * overlap, py + by * overlap)
+        poly = Polygon([p_tip, p_left, *arc_pts, p_right])
+    else:
+        poly = Polygon([p_left, *arc_pts, p_right])
+
     if not poly.is_valid or poly.area <= 0:
         raise ValueError("Failed to construct valid port reservoir polygon")
     return poly, (cx, cy)
@@ -105,28 +110,104 @@ def _attach_port_reservoirs(
     port_widths: list[float],
     port_diameters: list[float | None],
     channel_height: float,
+    poly_entries: list[tuple[Polygon, int, str]] | None = None,
+    port_owners: list[tuple[int, int, str]] | None = None,
 ) -> Polygon:
     all_polys = list(base_polys)
-    reservoir_polys: list[tuple[str, Polygon]] = []
+    port_checks: list[tuple[str, float, float | None, Polygon | None, Polygon]] = []
 
     for port, width, diameter in zip(ports, port_widths, port_diameters, strict=True):
+        px, py = port["center_um"][0], port["center_um"][1]
+        nx, ny = port["normal"][0], port["normal"][1]
         if diameter is None:
             port["port_diameter_um"] = None
             port["reservoir_center_um"] = None
+            cap_poly, _ = _reservoir_polygon(
+                px, py, nx, ny, width, width * 1.4, include_overlap=False
+            )
+            port_checks.append((port["name"], width, None, None, cap_poly))
             continue
-        px, py = port["center_um"][0], port["center_um"][1]
-        nx, ny = port["normal"][0], port["normal"][1]
-        r_poly, (rcx, rcy) = _reservoir_polygon(px, py, nx, ny, width, diameter)
-        for other_name, other_poly in reservoir_polys:
-            if r_poly.intersects(other_poly):
-                raise ValueError(
-                    f"Port reservoirs '{port['name']}' and '{other_name}' overlap; "
-                    "reduce port diameters or increase channel lengths"
-                )
-        reservoir_polys.append((port["name"], r_poly))
+
+        r_poly, (rcx, rcy) = _reservoir_polygon(
+            px, py, nx, ny, width, diameter, include_overlap=True
+        )
+        cap_poly, _ = _reservoir_polygon(
+            px, py, nx, ny, width, diameter, include_overlap=False
+        )
         all_polys.append(r_poly)
         port["port_diameter_um"] = float(diameter)
         port["reservoir_center_um"] = [rcx, rcy, channel_height / 2]
+        port_checks.append((port["name"], width, float(diameter), r_poly, cap_poly))
+
+    # 1. 端口之间重叠与最小净距校验
+    for i in range(len(port_checks)):
+        name_a, w_a, d_a, r_a, cap_a = port_checks[i]
+        for j in range(i + 1, len(port_checks)):
+            name_b, w_b, d_b, r_b, cap_b = port_checks[j]
+            if d_a is not None and d_b is not None and r_a is not None and r_b is not None:
+                if r_a.intersects(r_b):
+                    raise ValueError(
+                        f"Port reservoirs '{name_a}' and '{name_b}' overlap; "
+                        "reduce port diameters or increase channel lengths"
+                    )
+                min_gap = max(0.5 * min(w_a, w_b), 0.15 * min(d_a, d_b))
+                gap = r_a.distance(r_b)
+                if gap < min_gap:
+                    raise ValueError(
+                        f"Port reservoirs '{name_a}' and '{name_b}' are too close "
+                        f"(gap {gap:.1f} um < minimum {min_gap:.1f} um); "
+                        "reduce port diameters, increase channel spacing, or adjust branch_angle_deg"
+                    )
+            else:
+                if cap_a.intersects(cap_b):
+                    raise ValueError(
+                        f"Ports '{name_a}' and '{name_b}' are too close for fabrication/punching; "
+                        "increase channel/branch lengths, move side_inlet to the opposite side, "
+                        "or adjust branch_angle_deg"
+                    )
+
+    # 2. 模块化设计中，端口外侧占位区与非归属通道壁面的净距校验
+    if poly_entries is not None and port_owners is not None:
+        max_seg_idx = max((seg_i for _, seg_i, _ in poly_entries), default=0)
+        for (name, width, diameter, _r_poly, cap_poly), (
+            owner_poly_idx,
+            owner_seg_idx,
+            owner_role,
+        ) in zip(port_checks, port_owners, strict=True):
+            min_wall = (
+                max(0.4 * width, 0.08 * diameter)
+                if diameter is not None
+                else 0.35 * width
+            )
+            for q_idx, (q_poly, q_seg, q_role) in enumerate(poly_entries):
+                if owner_role != "main":
+                    if q_idx == owner_poly_idx:
+                        continue
+                    immediate_serial = False
+                else:
+                    if q_seg == owner_seg_idx and q_role == "main":
+                        continue
+                    immediate_serial = (q_role == "main") and (
+                        (owner_seg_idx == 0 and q_seg == 1)
+                        or (owner_seg_idx == max_seg_idx and q_seg == max_seg_idx - 1)
+                    )
+
+                if immediate_serial:
+                    if cap_poly.intersects(q_poly):
+                        raise ValueError(
+                            f"Port '{name}' collides with an adjacent channel; "
+                            "increase leading/trailing straight length, adjust bend angle, or reduce port diameter"
+                        )
+                    continue
+
+                gap = cap_poly.distance(q_poly)
+                if gap < min_wall:
+                    raise ValueError(
+                        f"Port '{name}' is too close to an adjacent channel "
+                        f"(clearance {gap:.1f} um < minimum {min_wall:.1f} um); "
+                        "place side_inlet on the outer side, adjust branch_angle_deg (e.g. 110-135 deg), "
+                        "add straight spacing, or reduce port diameter"
+                    )
 
     merged = unary_union(all_polys)
     if merged.geom_type != "Polygon" or not merged.is_valid or merged.area <= 0 or merged.interiors:
@@ -279,9 +360,21 @@ def _modular_layout(design: Design):
     segs = g.segments or []
     x_cur, y_cur, heading = 0.0, 0.0, 0.0
     polys: list[Polygon] = []
+    poly_entries: list[tuple[Polygon, int, str]] = []
     ports: list[dict] = []
     port_widths: list[float] = []
     port_diameters: list[float | None] = []
+    port_owners: list[tuple[int, int, str]] = []
+    last_main_poly_idx = 0
+
+    def add_poly(poly: Polygon, seg_idx: int, role: str = "main") -> int:
+        nonlocal last_main_poly_idx
+        idx = len(polys)
+        polys.append(poly)
+        poly_entries.append((poly, seg_idx, role))
+        if role == "main":
+            last_main_poly_idx = idx
+        return idx
 
     first = segs[0]
     first_w = first.width_start if first.kind == "taper" else first.width
@@ -293,34 +386,47 @@ def _modular_layout(design: Design):
     })
     port_widths.append(first_w)
     port_diameters.append(g.inlet_port_diameter)
+    port_owners.append((0, 0, "main"))
 
     side_idx = 2
     last_w = first_w
 
-    for seg in segs:
+    for seg_idx, seg in enumerate(segs):
         curr_start_w = seg.width_start if seg.kind == "taper" else seg.width
         if polys and not math.isclose(last_w, curr_start_w, rel_tol=0.0, abs_tol=1e-6):
             narrow_w = min(last_w, curr_start_w)
             pen = min(0.05, 0.05 * narrow_w)
             lx0, lx1 = (0.0, pen) if curr_start_w > last_w else (-pen, 0.0)
             nw2 = narrow_w / 2.0
-            polys.append(_local_poly(x_cur, y_cur, heading, [
-                (lx0, -nw2), (lx1, -nw2), (lx1, nw2), (lx0, nw2),
-            ]))
+            add_poly(
+                _local_poly(x_cur, y_cur, heading, [
+                    (lx0, -nw2), (lx1, -nw2), (lx1, nw2), (lx0, nw2),
+                ]),
+                seg_idx,
+                "main",
+            )
 
         if seg.kind == "straight":
             w2 = seg.width / 2.0
-            polys.append(_local_poly(x_cur, y_cur, heading, [
-                (0.0, -w2), (seg.length, -w2), (seg.length, w2), (0.0, w2),
-            ]))
+            add_poly(
+                _local_poly(x_cur, y_cur, heading, [
+                    (0.0, -w2), (seg.length, -w2), (seg.length, w2), (0.0, w2),
+                ]),
+                seg_idx,
+                "main",
+            )
             x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, seg.length, 0.0)
             last_w = seg.width
 
         elif seg.kind == "taper":
             ws2, we2 = seg.width_start / 2.0, seg.width_end / 2.0
-            polys.append(_local_poly(x_cur, y_cur, heading, [
-                (0.0, -ws2), (seg.length, -we2), (seg.length, we2), (0.0, ws2),
-            ]))
+            add_poly(
+                _local_poly(x_cur, y_cur, heading, [
+                    (0.0, -ws2), (seg.length, -we2), (seg.length, we2), (0.0, ws2),
+                ]),
+                seg_idx,
+                "main",
+            )
             x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, seg.length, 0.0)
             last_w = seg.width_end
 
@@ -330,7 +436,7 @@ def _modular_layout(design: Design):
             left_pts, right_pts, (x_cur, y_cur, heading) = _arc_ribbon_points(
                 x_cur, y_cur, heading, seg.width, radius, angle_rad, step_deg=3.0
             )
-            polys.append(Polygon(right_pts + list(reversed(left_pts))))
+            add_poly(Polygon(right_pts + list(reversed(left_pts))), seg_idx, "main")
             last_w = seg.width
 
         elif seg.kind == "serpentine":
@@ -338,36 +444,60 @@ def _modular_layout(design: Design):
                 poly, (x_cur, y_cur, heading) = _serpentine_rounded_polygon(
                     x_cur, y_cur, heading, seg.width, seg.cycles, seg.amplitude, seg.pitch
                 )
-                polys.append(poly)
+                add_poly(poly, seg_idx, "main")
             else:
                 w2 = seg.width / 2.0
                 amp = seg.amplitude
                 half_p = seg.pitch / 2.0
-                polys.append(_local_poly(x_cur, y_cur, heading, [
-                    (0.0, -w2), (w2, -w2), (w2, w2), (0.0, w2),
-                ]))
+                add_poly(
+                    _local_poly(x_cur, y_cur, heading, [
+                        (0.0, -w2), (w2, -w2), (w2, w2), (0.0, w2),
+                    ]),
+                    seg_idx,
+                    "main",
+                )
                 xc = w2
                 for _ in range(seg.cycles):
-                    polys.append(_local_poly(x_cur, y_cur, heading, [
-                        (xc - w2, -w2), (xc + w2, -w2), (xc + w2, amp + w2), (xc - w2, amp + w2),
-                    ]))
-                    polys.append(_local_poly(x_cur, y_cur, heading, [
-                        (xc - w2, amp - w2), (xc + half_p + w2, amp - w2),
-                        (xc + half_p + w2, amp + w2), (xc - w2, amp + w2),
-                    ]))
+                    add_poly(
+                        _local_poly(x_cur, y_cur, heading, [
+                            (xc - w2, -w2), (xc + w2, -w2), (xc + w2, amp + w2), (xc - w2, amp + w2),
+                        ]),
+                        seg_idx,
+                        "main",
+                    )
+                    add_poly(
+                        _local_poly(x_cur, y_cur, heading, [
+                            (xc - w2, amp - w2), (xc + half_p + w2, amp - w2),
+                            (xc + half_p + w2, amp + w2), (xc - w2, amp + w2),
+                        ]),
+                        seg_idx,
+                        "main",
+                    )
                     xc += half_p
-                    polys.append(_local_poly(x_cur, y_cur, heading, [
-                        (xc - w2, -amp - w2), (xc + w2, -amp - w2),
-                        (xc + w2, amp + w2), (xc - w2, amp + w2),
-                    ]))
-                    polys.append(_local_poly(x_cur, y_cur, heading, [
-                        (xc - w2, -amp - w2), (xc + half_p + w2, -amp - w2),
-                        (xc + half_p + w2, -amp + w2), (xc - w2, -amp + w2),
-                    ]))
+                    add_poly(
+                        _local_poly(x_cur, y_cur, heading, [
+                            (xc - w2, -amp - w2), (xc + w2, -amp - w2),
+                            (xc + w2, amp + w2), (xc - w2, amp + w2),
+                        ]),
+                        seg_idx,
+                        "main",
+                    )
+                    add_poly(
+                        _local_poly(x_cur, y_cur, heading, [
+                            (xc - w2, -amp - w2), (xc + half_p + w2, -amp - w2),
+                            (xc + half_p + w2, -amp + w2), (xc - w2, -amp + w2),
+                        ]),
+                        seg_idx,
+                        "main",
+                    )
                     xc += half_p
-                    polys.append(_local_poly(x_cur, y_cur, heading, [
-                        (xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, w2), (xc - w2, w2),
-                    ]))
+                    add_poly(
+                        _local_poly(x_cur, y_cur, heading, [
+                            (xc - w2, -amp - w2), (xc + w2, -amp - w2), (xc + w2, w2), (xc - w2, w2),
+                        ]),
+                        seg_idx,
+                        "main",
+                    )
                 x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, xc + w2, 0.0)
             last_w = seg.width
 
@@ -383,9 +513,13 @@ def _modular_layout(design: Design):
             jx = s_outer
             dist_end = s_outer + seg.branch_length
 
-            polys.append(_local_poly(x_cur, y_cur, heading, [
-                (0.0, -w2), (junction_len, -w2), (junction_len, w2), (0.0, w2),
-            ]))
+            add_poly(
+                _local_poly(x_cur, y_cur, heading, [
+                    (0.0, -w2), (junction_len, -w2), (junction_len, w2), (0.0, w2),
+                ]),
+                seg_idx,
+                "main",
+            )
 
             cos_h = math.cos(heading)
             sin_h = math.sin(heading)
@@ -398,12 +532,16 @@ def _modular_layout(design: Design):
                     if seg.top_port_diameter is not None
                     else (seg.port_diameter if seg.port_diameter is not None else g.inlet_port_diameter)
                 )
-                polys.append(_local_poly(x_cur, y_cur, heading, [
-                    (jx - tx * w2, -ty * w2),
-                    (jx + tx * w2, ty * w2),
-                    (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
-                    (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
-                ]))
+                branch_idx = add_poly(
+                    _local_poly(x_cur, y_cur, heading, [
+                        (jx - tx * w2, -ty * w2),
+                        (jx + tx * w2, ty * w2),
+                        (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
+                        (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
+                    ]),
+                    seg_idx,
+                    "branch_top",
+                )
                 px, py = _local_to_global(x_cur, y_cur, heading, jx + dx * dist_end, dy * dist_end)
                 nx = dx * cos_h - dy * sin_h
                 ny = dx * sin_h + dy * cos_h
@@ -415,6 +553,7 @@ def _modular_layout(design: Design):
                 })
                 port_widths.append(seg.width)
                 port_diameters.append(d_top)
+                port_owners.append((branch_idx, seg_idx, "branch_top"))
                 side_idx += 1
 
             if seg.side in ("bottom", "both"):
@@ -425,12 +564,16 @@ def _modular_layout(design: Design):
                     if seg.bottom_port_diameter is not None
                     else (seg.port_diameter if seg.port_diameter is not None else g.inlet_port_diameter)
                 )
-                polys.append(_local_poly(x_cur, y_cur, heading, [
-                    (jx - tx * w2, -ty * w2),
-                    (jx + tx * w2, ty * w2),
-                    (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
-                    (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
-                ]))
+                branch_idx = add_poly(
+                    _local_poly(x_cur, y_cur, heading, [
+                        (jx - tx * w2, -ty * w2),
+                        (jx + tx * w2, ty * w2),
+                        (jx + dx * dist_end + tx * w2, dy * dist_end + ty * w2),
+                        (jx + dx * dist_end - tx * w2, dy * dist_end - ty * w2),
+                    ]),
+                    seg_idx,
+                    "branch_bottom",
+                )
                 px, py = _local_to_global(x_cur, y_cur, heading, jx + dx * dist_end, dy * dist_end)
                 nx = dx * cos_h - dy * sin_h
                 ny = dx * sin_h + dy * cos_h
@@ -442,6 +585,7 @@ def _modular_layout(design: Design):
                 })
                 port_widths.append(seg.width)
                 port_diameters.append(d_bot)
+                port_owners.append((branch_idx, seg_idx, "branch_bottom"))
                 side_idx += 1
 
             x_cur, y_cur = _local_to_global(x_cur, y_cur, heading, junction_len, 0.0)
@@ -455,8 +599,17 @@ def _modular_layout(design: Design):
     })
     port_widths.append(last_w)
     port_diameters.append(g.outlet_port_diameter)
+    port_owners.append((last_main_poly_idx, len(segs) - 1, "main"))
 
-    merged = _attach_port_reservoirs(polys, ports, port_widths, port_diameters, h)
+    merged = _attach_port_reservoirs(
+        polys,
+        ports,
+        port_widths,
+        port_diameters,
+        h,
+        poly_entries=poly_entries,
+        port_owners=port_owners,
+    )
     return _clean_outline(list(merged.exterior.coords)[:-1]), ports
 
 

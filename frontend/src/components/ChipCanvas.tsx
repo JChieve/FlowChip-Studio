@@ -1,5 +1,4 @@
 import React, { useState, useRef } from 'react';
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import {
   Hand,
   ZoomIn,
@@ -63,6 +62,34 @@ function distPointToBox(
   const dx = Math.max(0, Math.abs(qx - bx) - hw);
   const dy = Math.max(0, Math.abs(qy - by) - hh);
   return Math.hypot(dx, dy);
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const cross = (
+    p1x: number,
+    p1y: number,
+    p2x: number,
+    p2y: number,
+    p3x: number,
+    p3y: number
+  ) => (p3y - p1y) * (p2x - p1x) - (p2y - p1y) * (p3x - p1x);
+  const d1 = cross(ax, ay, bx, by, cx, cy);
+  const d2 = cross(ax, ay, bx, by, dx, dy);
+  const d3 = cross(cx, cy, dx, dy, ax, ay);
+  const d4 = cross(cx, cy, dx, dy, bx, by);
+  return (
+    ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  );
 }
 
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
@@ -178,9 +205,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const spanY = Math.max(maxY - minY, 100);
 
     const targetW = 440;
-    const targetH = 188;
+    const targetH = 186;
     const centerX = 300;
-    const centerY = 158;
+    const centerY = 162;
     const scale = Math.min(targetW / spanX, targetH / spanY);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
@@ -218,21 +245,20 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const portStrokeMaskId = `port-stroke-mask-${safeId}`;
     const fillMaskId = `union-fill-mask-${safeId}`;
 
-    // 采集流道轮廓点和端口圆用于标签自动避障
     const outlineSamples = sampleOutlinePoints(mappedPts, 9);
     const portCircles = previewData.ports.map((port) => {
       const hasReal = Boolean(port.port_diameter_um && port.reservoir_center_um);
       const anchor = hasReal ? port.reservoir_center_um! : port.center_um;
       const [px, py] = mapPt(anchor[0], anchor[1]);
       const rPx = hasReal ? (port.port_diameter_um! / 2) * scale : getSchematicRadius(port);
-      return { port, px, py, rPx };
+      return { port, hasReal, px, py, rPx };
     });
 
     const placedBoxes: Array<{ x: number; y: number; hw: number; hh: number }> = [];
     const angleOffsetsDeg = [0, 35, -35, 70, -70, 105, -105, 140, -140, 180];
-    const radialPads = [9, 20, 34];
+    const radialPads = [8, 19, 34];
 
-    const placedLabels = portCircles.map(({ port, px, py, rPx }) => {
+    const placedLabels = portCircles.map(({ port, hasReal, px, py, rPx }) => {
       const baseLabel = getPortLabel(port.name);
       const label = port.port_diameter_um
         ? `${baseLabel} Ø${port.port_diameter_um}`
@@ -248,10 +274,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       const ny = port.normal?.[1] ?? 0;
       const nLen = Math.hypot(nx, ny);
       const snx = nLen > 1e-6 ? nx / nLen : 0;
-      const sny = nLen > 1e-6 ? -ny / nLen : 1; // SVG Y 轴向下
+      const sny = nLen > 1e-6 ? -ny / nLen : 1;
       const baseAngle = Math.atan2(sny, snx);
 
       let best = { lx: px, ly: py + rPx + 14, score: Number.POSITIVE_INFINITY };
+      const sightStartOffset = hasReal ? rPx + 1.5 : rPx + 0.5;
+      const edgeCount = mappedPts.length;
 
       for (let tier = 0; tier < radialPads.length; tier++) {
         const pad = radialPads[tier];
@@ -259,17 +287,21 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           const ang = baseAngle + (deg * Math.PI) / 180;
           const ca = Math.cos(ang);
           const sa = Math.sin(ang);
-          const lx = px + ca * (rPx + pad + hw * Math.abs(ca) * 0.9);
-          const ly = py + sa * (rPx + pad + hh * Math.abs(sa) * 0.9);
+          const lx =
+            px +
+            ca * (rPx + pad) +
+            (ca > 0 ? 1 : ca < 0 ? -1 : 0) * hw * Math.sqrt(Math.abs(ca));
+          const ly =
+            py +
+            sa * (rPx + pad) +
+            (sa > 0 ? 1 : sa < 0 ? -1 : 0) * hh * Math.sqrt(Math.abs(sa));
 
           let score = tier * 24 + (Math.abs(deg) / 180) * 26;
 
-          // 画布安全边距约束（避开顶部徽章、底部总尺寸线与浮动工具栏）
-          if (lx - hw < 10 || lx + hw > 590 || ly - hh < 42 || ly + hh > 296) {
+          if (lx - hw < 10 || lx + hw > 590 || ly - hh < 36 || ly + hh > 296) {
             score += 2000;
           }
 
-          // 避让流道多边形边
           for (let i = 0; i < outlineSamples.length; i++) {
             const [sx, sy] = outlineSamples[i];
             const d = distPointToBox(sx, sy, lx, ly, hw, hh);
@@ -280,7 +312,23 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             }
           }
 
-          // 避让所有端口圆
+          const nearX = Math.max(lx - hw, Math.min(lx + hw, px));
+          const nearY = Math.max(ly - hh, Math.min(ly + hh, py));
+          const sdx = nearX - px;
+          const sdy = nearY - py;
+          const sDist = Math.hypot(sdx, sdy);
+          if (sDist > sightStartOffset + 1) {
+            const s1x = px + (sdx / sDist) * sightStartOffset;
+            const s1y = py + (sdy / sDist) * sightStartOffset;
+            for (let i = 0; i < edgeCount; i++) {
+              const [e1x, e1y] = mappedPts[i];
+              const [e2x, e2y] = mappedPts[(i + 1) % edgeCount];
+              if (segmentsIntersect(s1x, s1y, nearX, nearY, e1x, e1y, e2x, e2y)) {
+                score += 1600;
+              }
+            }
+          }
+
           for (let i = 0; i < portCircles.length; i++) {
             const c = portCircles[i];
             const d = distPointToBox(c.px, c.py, lx, ly, hw, hh) - c.rPx;
@@ -291,7 +339,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             }
           }
 
-          // 避让已摆放的其他端口标签
           for (let i = 0; i < placedBoxes.length; i++) {
             const b = placedBoxes[i];
             if (Math.abs(lx - b.x) < hw + b.hw + 6 && Math.abs(ly - b.y) < hh + b.hh + 6) {
@@ -306,26 +353,25 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       }
 
       const finalX = Math.max(hw + 8, Math.min(600 - hw - 8, best.lx));
-      const finalY = Math.max(44, Math.min(294, best.ly));
+      const finalY = Math.max(42, Math.min(294, best.ly));
       placedBoxes.push({ x: finalX, y: finalY, hw, hh });
 
-      // 若标签被避障推离端口圆较远，补一条极细引线指示归属
       const gapToCircle = distPointToBox(px, py, finalX, finalY, hw, hh) - rPx;
       let leader: { x1: number; y1: number; x2: number; y2: number } | null = null;
-      if (gapToCircle > 13) {
+      if (gapToCircle > 20) {
         const nearX = Math.max(finalX - hw, Math.min(finalX + hw, px));
         const nearY = Math.max(finalY - hh, Math.min(finalY + hh, py));
         const dx = nearX - px;
         const dy = nearY - py;
         const dist = Math.hypot(dx, dy);
-        if (dist > rPx + 6) {
+        if (dist > rPx + 8) {
           const ux = dx / dist;
           const uy = dy / dist;
           leader = {
-            x1: px + ux * (rPx + 2.5),
-            y1: py + uy * (rPx + 2.5),
-            x2: nearX - ux * 3,
-            y2: nearY - uy * 3,
+            x1: px + ux * (rPx + 3),
+            y1: py + uy * (rPx + 3),
+            x2: nearX - ux * 3.5,
+            y2: nearY - uy * 3.5,
           };
         }
       }
@@ -346,7 +392,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       <g>
         {hasSchematicPorts && (
           <defs>
-            {/* 1. 通道描边遮罩：抠除示意圆内部，隐藏穿圆而过的端口端边 */}
             <mask id={polyStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="white" />
               {schematicPorts.map(({ port, px, py, r }) => (
@@ -360,13 +405,11 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               ))}
             </mask>
 
-            {/* 2. 示意圆描边遮罩：抠除通道多边形内部，在交界处留出缺口 */}
             <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="white" />
               <polygon points={pointsAttr} fill="black" />
             </mask>
 
-            {/* 3. 并集填充遮罩：通道与示意圆只叠一层半透明填充，避免重叠区域变深 */}
             <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="black" />
               <polygon points={pointsAttr} fill="white" />
@@ -383,7 +426,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </defs>
         )}
 
-        {/* 1. 填充层 */}
         <g style={{ pointerEvents: 'none' }}>
           {schematicPorts.map(({ port, px, py, r }) => (
             <circle
@@ -411,7 +453,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           )}
         </g>
 
-        {/* 2. 描边层 */}
         <polygon
           points={pointsAttr}
           fill="none"
@@ -434,7 +475,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           />
         ))}
 
-        {/* 3. 顶层 CAD 端口标注（无笨重灰框，自动避障 + 极细引线） */}
         {placedLabels.map(({ port, label, isOutlet, lx, ly, totalW, dotGap, leader }) => {
           const accent = isOutlet ? '#f97316' : '#0ea5e9';
           const startX = lx - totalW / 2;
@@ -449,7 +489,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                   stroke={accent}
                   strokeOpacity={0.55}
                   strokeWidth={1}
-                  strokeDasharray="2 2"
+                  strokeDasharray="4 3"
                 />
               )}
               <circle
@@ -687,18 +727,13 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       </div>
 
       {mode === 'preview' && onSwitchTo3D && (
-        <div className="canvas-mode-switch-astryx">
-          <SegmentedControl
-            value="2d"
-            onChange={(val) => {
-              if (val === '3d') onSwitchTo3D();
-            }}
-            label="预览维度切换"
-            size="sm"
-          >
-            <SegmentedControlItem value="2d" label="2D" />
-            <SegmentedControlItem value="3d" label="3D" />
-          </SegmentedControl>
+        <div className="canvas-mode-switch">
+          <button type="button" className="active">
+            2D
+          </button>
+          <button type="button" onClick={onSwitchTo3D}>
+            3D
+          </button>
         </div>
       )}
 

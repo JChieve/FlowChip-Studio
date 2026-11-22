@@ -32,11 +32,11 @@ In modular designs:
 - Keep all segments (inlets, junctions, arc, serpentine, outlet) at a uniform width with straight connections; ONLY use `taper` when the user explicitly requests a gradual expansion, contraction, or constriction.
 - For curved bends (`arc`), pass `length` (centerline arc length in um), `width`, and `angle_deg` (-270..270, |angle_deg| >= 1; positive turns left/CCW, negative turns right/CW). Ensure curvature radius `R = 180 * length / (pi * |angle_deg|) >= 0.6 * width`. Note that `arc` changes the channel heading for all subsequent segments.
 - For `side_inlet`, add extra inlets along the channel (`side='top'|'bottom'|'both'`, `width`, `branch_length`). Optional `branch_angle_deg` (30..150, default 90; >90 sweeps upstream for sheath-flow focusing). Use `port_diameter` (or separate `top_port_diameter` and `bottom_port_diameter` when `side='both'`) to set circular port diameters per branch.
-- Optional circular port reservoirs (exported directly into the closed DXF outline): pass `geometry.inlet_port_diameter` (inlet 1 / default for inlets), `geometry.dispersed_inlet_port_diameter` (optional separate diameter for inlet 2 in T/Y junctions), and `geometry.outlet_port_diameter` (outlet), all in um and each >= its connected channel width. Omit them if the user does not request circular reservoirs in the CAD.
+- Avoid placing a `side_inlet` tightly inside a same-side turn (`arc` or `serpentine`) where its port or branch can crowd adjacent bends or serpentine loops; when adjacent to a bend/serpentine, place `side` on the outer side or use `branch_angle_deg` around `110..135` to sweep outward/upstream and preserve fabrication/punching clearance (typically >= 500 um center-to-center or generous edge clearance when port reservoirs are used).
 - For `serpentine`, pass `corner_style="rounded"` for smooth curved bends or `corner_style="square"` for 90-degree sharp corners (default `"square"`). If the user asks for a serpentine channel without specifying square vs curved corners, ask via `ask_clarification` with options like `['平滑圆弧 (rounded)', '直角方角 (square)']`.
 Always merge dimensions from `history`, `confirmed_parent`, and the latest `request` before asking questions. Convert units to um automatically (1 mm = 1000 um, 1 cm = 10000 um). For `modular`, put `channel_height` and `segments` inside `geometry` and omit classic arm fields (`continuous_channel_width`, `outlet_width`, etc.).
 When critical dimensions or topology choices are missing, prefer calling `ask_clarification` with concise Chinese questions and practical default options (e.g. widths, heights, arc angle/length, serpentine corner style, uniform vs taper) instead of only asking in plain text.
-- Optional circular port reservoirs (exported directly into the closed DXF outline): pass `geometry.inlet_port_diameter` (inlet 1 / default for inlets), `geometry.dispersed_inlet_port_diameter` (optional separate diameter for inlet 2 in T/Y junctions), `geometry.outlet_port_diameter` (outlet), and/or `port_diameter` on `side_inlet` segments (all in um, each must be >= its connected channel width). Omit them if the user does not request circular port holes in the CAD.
+- Optional circular port reservoirs (exported directly into the closed DXF outline): pass `geometry.inlet_port_diameter` (inlet 1 / default for inlets), `geometry.dispersed_inlet_port_diameter` (optional separate diameter for inlet 2 in T/Y junctions), `geometry.outlet_port_diameter` (outlet), and/or `port_diameter` (`top_port_diameter` / `bottom_port_diameter` when `side='both'`) on `side_inlet` segments (all in um, each must be >= its connected channel width). Omit them if the user does not request circular port holes in the CAD.
 """
 
 
@@ -129,7 +129,7 @@ def propose(state: State):
                     steps_text = response.text.strip()
                     answer_text = (
                         steps_text + "\n\n---\n已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
-                    ) if steps_text else "已将画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
+                    ) if steps_text else "已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
                     return {"proposal": design.model_dump(mode="json"),
                             "answer": answer_text[:6000]}
             elif call["name"] == "ask_clarification":
