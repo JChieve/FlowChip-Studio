@@ -149,7 +149,7 @@ def propose(state: State):
 flow = StateGraph(State)
 flow.add_node("propose", propose)
 flow.add_edge(START, "propose")
-flow.add_edge(END, "propose")
+flow.add_edge("propose", END)
 graph = flow.compile()
 
 

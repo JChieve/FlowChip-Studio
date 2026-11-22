@@ -1,7 +1,25 @@
+@layer reset, theme, base, astryx-base, astryx-theme, components, utilities;
+
 @import "tailwindcss/theme.css" layer(theme);
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "@astryxdesign/theme-neutral/fonts.css";
+@import "@astryxdesign/theme-neutral/theme.css";
+@import "@astryxdesign/core/tailwind-theme.css";
 @import "tailwindcss/utilities.css" layer(utilities);
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* 保留中文字体回退栈，确保中文排版清晰自然 */
+@layer astryx-theme {
+  [data-astryx-theme="neutral"] {
+    --font-family-body: "Figtree", "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont,
+      "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-family-heading: "Figtree", "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont,
+      "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-family-code: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas, monospace;
+  }
+}
 
 /* Assistant UI 作用域基础重置，不影响外部 app.css 样式 */
 .aui-root {

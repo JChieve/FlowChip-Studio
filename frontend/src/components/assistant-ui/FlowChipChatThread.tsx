@@ -12,7 +12,6 @@ import {
   type ThreadMessageLike,
 } from '@assistant-ui/react';
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -21,6 +20,10 @@ import {
   Sliders,
   Sparkles,
 } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import {
   Design,
   ModelConfigPublic,
@@ -175,32 +178,16 @@ const LiveRunExtras: React.FC = () => {
       <ToolCallList items={liveTools} />
 
       {liveRun.error && (
-        <div
-          className="card"
-          style={{
-            padding: '12px 16px',
-            borderColor: 'var(--danger)',
-            background: 'var(--danger-soft)',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              color: 'var(--danger)',
-              fontWeight: 500,
-            }}
-          >
-            <AlertTriangle className="icon icon-sm" />
-            运行状态：{liveRun.error}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 4 }}>
-            {liveRun.error === 'SOLVER_NOT_CONFIGURED'
+        <Banner
+          status="error"
+          container="card"
+          title={`运行状态：${liveRun.error}`}
+          description={
+            liveRun.error === 'SOLVER_NOT_CONFIGURED'
               ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 MCP 生成的 CAD (geometry.dxf) 已就绪并可在右侧“文件”面板下载。'
-              : '请检查参数约束或稍后重试。'}
-          </div>
-        </div>
+              : '请检查参数约束或稍后重试。'
+          }
+        />
       )}
 
       {simConverged && liveMetrics && (
@@ -236,12 +223,15 @@ const LiveRunExtras: React.FC = () => {
       )}
 
       {liveJob?.output?.analysis && (
-        <div className="card" style={{ padding: '12px 16px' }}>
-          <div className="card-title" style={{ marginBottom: 6 }}>
-            AI 仿真结果解读（待复算验证）
+        <Card elevation="low" padding={4} className="rounded-xl">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-[13px] font-semibold text-[var(--text)]">
+              AI 仿真结果解读
+            </span>
+            <Badge variant="info" label="待复算验证" />
           </div>
           <MarkdownMessage content={liveJob.output.analysis} className="md-analysis" />
-        </div>
+        </Card>
       )}
     </div>
   );
@@ -360,15 +350,14 @@ const ThreadComposer: React.FC = () => {
         className="block max-h-48 min-h-[44px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[14px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)] disabled:opacity-60"
       />
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5">
-        <button
-          type="button"
-          className="chip"
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<Sliders className="h-3.5 w-3.5" />}
+          label="参数化建模"
           onClick={onOpenManualDesign}
-          title="使用结构化参数直接发起设计运行 (/design-runs)"
-        >
-          <Sliders className="icon" />
-          参数化建模
-        </button>
+          tooltip="使用结构化参数直接发起设计运行 (/design-runs)"
+        />
 
         {modelConfigs.length > 0 ? (
           <label className="chip composer-model-select" title="选择本次对话使用的 LLM 模型">
@@ -388,15 +377,14 @@ const ThreadComposer: React.FC = () => {
             </select>
           </label>
         ) : (
-          <button
-            type="button"
-            className="chip"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Cpu className="h-3.5 w-3.5" />}
+            label="配置模型 API"
             onClick={onOpenModelSettings}
-            title="配置通用大模型 API 接入"
-          >
-            <Cpu className="icon" />
-            配置模型 API
-          </button>
+            tooltip="配置通用大模型 API 接入"
+          />
         )}
 
         <div className="ml-auto flex items-center">

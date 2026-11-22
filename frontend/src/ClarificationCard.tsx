@@ -1,4 +1,8 @@
 import React, { useState } from 'react';
+import { Card } from '@astryxdesign/core/Card';
+import { Button } from '@astryxdesign/core/Button';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Check, Sparkles } from 'lucide-react';
 
 export interface ClarificationItem {
   id: string;
@@ -60,110 +64,97 @@ export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubm
   };
 
   const isLocked = disabled || submitted;
+  const hasAnySelection =
+    questions.some((q) => Boolean((custom[q.id] || '').trim() || selected[q.id])) ||
+    Boolean(extraNote.trim());
 
   return (
-    <div
-      style={{
-        marginTop: 12,
-        padding: 14,
-        borderRadius: 10,
-        border: '1px solid #d0d7de',
-        background: '#f8fafc',
-      }}
+    <Card
+      elevation="low"
+      padding={4}
+      className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
     >
-      {questions.map((q) => (
-        <div key={q.id} style={{ marginBottom: 12 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6, color: '#1f2328' }}>
-            {q.label}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-            {(q.options || []).map((opt) => {
-              const active = selected[q.id] === opt && !(custom[q.id] || '').trim();
-              return (
-                <button
-                  key={opt}
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => {
-                    setSelected((prev) => ({ ...prev, [q.id]: opt }));
-                    setCustom((prev) => ({ ...prev, [q.id]: '' }));
-                  }}
-                  style={{
-                    padding: '4px 10px',
-                    fontSize: 12,
-                    borderRadius: 6,
-                    cursor: isLocked ? 'not-allowed' : 'pointer',
-                    border: active ? '1px solid #2563eb' : '1px solid #cbd5e1',
-                    background: active ? '#eff6ff' : '#ffffff',
-                    color: active ? '#1d4ed8' : '#334155',
-                    fontWeight: active ? 600 : 400,
-                  }}
-                >
-                  {opt}
-                </button>
-              );
-            })}
-            <input
-              type="text"
-              disabled={isLocked}
-              value={custom[q.id] || ''}
-              placeholder={q.unit ? `${q.placeholder || '自定义'} (${q.unit})` : q.placeholder || '自定义输入'}
-              onChange={(e) => {
-                const val = e.target.value;
-                setCustom((prev) => ({ ...prev, [q.id]: val }));
-                if (val.trim()) {
-                  setSelected((prev) => ({ ...prev, [q.id]: '' }));
-                }
-              }}
-              style={{
-                width: 130,
-                padding: '4px 8px',
-                fontSize: 12,
-                borderRadius: 6,
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-              }}
-            />
-          </div>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span>补充设计参数</span>
         </div>
-      ))}
+        <Badge
+          variant={submitted ? 'success' : 'info'}
+          label={submitted ? '已提交' : `${questions.length} 项待确认`}
+        />
+      </div>
 
-      <div style={{ marginTop: 8, marginBottom: 10 }}>
+      <div className="space-y-3.5">
+        {questions.map((q) => (
+          <div key={q.id}>
+            <div className="mb-1.5 text-[12.5px] font-medium text-[var(--text-2)]">
+              {q.label}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(q.options || []).map((opt) => {
+                const active = selected[q.id] === opt && !(custom[q.id] || '').trim();
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    disabled={isLocked}
+                    onClick={() => {
+                      setSelected((prev) => ({ ...prev, [q.id]: opt }));
+                      setCustom((prev) => ({ ...prev, [q.id]: '' }));
+                    }}
+                    className={`inline-flex h-7 items-center rounded-lg border px-2.5 text-[12px] transition-all ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)] shadow-xs'
+                        : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--text-3)] hover:text-[var(--text)]'
+                    } ${isLocked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                  >
+                    {opt}
+                  </button>
+                );
+              })}
+              <input
+                type="text"
+                disabled={isLocked}
+                value={custom[q.id] || ''}
+                placeholder={
+                  q.unit ? `${q.placeholder || '自定义'} (${q.unit})` : q.placeholder || '自定义输入'
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustom((prev) => ({ ...prev, [q.id]: val }));
+                  if (val.trim()) {
+                    setSelected((prev) => ({ ...prev, [q.id]: '' }));
+                  }
+                }}
+                className="h-7 w-36 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-[12px] text-[var(--text)] outline-none transition-colors placeholder:text-[var(--text-3)] focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3.5">
         <input
           type="text"
           disabled={isLocked}
           value={extraNote}
-          placeholder="可选：补充其他自然语言要求（或直接在页面底部自由打字回复）"
+          placeholder="可选：补充其他自然语言要求（或直接在底部自由输入）"
           onChange={(e) => setExtraNote(e.target.value)}
-          style={{
-            width: '100%',
-            boxSizing: 'border-box',
-            padding: '6px 10px',
-            fontSize: 12,
-            borderRadius: 6,
-            border: '1px solid #cbd5e1',
-            background: '#ffffff',
-          }}
+          className="h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-[12.5px] text-[var(--text)] outline-none transition-colors placeholder:text-[var(--text-3)] focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
         />
       </div>
 
-      <button
-        type="button"
-        disabled={isLocked}
-        onClick={handleConfirm}
-        style={{
-          padding: '6px 14px',
-          fontSize: 13,
-          fontWeight: 600,
-          borderRadius: 6,
-          border: 'none',
-          background: isLocked ? '#94a3b8' : '#2563eb',
-          color: '#ffffff',
-          cursor: isLocked ? 'not-allowed' : 'pointer',
-        }}
-      >
-        {submitted ? '已提交补充参数' : '确认补充参数'}
-      </button>
-    </div>
+      <div className="mt-3.5 flex items-center justify-end gap-2">
+        <Button
+          variant={submitted ? 'secondary' : 'primary'}
+          size="sm"
+          isDisabled={isLocked || !hasAnySelection}
+          icon={submitted ? <Check className="h-3.5 w-3.5" /> : undefined}
+          label={submitted ? '已提交补充参数' : '确认补充参数'}
+          onClick={handleConfirm}
+        />
+      </div>
+    </Card>
   );
 };
