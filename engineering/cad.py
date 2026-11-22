@@ -30,7 +30,7 @@ def export_freecad(target: Path):
 
 
 def _point(dx: float, dy: float, distance: float, side: float) -> tuple[float, float]:
-    return (dx * distance - dy * side, dy * distance + dx * side)
+    return dx * distance - dy * side, dy * distance + dx * side
 
 
 def _local_to_global(
@@ -38,7 +38,7 @@ def _local_to_global(
 ) -> tuple[float, float]:
     cos_h = math.cos(heading)
     sin_h = math.sin(heading)
-    return (x0 + lx * cos_h - ly * sin_h, y0 + lx * sin_h + ly * cos_h)
+    return x0 + lx * cos_h - ly * sin_h, y0 + lx * sin_h + ly * cos_h
 
 
 def _local_poly(
@@ -210,8 +210,18 @@ def _attach_port_reservoirs(
                     )
 
     merged = unary_union(all_polys)
-    if merged.geom_type != "Polygon" or not merged.is_valid or merged.area <= 0 or merged.interiors:
-        raise ValueError("Layout with port reservoirs did not produce a single valid flow domain")
+    if merged.geom_type != "Polygon":
+        raise ValueError(
+            f"Layout split into {merged.geom_type} instead of a single connected channel; "
+            "check segment alignment or use a classic template (straight/T_junction/Y_junction)"
+        )
+    if merged.interiors:
+        raise ValueError(
+            "Layout self-intersected and created an enclosed hole/loop; "
+            "adjust branch_angle_deg, arc angle/length, or serpentine spacing so channels and ports do not loop back"
+        )
+    if not merged.is_valid or merged.area <= 0:
+        raise ValueError("Layout produced an invalid polygon; check channel widths, lengths, and port diameters")
     return merged
 
 
@@ -396,11 +406,10 @@ def _modular_layout(design: Design):
         if polys and not math.isclose(last_w, curr_start_w, rel_tol=0.0, abs_tol=1e-6):
             narrow_w = min(last_w, curr_start_w)
             pen = min(0.05, 0.05 * narrow_w)
-            lx0, lx1 = (0.0, pen) if curr_start_w > last_w else (-pen, 0.0)
             nw2 = narrow_w / 2.0
             add_poly(
                 _local_poly(x_cur, y_cur, heading, [
-                    (lx0, -nw2), (lx1, -nw2), (lx1, nw2), (lx0, nw2),
+                    (-pen, -nw2), (pen, -nw2), (pen, nw2), (-pen, nw2),
                 ]),
                 seg_idx,
                 "main",
