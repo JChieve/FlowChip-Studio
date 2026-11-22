@@ -291,19 +291,32 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         chipGroup.add(pdmsEdges);
       }
 
-      // 3. Port Punch Reservoirs & Glowing Collar Rings
-      const portRadius = Math.max(0.11, Math.min(0.24, Math.sqrt(normW * normD) * 0.038));
+      // 3. Port Punch Reservoirs & Glowing Collar Rings (1:1 synced with physical port diameters)
+      const defaultPortRadius = Math.max(0.11, Math.min(0.24, Math.sqrt(normW * normD) * 0.038));
       const portHeight = showPdms ? pdmsTopH + 0.04 : chHeight + 0.16;
 
       for (const port of previewData.ports) {
-        const px = (port.center_um[0] - cx) * scale;
-        const pz = -(port.center_um[1] - cy) * scale;
-        const isOutlet = port.name === 'outlet';
+        const hasRealReservoir = Boolean(
+          port.port_diameter_um && port.port_diameter_um > 0 && port.reservoir_center_um
+        );
+        const anchor = hasRealReservoir ? port.reservoir_center_um! : port.center_um;
+        const px = (anchor[0] - cx) * scale;
+        const pz = -(anchor[1] - cy) * scale;
+
+        const portRadius = hasRealReservoir
+          ? (port.port_diameter_um! / 2) * scale
+          : defaultPortRadius;
+        const colRadius = hasRealReservoir ? portRadius : portRadius * 0.78;
+        const sleeveRadius = hasRealReservoir ? portRadius + 0.015 : portRadius;
+
+        const colStartY = hasRealReservoir ? glassBaseH + chHeight : glassBaseH;
+        const colHeight = Math.max(0.04, glassBaseH + portHeight - colStartY);
+        const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
         const portColor = isOutlet ? 0xfb923c : 0x38bdf8;
         const portEmissive = isOutlet ? 0xea580c : 0x0284c7;
 
         // Vertical fluid reservoir column
-        const colGeom = new THREE.CylinderGeometry(portRadius * 0.78, portRadius * 0.78, portHeight, 24);
+        const colGeom = new THREE.CylinderGeometry(colRadius, colRadius, colHeight, 48);
         geometries.push(colGeom);
         const colMat = new THREE.MeshPhysicalMaterial({
           color: portColor,
@@ -317,12 +330,19 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         });
         materials.push(colMat);
         const colMesh = new THREE.Mesh(colGeom, colMat);
-        colMesh.position.set(px, glassBaseH + portHeight / 2, pz);
+        colMesh.position.set(px, colStartY + colHeight / 2, pz);
         chipGroup.add(colMesh);
 
         // Outer glass punch bore sleeve
         if (showPdms && !wireframe) {
-          const sleeveGeom = new THREE.CylinderGeometry(portRadius, portRadius, portHeight, 24, 1, true);
+          const sleeveGeom = new THREE.CylinderGeometry(
+            sleeveRadius,
+            sleeveRadius,
+            portHeight,
+            48,
+            1,
+            true
+          );
           geometries.push(sleeveGeom);
           const sleeveMat = new THREE.MeshPhysicalMaterial({
             color: 0xe0f2fe,
@@ -338,8 +358,11 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
           chipGroup.add(sleeve);
         }
 
-        // Top luminous halo ring
-        const ringGeom = new THREE.RingGeometry(portRadius * 0.85, portRadius * 1.28, 32);
+        // Top luminous halo ring (clamped thickness so large ports stay crisp)
+        const ringThickness = Math.max(0.035, Math.min(0.085, portRadius * 0.22));
+        const ringInner = Math.max(0.02, colRadius - ringThickness * 0.25);
+        const ringOuter = colRadius + ringThickness * 0.75;
+        const ringGeom = new THREE.RingGeometry(ringInner, ringOuter, 48);
         ringGeom.rotateX(-Math.PI / 2);
         geometries.push(ringGeom);
         const ringMat = new THREE.MeshBasicMaterial({
@@ -367,8 +390,8 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       const t = clock.getElapsedTime();
       for (let i = 0; i < pulseRings.length; i++) {
         const ring = pulseRings[i];
-        const s = 1 + 0.08 * Math.sin(t * 2.4 + i * 1.2);
-        ring.scale.set(s, s, 1);
+        const s = 1 + 0.05 * Math.sin(t * 2.4 + i * 1.2);
+        ring.scale.set(s, 1, s);
       }
       controls.update();
       renderer.render(scene, camera);

@@ -27,6 +27,43 @@ interface ChipCanvasProps {
   onSwitchTo3D?: () => void;
 }
 
+function estimateTextWidth(text: string): number {
+  let width = 0;
+  for (const ch of Array.from(text)) {
+    width += /[\u3000-\u9fff]/.test(ch) ? 10.5 : 6.2;
+  }
+  return width;
+}
+
+function sampleOutlinePoints(pts: [number, number][], stepPx = 9): [number, number][] {
+  const samples: [number, number][] = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % n];
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const steps = Math.max(1, Math.ceil(len / stepPx));
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      samples.push([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t]);
+    }
+  }
+  return samples;
+}
+
+function distPointToBox(
+  qx: number,
+  qy: number,
+  bx: number,
+  by: number,
+  hw: number,
+  hh: number
+): number {
+  const dx = Math.max(0, Math.abs(qx - bx) - hw);
+  const dy = Math.max(0, Math.abs(qy - by) - hh);
+  return Math.hypot(dx, dy);
+}
+
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   mode,
   design,
@@ -140,34 +177,169 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const spanY = Math.max(maxY - minY, 100);
 
     const targetW = 440;
-    const targetH = 220;
+    const targetH = 188;
+    const centerX = 300;
+    const centerY = 158;
     const scale = Math.min(targetW / spanX, targetH / spanY);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
 
     const mapPt = (x: number, yUm: number): [number, number] => {
       const y = -yUm;
-      return [300 + (x - cx) * scale, 185 + (y - cy) * scale];
+      return [centerX + (x - cx) * scale, centerY + (y - cy) * scale];
     };
 
-    const pointsAttr = pts
-      .map(([x, y]) => {
-        const [sx, sy] = mapPt(x, y);
-        return `${sx.toFixed(1)},${sy.toFixed(1)}`;
-      })
+    const mappedPts = pts.map(([x, y]) => mapPt(x, y));
+    const pointsAttr = mappedPts
+      .map(([sx, sy]) => `${sx.toFixed(1)},${sy.toFixed(1)}`)
       .join(' ');
 
     const dimText = isModular
       ? `总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`
       : `${totalLen} μm · W=${cw}/${ow} μm`;
+    const dimPillW = Math.max(140, estimateTextWidth(dimText) + 22);
+    const dimY = 314;
 
-    const reservoirR = 20;
-    // 仅对后端未合并真实圆形储液池的端口绘制前端示意圆
-    const schematicPorts = previewData.ports.filter((p) => !p.port_diameter_um);
+    const getSchematicRadius = (port: PreviewData['ports'][number]) => {
+      const portWUm = h > 0 && port.area_um2 > 0 ? port.area_um2 / h : cw;
+      const halfWPx = (portWUm / 2) * scale;
+      return Math.max(7, Math.min(18, Math.max(halfWPx + 2.5, halfWPx * 1.35)));
+    };
+
+    const schematicPorts = previewData.ports
+      .filter((p) => !p.port_diameter_um)
+      .map((port) => {
+        const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+        return { port, px, py, r: getSchematicRadius(port) };
+      });
     const hasSchematicPorts = schematicPorts.length > 0;
     const polyStrokeMaskId = `poly-stroke-mask-${safeId}`;
     const portStrokeMaskId = `port-stroke-mask-${safeId}`;
     const fillMaskId = `union-fill-mask-${safeId}`;
+
+    // 采集流道轮廓点和端口圆用于标签自动避障
+    const outlineSamples = sampleOutlinePoints(mappedPts, 9);
+    const portCircles = previewData.ports.map((port) => {
+      const hasReal = Boolean(port.port_diameter_um && port.reservoir_center_um);
+      const anchor = hasReal ? port.reservoir_center_um! : port.center_um;
+      const [px, py] = mapPt(anchor[0], anchor[1]);
+      const rPx = hasReal ? (port.port_diameter_um! / 2) * scale : getSchematicRadius(port);
+      return { port, px, py, rPx };
+    });
+
+    const placedBoxes: Array<{ x: number; y: number; hw: number; hh: number }> = [];
+    const angleOffsetsDeg = [0, 35, -35, 70, -70, 105, -105, 140, -140, 180];
+    const radialPads = [9, 20, 34];
+
+    const placedLabels = portCircles.map(({ port, px, py, rPx }) => {
+      const baseLabel = getPortLabel(port.name);
+      const label = port.port_diameter_um
+        ? `${baseLabel} Ø${port.port_diameter_um}`
+        : baseLabel;
+      const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+      const dotGap = 9;
+      const textW = estimateTextWidth(label);
+      const totalW = dotGap + textW;
+      const hw = totalW / 2 + 3;
+      const hh = 7.5;
+
+      const nx = port.normal?.[0] ?? 0;
+      const ny = port.normal?.[1] ?? 0;
+      const nLen = Math.hypot(nx, ny);
+      const snx = nLen > 1e-6 ? nx / nLen : 0;
+      const sny = nLen > 1e-6 ? -ny / nLen : 1; // SVG Y 轴向下
+      const baseAngle = Math.atan2(sny, snx);
+
+      let best = { lx: px, ly: py + rPx + 14, score: Number.POSITIVE_INFINITY };
+
+      for (let tier = 0; tier < radialPads.length; tier++) {
+        const pad = radialPads[tier];
+        for (const deg of angleOffsetsDeg) {
+          const ang = baseAngle + (deg * Math.PI) / 180;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const lx = px + ca * (rPx + pad + hw * Math.abs(ca) * 0.9);
+          const ly = py + sa * (rPx + pad + hh * Math.abs(sa) * 0.9);
+
+          let score = tier * 24 + (Math.abs(deg) / 180) * 26;
+
+          // 画布安全边距约束（避开顶部徽章、底部总尺寸线与浮动工具栏）
+          if (lx - hw < 10 || lx + hw > 590 || ly - hh < 42 || ly + hh > 296) {
+            score += 2000;
+          }
+
+          // 避让流道多边形边
+          for (let i = 0; i < outlineSamples.length; i++) {
+            const [sx, sy] = outlineSamples[i];
+            const d = distPointToBox(sx, sy, lx, ly, hw, hh);
+            if (d === 0) {
+              score += 1200;
+            } else if (d < 8) {
+              score += (8 - d) * 38;
+            }
+          }
+
+          // 避让所有端口圆
+          for (let i = 0; i < portCircles.length; i++) {
+            const c = portCircles[i];
+            const d = distPointToBox(c.px, c.py, lx, ly, hw, hh) - c.rPx;
+            if (d < 0) {
+              score += 1500;
+            } else if (d < 6) {
+              score += (6 - d) * 90;
+            }
+          }
+
+          // 避让已摆放的其他端口标签
+          for (let i = 0; i < placedBoxes.length; i++) {
+            const b = placedBoxes[i];
+            if (Math.abs(lx - b.x) < hw + b.hw + 6 && Math.abs(ly - b.y) < hh + b.hh + 6) {
+              score += 1800;
+            }
+          }
+
+          if (score < best.score) {
+            best = { lx, ly, score };
+          }
+        }
+      }
+
+      const finalX = Math.max(hw + 8, Math.min(600 - hw - 8, best.lx));
+      const finalY = Math.max(44, Math.min(294, best.ly));
+      placedBoxes.push({ x: finalX, y: finalY, hw, hh });
+
+      // 若标签被避障推离端口圆较远，补一条极细引线指示归属
+      const gapToCircle = distPointToBox(px, py, finalX, finalY, hw, hh) - rPx;
+      let leader: { x1: number; y1: number; x2: number; y2: number } | null = null;
+      if (gapToCircle > 13) {
+        const nearX = Math.max(finalX - hw, Math.min(finalX + hw, px));
+        const nearY = Math.max(finalY - hh, Math.min(finalY + hh, py));
+        const dx = nearX - px;
+        const dy = nearY - py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > rPx + 6) {
+          const ux = dx / dist;
+          const uy = dy / dist;
+          leader = {
+            x1: px + ux * (rPx + 2.5),
+            y1: py + uy * (rPx + 2.5),
+            x2: nearX - ux * 3,
+            y2: nearY - uy * 3,
+          };
+        }
+      }
+
+      return {
+        port,
+        label,
+        isOutlet,
+        lx: finalX,
+        ly: finalY,
+        totalW,
+        dotGap,
+        leader,
+      };
+    });
 
     return (
       <g>
@@ -176,18 +348,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             {/* 1. 通道描边遮罩：抠除示意圆内部，隐藏穿圆而过的端口端边 */}
             <mask id={polyStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="white" />
-              {schematicPorts.map((port) => {
-                const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-                return (
-                  <circle
-                    key={`cut-poly-${port.name}`}
-                    cx={px}
-                    cy={py}
-                    r={Math.max(0, reservoirR - 0.5)}
-                    fill="black"
-                  />
-                );
-              })}
+              {schematicPorts.map(({ port, px, py, r }) => (
+                <circle
+                  key={`cut-poly-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={Math.max(0, r - 0.5)}
+                  fill="black"
+                />
+              ))}
             </mask>
 
             {/* 2. 示意圆描边遮罩：抠除通道多边形内部，在交界处留出缺口 */}
@@ -200,37 +369,31 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="black" />
               <polygon points={pointsAttr} fill="white" />
-              {schematicPorts.map((port) => {
-                const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-                return (
-                  <circle
-                    key={`fill-mask-${port.name}`}
-                    cx={px}
-                    cy={py}
-                    r={reservoirR}
-                    fill="white"
-                  />
-                );
-              })}
+              {schematicPorts.map(({ port, px, py, r }) => (
+                <circle
+                  key={`fill-mask-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={r}
+                  fill="white"
+                />
+              ))}
             </mask>
           </defs>
         )}
 
         {/* 1. 填充层 */}
         <g style={{ pointerEvents: 'none' }}>
-          {schematicPorts.map((port) => {
-            const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-            return (
-              <circle
-                key={`bg-${port.name}`}
-                cx={px}
-                cy={py}
-                r={reservoirR}
-                fill="var(--surface-2)"
-                stroke="none"
-              />
-            );
-          })}
+          {schematicPorts.map(({ port, px, py, r }) => (
+            <circle
+              key={`bg-${port.name}`}
+              cx={px}
+              cy={py}
+              r={r}
+              fill="var(--surface-2)"
+              stroke="none"
+            />
+          ))}
           <polygon points={pointsAttr} fill="var(--surface-2)" stroke="none" />
           {hasSchematicPorts ? (
             <rect
@@ -256,52 +419,77 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           vectorEffect="non-scaling-stroke"
           mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
         />
-        {schematicPorts.map((port) => {
-          const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-          return (
-            <circle
-              key={`ring-${port.name}`}
-              cx={px}
-              cy={py}
-              r={reservoirR}
-              fill="none"
-              stroke="var(--channel-stroke)"
-              strokeWidth={1.5}
-              vectorEffect="non-scaling-stroke"
-              mask={`url(#${portStrokeMaskId})`}
-            />
-          );
-        })}
+        {schematicPorts.map(({ port, px, py, r }) => (
+          <circle
+            key={`ring-${port.name}`}
+            cx={px}
+            cy={py}
+            r={r}
+            fill="none"
+            stroke="var(--channel-stroke)"
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+            mask={`url(#${portStrokeMaskId})`}
+          />
+        ))}
 
-        {/* 3. 顶层端口标签 */}
-        {previewData.ports.map((port) => {
-          const hasRealReservoir = Boolean(port.port_diameter_um && port.reservoir_center_um);
-          const anchor = hasRealReservoir ? port.reservoir_center_um! : port.center_um;
-          const [px, py] = mapPt(anchor[0], anchor[1]);
-          const baseLabel = getPortLabel(port.name);
-          const label = port.port_diameter_um
-            ? `${baseLabel} (Ø${port.port_diameter_um} μm)`
-            : baseLabel;
-          const rPx = hasRealReservoir ? (port.port_diameter_um! / 2) * scale : reservoirR;
-          const offsetY = port.normal[1] > 0.3 ? -(rPx + 8) : rPx + 14;
+        {/* 3. 顶层 CAD 端口标注（无笨重灰框，自动避障 + 极细引线） */}
+        {placedLabels.map(({ port, label, isOutlet, lx, ly, totalW, dotGap, leader }) => {
+          const accent = isOutlet ? '#f97316' : '#0ea5e9';
+          const startX = lx - totalW / 2;
           return (
-            <text
-              key={`lbl-${port.name}`}
-              className="lbl-text"
-              x={px}
-              y={Math.max(16, Math.min(368, py + offsetY))}
-              textAnchor="middle"
-            >
-              {label}
-            </text>
+            <g key={`lbl-${port.name}`} style={{ pointerEvents: 'none' }}>
+              {leader && (
+                <line
+                  x1={leader.x1}
+                  y1={leader.y1}
+                  x2={leader.x2}
+                  y2={leader.y2}
+                  stroke={accent}
+                  strokeOpacity={0.55}
+                  strokeWidth={1}
+                  strokeDasharray="2 2"
+                />
+              )}
+              <circle
+                cx={startX + 2.8}
+                cy={ly}
+                r={2.6}
+                fill={accent}
+                stroke="var(--surface-2)"
+                strokeWidth={1.5}
+              />
+              <text
+                className="lbl-text"
+                x={startX + dotGap}
+                y={ly}
+                textAnchor="start"
+                dominantBaseline="central"
+              >
+                {label}
+              </text>
+            </g>
           );
         })}
 
         {showDims && (
           <g className="dim">
-            <line className="dim-line" x1={80} y1={315} x2={520} y2={315} />
-            <rect x={210} y={305} width={180} height={18} rx={4} fill="var(--surface-2)" />
-            <text className="dim-text" x={300} y={318} textAnchor="middle">
+            <line className="dim-line" x1={80} y1={dimY} x2={520} y2={dimY} />
+            <rect
+              x={300 - dimPillW / 2}
+              y={dimY - 10}
+              width={dimPillW}
+              height={20}
+              rx={4}
+              fill="var(--surface-2)"
+            />
+            <text
+              className="dim-text"
+              x={300}
+              y={dimY}
+              textAnchor="middle"
+              dominantBaseline="central"
+            >
               {dimText}
             </text>
           </g>
