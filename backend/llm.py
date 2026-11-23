@@ -38,8 +38,8 @@ class ModelConfig(Strict):
     base_url: str | None = Field(default=None, max_length=2000)
     api_key: SecretStr | None = None
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
-    max_tokens: int = Field(default=2000, ge=1, le=131072)
-    timeout: float = Field(default=45, ge=1, le=300, allow_inf_nan=False)
+    max_tokens: int = Field(default=4096, ge=1, le=131072)
+    timeout: float = Field(default=180, ge=1, le=600, allow_inf_nan=False)
     max_retries: int = Field(default=1, ge=0, le=3)
 
     @model_validator(mode="after")
@@ -156,6 +156,10 @@ def create_model(config=None):
     if not config:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
     options = {key: config[key] for key in ("model", "base_url", "timeout", "max_retries", "max_tokens")}
+    min_timeout = float(os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT", "180"))
+    min_max_tokens = int(os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", "4096"))
+    options["timeout"] = max(float(options.get("timeout") or 0), min_timeout)
+    options["max_tokens"] = max(int(options.get("max_tokens") or 0), min_max_tokens)
     options["api_key"] = config["api_key"] or "ollama"
     if config.get("temperature") is not None:
         options["temperature"] = config["temperature"]
@@ -172,13 +176,24 @@ def error_code(exc):
     """Return stable errors without reflecting upstream messages or credentials."""
     status = getattr(exc, "status_code", None)
     if status is None and getattr(exc, "response", None) is not None:
-        status = exc.response.status_code
+        status = getattr(exc.response, "status_code", None)
+    exc_name = type(exc).__name__
+    exc_mod = type(exc).__module__ or ""
+
     if status in {401, 403}:
         return "MODEL_AUTH_FAILED"
     if status == 429:
         return "MODEL_RATE_LIMITED"
     if status == 404:
         return "MODEL_OR_ENDPOINT_NOT_FOUND"
-    if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
+    if status in {400, 422}:
+        return "MODEL_BAD_REQUEST"
+    if isinstance(status, int) and status >= 500:
+        return "MODEL_UPSTREAM_ERROR"
+    if isinstance(exc, TimeoutError) or "Timeout" in exc_name:
         return "MODEL_TIMEOUT"
-    return "MODEL_REQUEST_FAILED"
+    if isinstance(exc, ConnectionError) or "Connect" in exc_name or "Connection" in exc_name:
+        return "MODEL_CONNECTION_ERROR"
+    if exc_mod.startswith(("openai", "anthropic", "httpx", "httpcore", "urllib3")):
+        return "MODEL_REQUEST_FAILED"
+    return "INTERNAL_ERROR"

@@ -9,7 +9,7 @@ import {
   Orbit,
   Eye,
 } from 'lucide-react';
-import { Design, PreviewData } from '../types';
+import { Design, PreviewData, PreviewShape } from '../types';
 
 export interface ChipCanvas3DProps {
   design: Design;
@@ -34,6 +34,29 @@ function createRoundedRectShape(width: number, height: number, radius: number): 
   s.lineTo(-hw, -hh + r);
   s.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
   return s;
+}
+
+function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[] {
+  if (!previewData) return [];
+  if (Array.isArray(previewData.shapes) && previewData.shapes.length > 0) {
+    return previewData.shapes
+      .filter((s) => Array.isArray(s?.exterior) && s.exterior.length >= 3)
+      .map((s) => ({
+        exterior: s.exterior,
+        holes: Array.isArray(s.holes)
+          ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
+          : [],
+      }));
+  }
+  if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
+    return previewData.outlines
+      .filter((poly) => Array.isArray(poly) && poly.length >= 3)
+      .map((exterior) => ({ exterior, holes: [] }));
+  }
+  if (Array.isArray(previewData.outline) && previewData.outline.length >= 3) {
+    return [{ exterior: previewData.outline, holes: [] }];
+  }
+  return [];
 }
 
 export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
@@ -61,6 +84,10 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
   }, [autoRotate]);
 
   const hUm = design.geometry.channel_height || 50;
+  const isBlocks = String(design.chip_type) === 'blocks';
+  const normalizedShapes = normalizePreviewShapes(previewData);
+  const outlineCount = normalizedShapes.length;
+  const holeCount = normalizedShapes.reduce((acc, s) => acc + s.holes.length, 0);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -69,7 +96,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     const width = Math.max(container.clientWidth, 300);
     const height = Math.max(container.clientHeight, 260);
 
-    // Scene & Renderer
     const scene = new THREE.Scene();
 
     const renderer = new THREE.WebGLRenderer({
@@ -85,12 +111,10 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Studio glass environment for crisp refractions & specular highlights
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
 
-    // Camera & OrbitControls
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 100);
     camera.position.set(5.4, 4.4, 5.8);
     cameraRef.current = camera;
@@ -105,7 +129,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     controls.autoRotateSpeed = 1.1;
     controlsRef.current = controls;
 
-    // High-tech studio lights
     const ambient = new THREE.AmbientLight(0xcbe8ff, 0.45);
     scene.add(ambient);
 
@@ -121,24 +144,33 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     accentPoint.position.set(0, 2.8, 0);
     scene.add(accentPoint);
 
-    // Optical bench reference grid
     const grid = new THREE.GridHelper(14, 28, 0x1e3a5f, 0x0f2238);
     grid.position.y = -0.02;
     scene.add(grid);
 
-    // Track disposable resources
     const geometries: THREE.BufferGeometry[] = [];
     const materials: THREE.Material[] = [];
     const pulseRings: THREE.Mesh[] = [];
 
-    const pts = previewData?.outline;
-    if (pts && pts.length >= 3) {
-      const xs = pts.map((p) => p[0]);
-      const ys = pts.map((p) => p[1]);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
+    const serverShapes = normalizePreviewShapes(previewData);
+
+    if (serverShapes.length > 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      let totalHoles = 0;
+
+      for (const s of serverShapes) {
+        totalHoles += s.holes.length;
+        for (const [x, y] of s.exterior) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+
       const spanX = Math.max(maxX - minX, 100);
       const spanY = Math.max(maxY - minY, 100);
       const cx = (minX + maxX) / 2;
@@ -156,24 +188,39 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       const chipGroup = new THREE.Group();
       scene.add(chipGroup);
 
-      // 1. Extruded Microchannel Fluid Body
-      const channelShape = new THREE.Shape();
-      pts.forEach(([x, y], idx) => {
-        const sx = (x - cx) * scale;
-        const sy = (y - cy) * scale;
-        if (idx === 0) channelShape.moveTo(sx, sy);
-        else channelShape.lineTo(sx, sy);
-      });
-      channelShape.closePath();
+      // 1. Extruded Microchannel Fluid Bodies (with interior holes / pillars / closed loops)
+      const channelShapes: THREE.Shape[] = serverShapes.map((s) => {
+        const shape = new THREE.Shape();
+        s.exterior.forEach(([x, y], idx) => {
+          const sx = (x - cx) * scale;
+          const sy = (y - cy) * scale;
+          if (idx === 0) shape.moveTo(sx, sy);
+          else shape.lineTo(sx, sy);
+        });
+        shape.closePath();
 
-      const chGeom = new THREE.ExtrudeGeometry(channelShape, {
-        depth: chHeight,
-        bevelEnabled: true,
-        bevelThickness: Math.min(0.012, chHeight * 0.08),
-        bevelSize: Math.min(0.012, chHeight * 0.08),
-        bevelSegments: 2,
+        for (const holeRing of s.holes) {
+          const holePath = new THREE.Path();
+          holeRing.forEach(([x, y], idx) => {
+            const sx = (x - cx) * scale;
+            const sy = (y - cy) * scale;
+            if (idx === 0) holePath.moveTo(sx, sy);
+            else holePath.lineTo(sx, sy);
+          });
+          holePath.closePath();
+          shape.holes.push(holePath);
+        }
+        return shape;
       });
-      // Rotate so 2D (X, Y) lies on XZ plane and extrusion goes +Y
+
+      const enableBevel = !isBlocks && serverShapes.length === 1 && totalHoles === 0;
+      const chGeom = new THREE.ExtrudeGeometry(channelShapes, {
+        depth: chHeight,
+        bevelEnabled: enableBevel,
+        bevelThickness: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
+        bevelSize: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
+        bevelSegments: enableBevel ? 2 : 0,
+      });
       chGeom.rotateX(-Math.PI / 2);
       geometries.push(chGeom);
 
@@ -195,13 +242,13 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       chMesh.position.y = glassBaseH;
       chipGroup.add(chMesh);
 
-      // Crisp luminous edges on microchannel
-      const chEdgesGeom = new THREE.EdgesGeometry(chGeom, 18);
+      const edgeAngle = totalHoles > 20 ? 32 : 18;
+      const chEdgesGeom = new THREE.EdgesGeometry(chGeom, edgeAngle);
       geometries.push(chEdgesGeom);
       const chEdgesMat = new THREE.LineBasicMaterial({
         color: 0x7dd3fc,
         transparent: true,
-        opacity: 0.78,
+        opacity: totalHoles > 40 ? 0.55 : 0.78,
       });
       materials.push(chEdgesMat);
       const chEdges = new THREE.LineSegments(chEdgesGeom, chEdgesMat);
@@ -216,7 +263,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         const slabD = normD + padD * 2;
         const slabShape = createRoundedRectShape(slabW, slabD, 0.24);
 
-        // Optical borosilicate glass base slide
         const baseGeom = new THREE.ExtrudeGeometry(slabShape, {
           depth: glassBaseH,
           bevelEnabled: true,
@@ -246,7 +292,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         baseMesh.position.y = 0;
         chipGroup.add(baseMesh);
 
-        // Transparent PDMS top block (IOR = 1.43)
         const pdmsGeom = new THREE.ExtrudeGeometry(slabShape, {
           depth: pdmsTopH,
           bevelEnabled: true,
@@ -277,7 +322,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         pdmsMesh.position.y = glassBaseH;
         chipGroup.add(pdmsMesh);
 
-        // Crystal rim outline on PDMS block
         const pdmsEdgeGeom = new THREE.EdgesGeometry(pdmsGeom, 25);
         geometries.push(pdmsEdgeGeom);
         const pdmsEdgeMat = new THREE.LineBasicMaterial({
@@ -292,63 +336,107 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       }
 
       // 3. Port Punch Reservoirs & Glowing Collar Rings
-      const portRadius = Math.max(0.11, Math.min(0.24, Math.sqrt(normW * normD) * 0.038));
+      const ports = previewData?.ports ?? [];
+      const defaultPortRadius = Math.max(0.11, Math.min(0.24, Math.sqrt(normW * normD) * 0.038));
       const portHeight = showPdms ? pdmsTopH + 0.04 : chHeight + 0.16;
+      const radialSegs = ports.length > 16 ? 28 : 48;
 
-      for (const port of previewData.ports) {
-        const px = (port.center_um[0] - cx) * scale;
-        const pz = -(port.center_um[1] - cy) * scale;
-        const isOutlet = port.name === 'outlet';
-        const portColor = isOutlet ? 0xfb923c : 0x38bdf8;
-        const portEmissive = isOutlet ? 0xea580c : 0x0284c7;
+      const inletColMat = new THREE.MeshPhysicalMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.35,
+        roughness: 0.15,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: wireframe ? 0.3 : 0.78,
+        wireframe,
+      });
+      const outletColMat = new THREE.MeshPhysicalMaterial({
+        color: 0xfb923c,
+        emissive: 0xea580c,
+        emissiveIntensity: 0.35,
+        roughness: 0.15,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: wireframe ? 0.3 : 0.78,
+        wireframe,
+      });
+      const sleeveMat = new THREE.MeshPhysicalMaterial({
+        color: 0xe0f2fe,
+        roughness: 0.08,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const inletRingMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      });
+      const outletRingMat = new THREE.MeshBasicMaterial({
+        color: 0xfb923c,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      });
+      materials.push(inletColMat, outletColMat, sleeveMat, inletRingMat, outletRingMat);
 
-        // Vertical fluid reservoir column
-        const colGeom = new THREE.CylinderGeometry(portRadius * 0.78, portRadius * 0.78, portHeight, 24);
+      for (const port of ports) {
+        const hasRealReservoir = Boolean(
+          port.port_diameter_um && port.port_diameter_um > 0 && port.reservoir_center_um
+        );
+        const anchor = hasRealReservoir ? port.reservoir_center_um! : port.center_um;
+        const px = (anchor[0] - cx) * scale;
+        const pz = -(anchor[1] - cy) * scale;
+
+        let portRadius: number;
+        if (hasRealReservoir) {
+          portRadius = (port.port_diameter_um! / 2) * scale;
+        } else if (isBlocks && hUm > 0 && port.area_um2 > 0) {
+          const estHalfW = (port.area_um2 / hUm / 2) * scale;
+          portRadius = Math.max(0.035, Math.min(defaultPortRadius, estHalfW * 1.4));
+        } else {
+          portRadius = defaultPortRadius;
+        }
+
+        const colRadius = hasRealReservoir ? portRadius : portRadius * 0.78;
+        const sleeveRadius = hasRealReservoir ? portRadius + 0.015 : portRadius;
+
+        const colStartY = hasRealReservoir ? glassBaseH + chHeight : glassBaseH;
+        const colHeight = Math.max(0.04, glassBaseH + portHeight - colStartY);
+        const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+        const colMat = isOutlet ? outletColMat : inletColMat;
+        const ringMat = isOutlet ? outletRingMat : inletRingMat;
+
+        const colGeom = new THREE.CylinderGeometry(colRadius, colRadius, colHeight, radialSegs);
         geometries.push(colGeom);
-        const colMat = new THREE.MeshPhysicalMaterial({
-          color: portColor,
-          emissive: portEmissive,
-          emissiveIntensity: 0.35,
-          roughness: 0.15,
-          clearcoat: 1.0,
-          transparent: true,
-          opacity: wireframe ? 0.3 : 0.78,
-          wireframe,
-        });
-        materials.push(colMat);
         const colMesh = new THREE.Mesh(colGeom, colMat);
-        colMesh.position.set(px, glassBaseH + portHeight / 2, pz);
+        colMesh.position.set(px, colStartY + colHeight / 2, pz);
         chipGroup.add(colMesh);
 
-        // Outer glass punch bore sleeve
         if (showPdms && !wireframe) {
-          const sleeveGeom = new THREE.CylinderGeometry(portRadius, portRadius, portHeight, 24, 1, true);
+          const sleeveGeom = new THREE.CylinderGeometry(
+            sleeveRadius,
+            sleeveRadius,
+            portHeight,
+            radialSegs,
+            1,
+            true
+          );
           geometries.push(sleeveGeom);
-          const sleeveMat = new THREE.MeshPhysicalMaterial({
-            color: 0xe0f2fe,
-            roughness: 0.08,
-            transparent: true,
-            opacity: 0.28,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          });
-          materials.push(sleeveMat);
           const sleeve = new THREE.Mesh(sleeveGeom, sleeveMat);
           sleeve.position.set(px, glassBaseH + portHeight / 2, pz);
           chipGroup.add(sleeve);
         }
 
-        // Top luminous halo ring
-        const ringGeom = new THREE.RingGeometry(portRadius * 0.85, portRadius * 1.28, 32);
+        const ringThickness = Math.max(0.018, Math.min(0.085, portRadius * 0.22));
+        const ringInner = Math.max(0.012, colRadius - ringThickness * 0.25);
+        const ringOuter = colRadius + ringThickness * 0.75;
+        const ringGeom = new THREE.RingGeometry(ringInner, ringOuter, radialSegs);
         ringGeom.rotateX(-Math.PI / 2);
         geometries.push(ringGeom);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: portColor,
-          transparent: true,
-          opacity: 0.85,
-          side: THREE.DoubleSide,
-        });
-        materials.push(ringMat);
         const ring = new THREE.Mesh(ringGeom, ringMat);
         ring.position.set(px, glassBaseH + portHeight + 0.015, pz);
         chipGroup.add(ring);
@@ -359,7 +447,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       controls.update();
     }
 
-    // Animation loop
     let rafId = 0;
     const clock = new THREE.Clock();
     const animate = () => {
@@ -367,15 +454,14 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       const t = clock.getElapsedTime();
       for (let i = 0; i < pulseRings.length; i++) {
         const ring = pulseRings[i];
-        const s = 1 + 0.08 * Math.sin(t * 2.4 + i * 1.2);
-        ring.scale.set(s, s, 1);
+        const s = 1 + 0.05 * Math.sin(t * 2.4 + i * 1.2);
+        ring.scale.set(s, 1, s);
       }
       controls.update();
       renderer.render(scene, camera);
     };
     animate();
 
-    // Responsive ResizeObserver
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(entry.contentRect.width, 200);
@@ -397,7 +483,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       pmrem.dispose();
       renderer.dispose();
     };
-  }, [previewData, hUm, zScale, showPdms, wireframe]);
+  }, [previewData, hUm, isBlocks, zScale, showPdms, wireframe]);
 
   const setIsoView = () => {
     const cam = cameraRef.current;
@@ -429,7 +515,11 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         <span className="badge mono badge-3d">
           H = {hUm} μm{zScale > 1 ? ` (Z ×${zScale})` : ' (1:1)'}
         </span>
-        <span className="badge mono badge-3d">{design.chip_type}</span>
+        <span className="badge mono badge-3d">
+          {design.chip_type}
+          {outlineCount > 1 ? ` · ${outlineCount} 组流道` : ''}
+          {holeCount > 0 ? ` · ${holeCount} 内孔` : ''}
+        </span>
       </div>
 
       {onSwitchTo2D && (

@@ -1,4 +1,4 @@
-export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular';
+export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular' | 'blocks';
 
 export interface ModularSegment {
   type?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | 'arc' | string;
@@ -20,13 +20,190 @@ export interface ModularSegment {
   angle_deg?: number;
 }
 
+export interface Waypoint {
+  x: number;
+  y: number;
+}
+
+export interface BlockWell {
+  kind: 'well';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  diameter: number;
+  is_port?: boolean;
+  depth_um?: number | null;
+}
+
+export interface BlockChamber {
+  kind: 'chamber';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  width: number;
+  length: number;
+  corner_radius?: number;
+  angle_deg?: number;
+  depth_um?: number | null;
+}
+
+export interface BlockNode {
+  kind: 'node';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  is_port?: boolean;
+  port_diameter?: number | null;
+}
+
+export interface BlockChannel {
+  kind: 'channel';
+  from_id: string;
+  to_id: string;
+  width: number;
+  style?: 'straight' | 'taper' | 'serpentine';
+  width_start?: number | null;
+  width_end?: number | null;
+  cycles?: number | null;
+  amplitude?: number | null;
+  pitch?: number | null;
+  corner_style?: 'square' | 'rounded' | null;
+  waypoints?: Waypoint[] | null;
+}
+
+export interface ArrayNodeTemplate {
+  kind: 'well' | 'chamber';
+  diameter?: number | null;
+  width?: number | null;
+  length?: number | null;
+  corner_radius?: number;
+  angle_deg?: number;
+  is_port?: boolean;
+  depth_um?: number | null;
+}
+
+export interface BlockLinearArray {
+  kind: 'linear_array';
+  prefix: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  template: ArrayNodeTemplate;
+  count_x?: number;
+  count_y?: number;
+  pitch_x?: number;
+  pitch_y?: number;
+  connect_x_width?: number | null;
+  connect_y_width?: number | null;
+}
+
+export interface BlockPillarArray {
+  kind: 'pillar_array';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  shape?: 'circle' | 'rect';
+  diameter?: number | null;
+  pillar_width?: number | null;
+  pillar_length?: number | null;
+  count_x?: number;
+  count_y?: number;
+  pitch_x?: number;
+  pitch_y?: number;
+  stagger_x?: number;
+  col_shift_y?: number;
+  angle_deg?: number;
+}
+
+export interface BlockSpiral {
+  kind: 'spiral';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  width: number;
+  inner_radius: number;
+  pitch: number;
+  turns: number;
+  start_angle_deg?: number;
+  direction?: 'ccw' | 'cw';
+}
+
+export interface BlockBifurcationTree {
+  kind: 'bifurcation_tree';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  levels: number;
+  width: number;
+  trunk_width?: number | null;
+  stage_length?: number;
+  leaf_pitch?: number;
+  direction?: 'right' | 'left' | 'up' | 'down';
+}
+
+export interface BlockGradientTree {
+  kind: 'gradient_tree';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  inlets?: number;
+  stages?: number;
+  channel_width?: number;
+  pitch_y?: number;
+  stage_length?: number;
+  serpentine_cycles?: number;
+  serpentine_amplitude?: number;
+  direction?: 'right' | 'left';
+}
+
+export type BlockElement =
+  | BlockWell
+  | BlockChamber
+  | BlockNode
+  | BlockChannel
+  | BlockLinearArray
+  | BlockPillarArray
+  | BlockSpiral
+  | BlockBifurcationTree
+  | BlockGradientTree;
+
+export interface BlocksPattern {
+  count_x?: number;
+  count_y?: number;
+  pitch_x?: number;
+  pitch_y?: number;
+}
+
 export interface Geometry {
   unit: 'um';
-  outlet_width: number;
-  outlet_length: number;
+  outlet_width?: number | null;
+  outlet_length?: number | null;
   channel_height: number;
-  continuous_channel_width: number;
-  continuous_channel_length: number;
+  continuous_channel_width?: number | null;
+  continuous_channel_length?: number | null;
   dispersed_channel_width?: number | null;
   dispersed_channel_length?: number | null;
   inlet_port_diameter?: number | null;
@@ -35,6 +212,8 @@ export interface Geometry {
   transition_angle_deg?: number | null;
   branch_angle_deg?: number | null;
   segments?: ModularSegment[] | null;
+  elements?: BlockElement[] | null;
+  pattern?: BlocksPattern | null;
 }
 
 export interface Simulation {
@@ -61,9 +240,16 @@ export interface PortInfo {
   reservoir_center_um?: [number, number, number] | null;
 }
 
+export interface PreviewShape {
+  exterior: [number, number][];
+  holes: [number, number][][];
+}
+
 export interface PreviewData {
   unit: 'um';
   outline: [number, number][];
+  outlines?: [number, number][][];
+  shapes?: PreviewShape[];
   ports: PortInfo[];
 }
 

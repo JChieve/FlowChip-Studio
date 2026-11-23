@@ -17,6 +17,7 @@ import {
   Check,
   Copy,
   Cpu,
+  Pause,
   Sliders,
   Sparkles,
 } from 'lucide-react';
@@ -82,6 +83,7 @@ interface LiveExtrasContextValue {
   liveTools: ToolProgressItem[];
   formDesign: Design;
   actionBusy: boolean;
+  isRunning: boolean;
   simConverged: boolean;
   liveMetrics?: SimulationMetrics;
   clarificationQuestions: ClarificationItem[] | null;
@@ -131,6 +133,7 @@ const LiveRunExtras: React.FC = () => {
     liveTools,
     formDesign,
     actionBusy,
+    isRunning,
     simConverged,
     liveMetrics,
     clarificationQuestions,
@@ -146,7 +149,7 @@ const LiveRunExtras: React.FC = () => {
         <ClarificationCard
           key={liveRun.id}
           questions={clarificationQuestions}
-          disabled={actionBusy}
+          disabled={isRunning}
           onSubmit={(text) => void onSendPrompt(text)}
         />
       )}
@@ -333,7 +336,7 @@ const ThreadComposer: React.FC = () => {
   if (!ctx) return null;
 
   const {
-    actionBusy,
+    isRunning,
     onOpenManualDesign,
     modelConfigs,
     selectedModelConfigId,
@@ -345,9 +348,8 @@ const ThreadComposer: React.FC = () => {
     <ComposerPrimitive.Root className="mx-auto w-full max-w-[var(--chat-max)] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-md)] transition-colors focus-within:border-[var(--accent)]">
       <ComposerPrimitive.Input
         rows={1}
-        disabled={actionBusy}
         placeholder="继续描述修改需求，或输入新的微流控芯片设计目标…"
-        className="block max-h-48 min-h-[44px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[14px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)] disabled:opacity-60"
+        className="block max-h-48 min-h-[44px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[14px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
       />
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5">
         <Button
@@ -388,16 +390,27 @@ const ThreadComposer: React.FC = () => {
         )}
 
         <div className="ml-auto flex items-center">
-          <ComposerPrimitive.Send asChild>
+          {isRunning ? (
             <button
-              type="submit"
-              disabled={actionBusy}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--primary)] text-[var(--text-inverse)] transition-opacity hover:bg-[var(--primary-hover)] disabled:cursor-not-allowed disabled:opacity-35"
-              title="发送 (Enter)"
+              type="button"
+              disabled
+              aria-label="模型正在生成中"
+              className="flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-3)] opacity-75"
+              title="模型正在生成中，请稍候…"
             >
-              <ArrowUp className="h-4 w-4" />
+              <Pause className="h-4 w-4" />
             </button>
-          </ComposerPrimitive.Send>
+          ) : (
+            <ComposerPrimitive.Send asChild>
+              <button
+                type="submit"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--primary)] text-[var(--text-inverse)] transition-opacity hover:bg-[var(--primary-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+                title="发送 (Enter)"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            </ComposerPrimitive.Send>
+          )}
         </div>
       </div>
     </ComposerPrimitive.Root>
@@ -520,6 +533,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
   }, [projectRuns, liveRun, liveUserMessage, actionBusy]);
 
   const onNew = async (message: AppendMessage) => {
+    if (isRunning) return;
     const text = message.content
       .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
       .map((part) => part.text)
@@ -543,6 +557,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       liveTools,
       formDesign,
       actionBusy,
+      isRunning,
       simConverged,
       liveMetrics,
       clarificationQuestions,
@@ -562,6 +577,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       liveTools,
       formDesign,
       actionBusy,
+      isRunning,
       simConverged,
       liveMetrics,
       clarificationQuestions,

@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowRight, Layers } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, Layers, Search } from 'lucide-react';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { Layout, LayoutContent } from '@astryxdesign/core/Layout';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -78,6 +78,17 @@ export const CHIP_TEMPLATES: TemplatePreset[] = [
   },
 ];
 
+type CategoryId = 'all' | 'basic' | 'mixing' | 'droplet' | 'bio' | 'sorting';
+
+const CATEGORIES: Array<{ id: CategoryId; label: string; tags: string[] }> = [
+  { id: 'all', label: '全部', tags: [] },
+  { id: 'basic', label: '基础与分离', tags: ['基础流道', '电泳 / 聚焦', '连续分离', '高通量对照'] },
+  { id: 'mixing', label: '混合与梯度', tags: ['微流控混合', '被动混合', '浓度梯度', '模块化曲线'] },
+  { id: 'droplet', label: '液滴与鞘流', tags: ['液滴微流控', '液滴生成', '鞘流聚焦'] },
+  { id: 'bio', label: '器官与细胞', tags: ['器官芯片', '细胞培养'] },
+  { id: 'sorting', label: '分选与多孔', tags: ['细胞分选', '颗粒分选', '多孔介质'] },
+];
+
 export interface TemplateLibraryModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -91,14 +102,44 @@ export const TemplateLibraryModal: React.FC<TemplateLibraryModalProps> = ({
   onSelectTemplate,
   extraTemplates = [],
 }) => {
-  const allTemplates = [...CHIP_TEMPLATES, ...extraTemplates];
+  const [category, setCategory] = useState<CategoryId>('all');
+  const [keyword, setKeyword] = useState('');
+
+  const allTemplates = useMemo(
+    () => [...CHIP_TEMPLATES, ...extraTemplates],
+    [extraTemplates]
+  );
+
+  const filteredTemplates = useMemo(() => {
+    const activeCat = CATEGORIES.find((c) => c.id === category);
+    const q = keyword.trim().toLowerCase();
+    return allTemplates.filter((tpl) => {
+      if (activeCat && activeCat.id !== 'all' && !activeCat.tags.includes(tpl.tag)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        tpl.name.toLowerCase().includes(q) ||
+        tpl.tag.toLowerCase().includes(q) ||
+        tpl.desc.toLowerCase().includes(q) ||
+        tpl.specs.some((s) => s.toLowerCase().includes(q))
+      );
+    });
+  }, [allTemplates, category, keyword]);
+
   return (
-    <Dialog isOpen={isOpen} onOpenChange={onOpenChange} width={560} purpose="info">
+    <Dialog
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      width={820}
+      maxHeight="85dvh"
+      purpose="info"
+    >
       <Layout
         header={
           <DialogHeader
             title="微流控结构模板库"
-            subtitle="选择一个标准几何模板，立即发起参数化建模与 2D/3D 预览"
+            subtitle={`共 ${allTemplates.length} 个标准几何模板，选择后立即参数化建模并支持继续对话微调`}
             onOpenChange={onOpenChange}
             hasDivider
           />
@@ -106,56 +147,98 @@ export const TemplateLibraryModal: React.FC<TemplateLibraryModalProps> = ({
         content={
           <LayoutContent>
             <div className="flex flex-col gap-3 py-1">
-              {allTemplates.map((tpl) => (
-                <button
-                  key={tpl.name}
-                  type="button"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onSelectTemplate(tpl.design);
-                  }}
-                  className="group flex w-full cursor-pointer flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left transition-all hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] hover:shadow-sm"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Layers className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="text-[14px] font-semibold text-[var(--text)]">
-                        {tpl.name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant="neutral" label={tpl.tag} />
-                      <Badge
-                        variant={tpl.ready ? 'success' : 'neutral'}
-                        label={tpl.ready ? '已启用' : '规划中'}
-                      />
-                    </div>
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CATEGORIES.map((cat) => {
+                    const count =
+                      cat.id === 'all'
+                        ? allTemplates.length
+                        : allTemplates.filter((t) => cat.tags.includes(t.tag)).length;
+                    if (cat.id !== 'all' && count === 0) return null;
+                    const active = category === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setCategory(cat.id)}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {cat.label}
+                        <span className="mono ml-1 opacity-70">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                  <p className="m-0 text-[12.5px] leading-relaxed text-[var(--text-2)]">
-                    {tpl.desc}
-                  </p>
+                <label className="input" style={{ minWidth: 190, maxWidth: 240 }}>
+                  <Search className="h-3.5 w-3.5 text-[var(--text-3)]" />
+                  <input
+                    type="text"
+                    placeholder="搜索模板或关键词…"
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                  />
+                </label>
+              </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <div className="flex flex-wrap gap-1.5">
-                      {tpl.specs.map((spec) => (
-                        <span
-                          key={spec}
-                          className="mono rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-[var(--text-2)]"
-                        >
-                          {spec}
+              {filteredTemplates.length > 0 ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {filteredTemplates.map((tpl) => (
+                    <button
+                      key={tpl.name}
+                      type="button"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onSelectTemplate(tpl.design);
+                      }}
+                      className="group flex w-full cursor-pointer flex-col justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 text-left transition-all hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] hover:shadow-sm"
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                              <Layers className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="text-[13.5px] font-semibold leading-snug text-[var(--text)]">
+                              {tpl.name}
+                            </span>
+                          </div>
+                          <Badge variant="neutral" label={tpl.tag} />
+                        </div>
+
+                        <p className="m-0 text-[12px] leading-relaxed text-[var(--text-2)]">
+                          {tpl.desc}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div className="flex flex-wrap gap-1">
+                          {tpl.specs.map((spec) => (
+                            <span
+                              key={spec}
+                              className="mono rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)]"
+                            >
+                              {spec}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--accent-text)] opacity-80 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100">
+                          使用
+                          <ArrowRight className="h-3.5 w-3.5" />
                         </span>
-                      ))}
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-text)] opacity-80 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100">
-                      使用模板
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                  </div>
-                </button>
-              ))}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-10 text-center text-[13px] text-[var(--text-3)]">
+                  未找到匹配的模板，请更换关键词或切换分类。
+                </div>
+              )}
             </div>
           </LayoutContent>
         }

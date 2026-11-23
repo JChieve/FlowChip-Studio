@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   ArtifactItem,
+  BlockElement,
   Capabilities,
   ChipType,
   Design,
@@ -75,6 +76,7 @@ import {
   submitDecision,
   subscribeRunEvents,
 } from './api';
+import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
 import { ModelSettingsPage } from './components/ModelSettingsPage';
 import {
@@ -175,6 +177,42 @@ const SHEATH_FLOW_MODULAR_DESIGN: Design = {
   simulation: null,
 };
 
+const DEFAULT_BLOCKS_DESIGN: Design = {
+  chip_type: 'blocks',
+  geometry: {
+    unit: 'um',
+    channel_height: 200,
+    continuous_channel_width: null,
+    continuous_channel_length: null,
+    outlet_width: null,
+    outlet_length: null,
+    dispersed_channel_width: null,
+    dispersed_channel_length: null,
+    inlet_port_diameter: null,
+    dispersed_inlet_port_diameter: null,
+    outlet_port_diameter: null,
+    transition_angle_deg: null,
+    branch_angle_deg: null,
+    segments: null,
+    elements: [
+      {
+        kind: 'linear_array',
+        prefix: 'well',
+        x: 0,
+        y: 0,
+        template: { kind: 'well', diameter: 6000, is_port: true },
+        count_x: 3,
+        count_y: 1,
+        pitch_x: 9000,
+        pitch_y: 9000,
+        connect_x_width: 500,
+      },
+    ],
+    pattern: null,
+  },
+  simulation: null,
+};
+
 type SegmentKind = 'straight' | 'taper' | 'arc' | 'serpentine' | 'side_inlet';
 
 function createDefaultSegment(kind: SegmentKind): ModularSegment {
@@ -221,7 +259,27 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function countBlocksPorts(design: Design): number {
+  const els = design.geometry.elements || [];
+  let unitPorts = 0;
+  for (const el of els) {
+    if (el.kind === 'well' && el.is_port) {
+      unitPorts += 1;
+    } else if (el.kind === 'node' && (el.is_port || el.port_diameter != null)) {
+      unitPorts += 1;
+    } else if (el.kind === 'linear_array' && el.template.kind === 'well' && el.template.is_port) {
+      unitPorts += (el.count_x ?? 1) * (el.count_y ?? 1);
+    }
+  }
+  const pat = design.geometry.pattern;
+  const repeat = pat ? (pat.count_x ?? 1) * (pat.count_y ?? 1) : 1;
+  return unitPorts * repeat;
+}
+
 function countDesignPorts(design: Design): { inlets: number; outlets: number } {
+  if (design.chip_type === 'blocks') {
+    return { inlets: countBlocksPorts(design), outlets: 0 };
+  }
   if (design.chip_type === 'straight') {
     return { inlets: 1, outlets: 1 };
   }
@@ -237,6 +295,105 @@ function countDesignPorts(design: Design): { inlets: number; outlets: number } {
     }
   }
   return { inlets, outlets: 1 };
+}
+
+function formatBlockElement(el: BlockElement): { name: string; detail: string } {
+  const anchorSuffix =
+    'anchor_to' in el && el.anchor_to
+      ? ` · 相对 ${el.anchor_to} (${el.dx ?? 0}, ${el.dy ?? 0})`
+      : '';
+
+  if (el.kind === 'well') {
+    return {
+      name: `圆孔 (${el.id})`,
+      detail: `Ø ${el.diameter} μm · (${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
+        el.is_port ? ' · 开放端口' : ''
+      }${el.depth_um != null ? ` · 深标注 ${el.depth_um} μm` : ''}`,
+    };
+  }
+  if (el.kind === 'chamber') {
+    return {
+      name: `腔室 (${el.id})`,
+      detail: `${el.length} × ${el.width} μm · (${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
+        el.corner_radius ? ` · R${el.corner_radius} μm` : ''
+      }${el.angle_deg ? ` · ${el.angle_deg}°` : ''}`,
+    };
+  }
+  if (el.kind === 'node') {
+    return {
+      name: `接点/端头 (${el.id})`,
+      detail: `(${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
+        el.port_diameter != null ? ` · 圆孔 Ø${el.port_diameter} μm` : el.is_port ? ' · 开放端口' : ''
+      }`,
+    };
+  }
+  if (el.kind === 'channel') {
+    const styleLabel =
+      el.style === 'taper'
+        ? `渐缩/扩 ${el.width_start ?? '-'}→${el.width_end ?? '-'} μm`
+        : el.style === 'serpentine'
+        ? `蛇形 ${el.cycles ?? '-'} 周期 · 宽 ${el.width} μm`
+        : `直连 · 宽 ${el.width} μm`;
+    return {
+      name: `通道 (${el.from_id} → ${el.to_id})`,
+      detail: `${styleLabel}${el.waypoints?.length ? ` · ${el.waypoints.length} 折点` : ''}`,
+    };
+  }
+  if (el.kind === 'pillar_array') {
+    const dimDesc =
+      el.shape === 'rect'
+        ? `矩形 ${el.pillar_length ?? '-'}×${el.pillar_width ?? '-'} μm`
+        : `圆微柱 Ø${el.diameter ?? '-'} μm`;
+    const offsetDesc = el.col_shift_y
+      ? ` · 列偏 ${el.col_shift_y} μm`
+      : el.stagger_x
+      ? ` · 交错 ${el.stagger_x} μm`
+      : '';
+    return {
+      name: `微柱阵 (${el.id})`,
+      detail: `${el.count_x ?? 1}×${el.count_y ?? 1} · ${dimDesc} · 间距 ${el.pitch_x ?? 100}/${
+        el.pitch_y ?? 100
+      } μm${offsetDesc}${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'spiral') {
+    return {
+      name: `螺旋道 (${el.id})`,
+      detail: `${el.turns} 圈 · 宽 ${el.width} μm · 内半径 ${el.inner_radius} μm · 螺距 ${el.pitch} μm${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'bifurcation_tree') {
+    const leaves = 1 << el.levels;
+    return {
+      name: `二叉分流树 (${el.id})`,
+      detail: `1 分 ${leaves} (${el.levels} 级) · 支路宽 ${el.width} μm · 叶距 ${
+        el.leaf_pitch ?? 400
+      } μm${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'gradient_tree') {
+    const outCount = (el.inlets ?? 2) + (el.stages ?? 3);
+    return {
+      name: `浓度梯度树 (${el.id})`,
+      detail: `${el.inlets ?? 2} 进 ${outCount} 出 (${el.stages ?? 3} 级) · 宽 ${
+        el.channel_width ?? 120
+      } μm${anchorSuffix}`,
+    };
+  }
+  const t = el.template;
+  const tplDesc =
+    t.kind === 'well'
+      ? `圆孔 Ø${t.diameter ?? '-'} μm${t.is_port ? ' (开放)' : ''}`
+      : `腔室 ${t.length ?? '-'}×${t.width ?? '-'} μm`;
+  const connParts: string[] = [];
+  if (el.connect_x_width != null) connParts.push(`X 连通道宽 ${el.connect_x_width} μm`);
+  if (el.connect_y_width != null) connParts.push(`Y 连通道宽 ${el.connect_y_width} μm`);
+  return {
+    name: `阵列 (${el.prefix})`,
+    detail: `${el.count_x ?? 1}×${el.count_y ?? 1} · ${tplDesc} · 间距 ${el.pitch_x ?? 1000}/${
+      el.pitch_y ?? 1000
+    } μm${connParts.length ? ` · ${connParts.join(' / ')}` : ''}${anchorSuffix}`,
+  };
 }
 
 function cleanSegmentForSchema(seg: ModularSegment): ModularSegment {
@@ -308,6 +465,45 @@ function cleanSegmentForSchema(seg: ModularSegment): ModularSegment {
 }
 
 function sanitizeDesignForSubmit(design: Design): Design {
+  if (design.chip_type === 'blocks') {
+    const elements =
+      design.geometry.elements && design.geometry.elements.length > 0
+        ? design.geometry.elements
+        : DEFAULT_BLOCKS_DESIGN.geometry.elements!;
+    const rawPat = design.geometry.pattern;
+    const hasPattern =
+      Boolean(rawPat) && ((rawPat?.count_x ?? 1) > 1 || (rawPat?.count_y ?? 1) > 1);
+    return {
+      chip_type: 'blocks',
+      geometry: {
+        unit: 'um',
+        channel_height: finiteOr(design.geometry.channel_height, 200),
+        continuous_channel_width: null,
+        continuous_channel_length: null,
+        outlet_width: null,
+        outlet_length: null,
+        dispersed_channel_width: null,
+        dispersed_channel_length: null,
+        inlet_port_diameter: null,
+        dispersed_inlet_port_diameter: null,
+        outlet_port_diameter: null,
+        transition_angle_deg: null,
+        branch_angle_deg: null,
+        segments: null,
+        elements,
+        pattern: hasPattern
+          ? {
+              count_x: Math.max(1, Math.min(50, Math.round(finiteOr(rawPat?.count_x, 1)))),
+              count_y: Math.max(1, Math.min(50, Math.round(finiteOr(rawPat?.count_y, 1)))),
+              pitch_x: finiteOr(rawPat?.pitch_x, 1000),
+              pitch_y: finiteOr(rawPat?.pitch_y, 1000),
+            }
+          : null,
+      },
+      simulation: null,
+    };
+  }
+
   if (design.chip_type === 'modular') {
     const rawSegs =
       design.geometry.segments && design.geometry.segments.length > 0
@@ -352,6 +548,8 @@ function sanitizeDesignForSubmit(design: Design): Design {
         transition_angle_deg: null,
         branch_angle_deg: null,
         segments,
+        elements: null,
+        pattern: null,
       },
       simulation: null,
     };
@@ -382,6 +580,8 @@ function sanitizeDesignForSubmit(design: Design): Design {
       branch_angle_deg:
         design.chip_type === 'T_junction' ? design.geometry.branch_angle_deg ?? null : null,
       segments: null,
+      elements: null,
+      pattern: null,
     },
   };
 }
@@ -445,6 +645,56 @@ function formatModularSegment(seg: ModularSegment): { name: string; detail: stri
 function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   const g = design.geometry;
   const s = design.simulation;
+
+  if (design.chip_type === 'blocks') {
+    const els = g.elements || [];
+    const pat = g.pattern;
+    const totalPorts = countBlocksPorts(design);
+    const rows: ParamRow[] = [
+      {
+        label: '芯片类型',
+        value: '通用几何积木 / 多孔阵列 (blocks)',
+        source: isAiProposal ? 'AI 识别' : '积木 DSL',
+        isAi: isAiProposal,
+      },
+      {
+        label: '通道高度',
+        value: `${g.channel_height} μm`,
+        source: '设计参数',
+      },
+      {
+        label: '单元积木与端口',
+        value: `${els.length} 个元素 · ${totalPorts} 个开放端口`,
+        source: '拓扑统计',
+      },
+    ];
+    if (pat && ((pat.count_x ?? 1) > 1 || (pat.count_y ?? 1) > 1)) {
+      rows.push({
+        label: '整组阵列复制 (pattern)',
+        value: `${pat.count_x ?? 1} 列 × ${pat.count_y ?? 1} 排 · 步距 X=${pat.pitch_x ?? 1000} / Y=${
+          pat.pitch_y ?? 1000
+        } μm`,
+        source: isAiProposal ? 'AI 生成' : '阵列配置',
+        isAi: isAiProposal,
+      });
+    }
+    els.forEach((el, idx) => {
+      const { name, detail } = formatBlockElement(el);
+      rows.push({
+        label: `积木 #${idx + 1} · ${name}`,
+        value: detail,
+        source: isAiProposal ? 'AI 生成' : '积木 DSL',
+        isAi: isAiProposal,
+      });
+    });
+    rows.push({
+      label: '仿真类型',
+      value: '仅生成 CAD（通用积木结构）',
+      source: '系统限制',
+    });
+    return rows;
+  }
+
   const portCount = countDesignPorts(design);
 
   if (design.chip_type === 'modular') {
@@ -1385,6 +1635,21 @@ export const App: React.FC = () => {
 
   // Switch chip_type cleanly across both params tab and manual modal
   const handleChipTypeChange = (ct: ChipType) => {
+    if (ct === 'blocks') {
+      setFormDesign((prev) => ({
+        ...DEFAULT_BLOCKS_DESIGN,
+        geometry: {
+          ...DEFAULT_BLOCKS_DESIGN.geometry,
+          channel_height: prev.geometry.channel_height || 200,
+          elements:
+            prev.geometry.elements && prev.geometry.elements.length > 0
+              ? prev.geometry.elements
+              : DEFAULT_BLOCKS_DESIGN.geometry.elements,
+          pattern: prev.geometry.pattern ?? null,
+        },
+      }));
+      return;
+    }
     if (ct === 'modular') {
       setFormDesign((prev) => ({
         ...DEFAULT_MODULAR_DESIGN,
@@ -1399,6 +1664,8 @@ export const App: React.FC = () => {
             prev.geometry.segments && prev.geometry.segments.length > 0
               ? prev.geometry.segments
               : DEFAULT_MODULAR_DESIGN.geometry.segments,
+          elements: null,
+          pattern: null,
         },
       }));
       return;
@@ -1423,6 +1690,8 @@ export const App: React.FC = () => {
           ct === 'straight' ? null : prev.geometry.dispersed_inlet_port_diameter ?? null,
         branch_angle_deg: ct === 'T_junction' ? prev.geometry.branch_angle_deg ?? null : null,
         segments: null,
+        elements: null,
+        pattern: null,
       },
       simulation: prev.simulation
         ? {
@@ -2171,6 +2440,179 @@ export const App: React.FC = () => {
     );
   };
 
+  const renderBlocksEditor = () => {
+    const els =
+      formDesign.geometry.elements && formDesign.geometry.elements.length > 0
+        ? formDesign.geometry.elements
+        : DEFAULT_BLOCKS_DESIGN.geometry.elements!;
+    const pat = formDesign.geometry.pattern;
+    const patEnabled = Boolean(pat);
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="form-group-title" style={{ marginBottom: 0 }}>
+          <span>通用几何积木 ({els.length} 个元素)</span>
+          <span className="badge mono">{countBlocksPorts(formDesign)} 开放端口</span>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {els.map((el, idx) => {
+            const { name, detail } = formatBlockElement(el);
+            return (
+              <div
+                key={idx}
+                className="card"
+                style={{
+                  padding: '8px 10px',
+                  background: 'var(--surface-2)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+                  <span className="badge mono">#{idx + 1}</span>
+                  <span>{name}</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-2)' }}>{detail}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="form-group-title" style={{ marginBottom: 0, marginTop: 4 }}>
+          <span>整组阵列复制 (pattern)</span>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
+              fontSize: 12,
+              fontWeight: 500,
+              color: 'var(--text-2)',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={patEnabled}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setFormDesign((prev) => ({
+                  ...prev,
+                  chip_type: 'blocks',
+                  simulation: null,
+                  geometry: {
+                    ...prev.geometry,
+                    pattern: enabled
+                      ? prev.geometry.pattern || { count_x: 1, count_y: 2, pitch_x: 9000, pitch_y: 18000 }
+                      : null,
+                  },
+                }));
+              }}
+            />
+            启用多组并行阵列
+          </label>
+        </div>
+
+        {patEnabled && pat && (
+          <div className="manual-grid">
+            <div className="form-field">
+              <label>X 方向组数</label>
+              <label className="input">
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={pat.count_x ?? 1}
+                  onChange={(e) => {
+                    const v = Math.max(1, Number(e.target.value) || 1);
+                    setFormDesign((prev) => ({
+                      ...prev,
+                      geometry: {
+                        ...prev.geometry,
+                        pattern: { ...(prev.geometry.pattern || {}), count_x: v },
+                      },
+                    }));
+                  }}
+                />
+                <span className="unit">列</span>
+              </label>
+            </div>
+            <div className="form-field">
+              <label>Y 方向组数</label>
+              <label className="input">
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={pat.count_y ?? 1}
+                  onChange={(e) => {
+                    const v = Math.max(1, Number(e.target.value) || 1);
+                    setFormDesign((prev) => ({
+                      ...prev,
+                      geometry: {
+                        ...prev.geometry,
+                        pattern: { ...(prev.geometry.pattern || {}), count_y: v },
+                      },
+                    }));
+                  }}
+                />
+                <span className="unit">排</span>
+              </label>
+            </div>
+            <div className="form-field">
+              <label>X 步距</label>
+              <label className="input">
+                <input
+                  type="number"
+                  min={1}
+                  value={pat.pitch_x ?? 9000}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) || 9000;
+                    setFormDesign((prev) => ({
+                      ...prev,
+                      geometry: {
+                        ...prev.geometry,
+                        pattern: { ...(prev.geometry.pattern || {}), pitch_x: v },
+                      },
+                    }));
+                  }}
+                />
+                <span className="unit">μm</span>
+              </label>
+            </div>
+            <div className="form-field">
+              <label>Y 步距</label>
+              <label className="input">
+                <input
+                  type="number"
+                  min={1}
+                  value={pat.pitch_y ?? 18000}
+                  onChange={(e) => {
+                    const v = Number(e.target.value) || 18000;
+                    setFormDesign((prev) => ({
+                      ...prev,
+                      geometry: {
+                        ...prev.geometry,
+                        pattern: { ...(prev.geometry.pattern || {}), pitch_y: v },
+                      },
+                    }));
+                  }}
+                />
+                <span className="unit">μm</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        <div style={{ fontSize: 11, color: 'var(--text-3)' }}>
+          复杂多孔/汇流拓扑建议直接在左侧对话框描述修改；此处可直接调整通道高度与整组阵列排布。
+        </div>
+      </div>
+    );
+  };
+
   // Compute PipelineStepper stage (0..4)
   const computePipelineStage = (): { index: number; hasError: boolean } => {
     if (liveRun) {
@@ -2206,7 +2648,10 @@ export const App: React.FC = () => {
       ? projectVersions[0].parameters
       : formDesign;
   const activePreviewData: PreviewData =
-    serverPreview || computeClientPreview(previewDesign);
+    serverPreview ||
+    (previewDesign.chip_type === 'blocks'
+      ? liveRun?.pending?.preview || { unit: 'um', outline: [], outlines: [], ports: [] }
+      : computeClientPreview(previewDesign));
 
   // Determine simulation convergence state strictly per Design Spec 5.2 & Contract Rule 5
   const isLiveMode = Boolean(liveRun);
@@ -2310,7 +2755,7 @@ export const App: React.FC = () => {
           >
             <LayoutGrid className="icon" />
             结构模板库
-            <span className="count">5 已就绪</span>
+            <span className="count">{5 + STANDARD_CHIP_TEMPLATES.length} 已就绪</span>
           </button>
           <button
             type="button"
@@ -2828,6 +3273,7 @@ export const App: React.FC = () => {
                               <option value="Y_junction">Y 型结构 (Y_junction)</option>
                               <option value="straight">直通道结构 (straight)</option>
                               <option value="modular">模块化组合/曲线/多入口 (modular)</option>
+                              <option value="blocks">通用几何积木 / 多孔阵列 (blocks)</option>
                             </select>
                           </label>
                         </div>
@@ -2858,7 +3304,7 @@ export const App: React.FC = () => {
                           </label>
                         </div>
 
-                        {formDesign.chip_type !== 'modular' && (
+                        {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' && (
                           <>
                             <div className="field">
                               <div className="field-label">
@@ -2872,7 +3318,7 @@ export const App: React.FC = () => {
                               >
                                 <input
                                   type="number"
-                                  value={formDesign.geometry.continuous_channel_width}
+                                  value={formDesign.geometry.continuous_channel_width ?? ''}
                                   onChange={(e) => {
                                     const val = Number(e.target.value) || 100;
                                     setChangedFields((s) =>
@@ -2940,7 +3386,7 @@ export const App: React.FC = () => {
                               >
                                 <input
                                   type="number"
-                                  value={formDesign.geometry.outlet_width}
+                                  value={formDesign.geometry.outlet_width ?? ''}
                                   onChange={(e) => {
                                     const val = Number(e.target.value) || 100;
                                     setChangedFields((s) => new Set(s).add('outlet_width'));
@@ -2964,16 +3410,22 @@ export const App: React.FC = () => {
                         )}
                       </div>
 
-                      <div>{renderPortDiametersEditor()}</div>
+                      {formDesign.chip_type !== 'blocks' && (
+                        <div>{renderPortDiametersEditor()}</div>
+                      )}
 
                       {formDesign.chip_type === 'modular' && (
                         <div>{renderModularSegmentsEditor()}</div>
                       )}
 
+                      {formDesign.chip_type === 'blocks' && (
+                        <div>{renderBlocksEditor()}</div>
+                      )}
+
                       <div>
                         <div className="form-group-title">
                           <span>流体与边界</span>
-                          {formDesign.chip_type !== 'modular' && (
+                          {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' && (
                             <label
                               style={{
                                 display: 'inline-flex',
@@ -3011,9 +3463,9 @@ export const App: React.FC = () => {
                           )}
                         </div>
 
-                        {formDesign.chip_type === 'modular' ? (
+                        {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
                           <div className="subtle" style={{ fontSize: 12, padding: '6px 0' }}>
-                            模块化/曲线结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
+                            模块化/通用积木结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
                           </div>
                         ) : formDesign.simulation ? (
                           <>
@@ -3224,7 +3676,22 @@ export const App: React.FC = () => {
                                 {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
                               </div>
                               <div className="tl-chips">
-                                {ver.parameters.chip_type === 'modular' ? (
+                                {ver.parameters.chip_type === 'blocks' ? (
+                                  <>
+                                    <span className="badge">
+                                      共 {ver.parameters.geometry.elements?.length ?? 0} 个积木
+                                    </span>
+                                    {ver.parameters.geometry.pattern && (
+                                      <span className="badge">
+                                        {ver.parameters.geometry.pattern.count_x ?? 1}×
+                                        {ver.parameters.geometry.pattern.count_y ?? 1} 阵列
+                                      </span>
+                                    )}
+                                    <span className="badge">
+                                      高度 {ver.parameters.geometry.channel_height} μm
+                                    </span>
+                                  </>
+                                ) : ver.parameters.chip_type === 'modular' ? (
                                   <>
                                     <span className="badge">
                                       {countDesignPorts(ver.parameters).inlets} 入口 · 1 出口
@@ -3337,343 +3804,367 @@ export const App: React.FC = () => {
                   <div className="form-group-title">快速预设</div>
                   <div className="preset-bar">
                     <button
-                    type="button"
-                    className={`preset-btn ${formDesign.chip_type === 'straight' ? 'active' : ''}`}
-                    onClick={() =>
-                      setFormDesign((prev) => ({
-                        chip_type: 'straight',
-                        geometry: {
-                          unit: 'um',
-                          continuous_channel_width: 100,
-                          continuous_channel_length: 1000,
-                          outlet_width: 100,
-                          outlet_length: 1000,
-                          channel_height: 50,
-                          inlet_port_diameter: null,
-                          dispersed_inlet_port_diameter: null,
-                          outlet_port_diameter: null,
-                        },
-                        simulation: prev.simulation
-                          ? { ...prev.simulation, inlet_flow_ul_min: [2] }
-                          : null,
-                      }))
-                    }
-                  >
-                    <strong>直通道</strong>
-                    <span>单入口 · 100×2000 μm</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`preset-btn ${formDesign.chip_type === 'T_junction' ? 'active' : ''}`}
-                    onClick={() =>
-                      setFormDesign((prev) => ({
-                        chip_type: 'T_junction',
-                        geometry: {
-                          unit: 'um',
-                          continuous_channel_width: 100,
-                          continuous_channel_length: 1500,
-                          dispersed_channel_width: 120,
-                          dispersed_channel_length: 800,
-                          outlet_width: 150,
-                          outlet_length: 2500,
-                          channel_height: 50,
-                          inlet_port_diameter: null,
-                          dispersed_inlet_port_diameter: null,
-                          outlet_port_diameter: null,
-                        },
-                        simulation: prev.simulation
-                          ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
-                          : null,
-                      }))
-                    }
-                  >
-                    <strong>T 型液滴芯片</strong>
-                    <span>正交汇流 · 100/120/150 μm</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`preset-btn ${formDesign.chip_type === 'Y_junction' ? 'active' : ''}`}
-                    onClick={() =>
-                      setFormDesign((prev) => ({
-                        chip_type: 'Y_junction',
-                        geometry: {
-                          unit: 'um',
-                          continuous_channel_width: 120,
-                          continuous_channel_length: 1200,
-                          dispersed_channel_width: 120,
-                          dispersed_channel_length: 1200,
-                          outlet_width: 160,
-                          outlet_length: 2000,
-                          channel_height: 50,
-                          inlet_port_diameter: null,
-                          dispersed_inlet_port_diameter: null,
-                          outlet_port_diameter: null,
-                        },
-                        simulation: prev.simulation
-                          ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
-                          : null,
-                      }))
-                    }
-                  >
-                    <strong>Y 型混合器</strong>
-                    <span>60° 汇流 · 120/120/160 μm</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`preset-btn ${
-                      formDesign.chip_type === 'modular' &&
-                      !formDesign.geometry.segments?.some((s) => s.kind === 'side_inlet')
-                        ? 'active'
-                        : ''
-                    }`}
-                    onClick={() => setFormDesign(DEFAULT_MODULAR_DESIGN)}
-                  >
-                    <strong>圆弧 / 曲线蛇形</strong>
-                    <span>可调转角弧长 · 独立圆孔</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`preset-btn ${
-                      formDesign.chip_type === 'modular' &&
-                      formDesign.geometry.segments?.some((s) => s.kind === 'side_inlet')
-                        ? 'active'
-                        : ''
-                    }`}
-                    onClick={() => setFormDesign(SHEATH_FLOW_MODULAR_DESIGN)}
-                  >
-                    <strong>3 入口鞘流聚焦</strong>
-                    <span>120° 斜侧路 · 各自不同圆孔</span>
-                  </button>
+                      type="button"
+                      className={`preset-btn ${formDesign.chip_type === 'straight' ? 'active' : ''}`}
+                      onClick={() =>
+                        setFormDesign((prev) => ({
+                          chip_type: 'straight',
+                          geometry: {
+                            unit: 'um',
+                            continuous_channel_width: 100,
+                            continuous_channel_length: 1000,
+                            outlet_width: 100,
+                            outlet_length: 1000,
+                            channel_height: 50,
+                            inlet_port_diameter: null,
+                            dispersed_inlet_port_diameter: null,
+                            outlet_port_diameter: null,
+                            segments: null,
+                            elements: null,
+                            pattern: null,
+                          },
+                          simulation: prev.simulation
+                            ? { ...prev.simulation, inlet_flow_ul_min: [2] }
+                            : null,
+                        }))
+                      }
+                    >
+                      <strong>直通道</strong>
+                      <span>单入口 · 100×2000 μm</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${formDesign.chip_type === 'T_junction' ? 'active' : ''}`}
+                      onClick={() =>
+                        setFormDesign((prev) => ({
+                          chip_type: 'T_junction',
+                          geometry: {
+                            unit: 'um',
+                            continuous_channel_width: 100,
+                            continuous_channel_length: 1500,
+                            dispersed_channel_width: 120,
+                            dispersed_channel_length: 800,
+                            outlet_width: 150,
+                            outlet_length: 2500,
+                            channel_height: 50,
+                            inlet_port_diameter: null,
+                            dispersed_inlet_port_diameter: null,
+                            outlet_port_diameter: null,
+                            segments: null,
+                            elements: null,
+                            pattern: null,
+                          },
+                          simulation: prev.simulation
+                            ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
+                            : null,
+                        }))
+                      }
+                    >
+                      <strong>T 型液滴芯片</strong>
+                      <span>正交汇流 · 100/120/150 μm</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${formDesign.chip_type === 'Y_junction' ? 'active' : ''}`}
+                      onClick={() =>
+                        setFormDesign((prev) => ({
+                          chip_type: 'Y_junction',
+                          geometry: {
+                            unit: 'um',
+                            continuous_channel_width: 120,
+                            continuous_channel_length: 1200,
+                            dispersed_channel_width: 120,
+                            dispersed_channel_length: 1200,
+                            outlet_width: 160,
+                            outlet_length: 2000,
+                            channel_height: 50,
+                            inlet_port_diameter: null,
+                            dispersed_inlet_port_diameter: null,
+                            outlet_port_diameter: null,
+                            segments: null,
+                            elements: null,
+                            pattern: null,
+                          },
+                          simulation: prev.simulation
+                            ? { ...prev.simulation, inlet_flow_ul_min: [2, 4] }
+                            : null,
+                        }))
+                      }
+                    >
+                      <strong>Y 型混合器</strong>
+                      <span>60° 汇流 · 120/120/160 μm</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${
+                        formDesign.chip_type === 'modular' &&
+                        !formDesign.geometry.segments?.some((s) => s.kind === 'side_inlet')
+                          ? 'active'
+                          : ''
+                      }`}
+                      onClick={() => setFormDesign(DEFAULT_MODULAR_DESIGN)}
+                    >
+                      <strong>圆弧 / 曲线蛇形</strong>
+                      <span>可调转角弧长 · 独立圆孔</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${
+                        formDesign.chip_type === 'modular' &&
+                        formDesign.geometry.segments?.some((s) => s.kind === 'side_inlet')
+                          ? 'active'
+                          : ''
+                      }`}
+                      onClick={() => setFormDesign(SHEATH_FLOW_MODULAR_DESIGN)}
+                    >
+                      <strong>3 入口鞘流聚焦</strong>
+                      <span>120° 斜侧路 · 各自不同圆孔</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`preset-btn ${formDesign.chip_type === 'blocks' ? 'active' : ''}`}
+                      onClick={() => setFormDesign(DEFAULT_BLOCKS_DESIGN)}
+                    >
+                      <strong>96 孔板三联芯片</strong>
+                      <span>Ø6000 μm · 9 mm 间距 · 支持多排阵列</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="manual-section">
-                <div className="form-group-title">
-                  <span>几何尺寸</span>
-                  <span className="mono">单位: μm</span>
-                </div>
-
-                <div className="manual-grid">
-                  <div className="form-field">
-                    <label>芯片拓扑</label>
-                    <label className="input">
-                      <select
-                        value={formDesign.chip_type}
-                        onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
-                      >
-                        <option value="straight">直通道 (straight)</option>
-                        <option value="T_junction">T 型通道 (T_junction)</option>
-                        <option value="Y_junction">Y 型通道 (Y_junction)</option>
-                        <option value="modular">模块化组合/曲线/多入口 (modular)</option>
-                      </select>
-                    </label>
+                <div className="manual-section">
+                  <div className="form-group-title">
+                    <span>几何尺寸</span>
+                    <span className="mono">单位: μm</span>
                   </div>
 
-                  <div className="form-field">
-                    <label>通道高度</label>
-                    <label className="input">
-                      <input
-                        type="number"
-                        value={formDesign.geometry.channel_height}
-                        onChange={(e) =>
-                          setFormDesign((prev) => ({
-                            ...prev,
-                            geometry: {
-                              ...prev.geometry,
-                              channel_height: Number(e.target.value) || 50,
-                            },
-                          }))
-                        }
-                      />
-                      <span className="unit">μm</span>
-                    </label>
+                  <div className="manual-grid">
+                    <div className="form-field">
+                      <label>芯片拓扑</label>
+                      <label className="input">
+                        <select
+                          value={formDesign.chip_type}
+                          onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
+                        >
+                          <option value="straight">直通道 (straight)</option>
+                          <option value="T_junction">T 型通道 (T_junction)</option>
+                          <option value="Y_junction">Y 型通道 (Y_junction)</option>
+                          <option value="modular">模块化组合/曲线/多入口 (modular)</option>
+                          <option value="blocks">通用几何积木 / 多孔阵列 (blocks)</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="form-field">
+                      <label>通道高度</label>
+                      <label className="input">
+                        <input
+                          type="number"
+                          value={formDesign.geometry.channel_height}
+                          onChange={(e) =>
+                            setFormDesign((prev) => ({
+                              ...prev,
+                              geometry: {
+                                ...prev.geometry,
+                                channel_height: Number(e.target.value) || 50,
+                              },
+                            }))
+                          }
+                        />
+                        <span className="unit">μm</span>
+                      </label>
+                    </div>
+
+                    {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' && (
+                      <>
+                        <div className="form-field">
+                          <label>
+                            {formDesign.chip_type === 'T_junction' ? '连续相入口宽度' : '入口 1 宽度'}
+                          </label>
+                          <label className="input">
+                            <input
+                              type="number"
+                              value={formDesign.geometry.continuous_channel_width ?? ''}
+                              onChange={(e) => {
+                                const w = Number(e.target.value) || 100;
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    continuous_channel_width: w,
+                                    outlet_width:
+                                      prev.chip_type === 'straight' ? w : prev.geometry.outlet_width,
+                                  },
+                                }));
+                              }}
+                            />
+                            <span className="unit">μm</span>
+                          </label>
+                        </div>
+
+                        <div className="form-field">
+                          <label>
+                            {formDesign.chip_type === 'T_junction' ? '连续相入口长度' : '入口 1 长度'}
+                          </label>
+                          <label className="input">
+                            <input
+                              type="number"
+                              value={formDesign.geometry.continuous_channel_length ?? ''}
+                              onChange={(e) =>
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    continuous_channel_length: Number(e.target.value) || 1000,
+                                  },
+                                }))
+                              }
+                            />
+                            <span className="unit">μm</span>
+                          </label>
+                        </div>
+
+                        {formDesign.chip_type !== 'straight' && (
+                          <>
+                            <div className="form-field">
+                              <label>
+                                {formDesign.chip_type === 'T_junction'
+                                  ? '分散相入口宽度'
+                                  : '入口 2 宽度'}
+                              </label>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  value={formDesign.geometry.dispersed_channel_width ?? 100}
+                                  onChange={(e) =>
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      geometry: {
+                                        ...prev.geometry,
+                                        dispersed_channel_width: Number(e.target.value) || 100,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <span className="unit">μm</span>
+                              </label>
+                            </div>
+
+                            <div className="form-field">
+                              <label>
+                                {formDesign.chip_type === 'T_junction'
+                                  ? '分散相入口长度'
+                                  : '入口 2 长度'}
+                              </label>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  value={formDesign.geometry.dispersed_channel_length ?? 800}
+                                  onChange={(e) =>
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      geometry: {
+                                        ...prev.geometry,
+                                        dispersed_channel_length: Number(e.target.value) || 800,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <span className="unit">μm</span>
+                              </label>
+                            </div>
+                          </>
+                        )}
+
+                        <div className="form-field">
+                          <label>出口宽度</label>
+                          <label className="input">
+                            <input
+                              type="number"
+                              value={formDesign.geometry.outlet_width ?? ''}
+                              onChange={(e) => {
+                                const w = Number(e.target.value) || 100;
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    outlet_width: w,
+                                    continuous_channel_width:
+                                      prev.chip_type === 'straight'
+                                        ? w
+                                        : prev.geometry.continuous_channel_width,
+                                  },
+                                }));
+                              }}
+                            />
+                            <span className="unit">μm</span>
+                          </label>
+                        </div>
+
+                        <div className="form-field">
+                          <label>出口长度</label>
+                          <label className="input">
+                            <input
+                              type="number"
+                              value={formDesign.geometry.outlet_length ?? ''}
+                              onChange={(e) =>
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    outlet_length: Number(e.target.value) || 1000,
+                                  },
+                                }))
+                              }
+                            />
+                            <span className="unit">μm</span>
+                          </label>
+                        </div>
+                      </>
+                    )}
                   </div>
 
-                  {formDesign.chip_type !== 'modular' && (
-                    <>
-                      <div className="form-field">
-                        <label>
-                          {formDesign.chip_type === 'T_junction' ? '连续相入口宽度' : '入口 1 宽度'}
-                        </label>
-                        <label className="input">
-                          <input
-                            type="number"
-                            value={formDesign.geometry.continuous_channel_width}
-                            onChange={(e) => {
-                              const w = Number(e.target.value) || 100;
-                              setFormDesign((prev) => ({
-                                ...prev,
-                                geometry: {
-                                  ...prev.geometry,
-                                  continuous_channel_width: w,
-                                  outlet_width:
-                                    prev.chip_type === 'straight' ? w : prev.geometry.outlet_width,
-                                },
-                              }));
-                            }}
-                          />
-                          <span className="unit">μm</span>
-                        </label>
-                      </div>
+                  {formDesign.chip_type !== 'blocks' && (
+                    <div style={{ marginTop: 14 }}>{renderPortDiametersEditor()}</div>
+                  )}
 
-                      <div className="form-field">
-                        <label>
-                          {formDesign.chip_type === 'T_junction' ? '连续相入口长度' : '入口 1 长度'}
-                        </label>
-                        <label className="input">
-                          <input
-                            type="number"
-                            value={formDesign.geometry.continuous_channel_length}
-                            onChange={(e) =>
-                              setFormDesign((prev) => ({
-                                ...prev,
-                                geometry: {
-                                  ...prev.geometry,
-                                  continuous_channel_length: Number(e.target.value) || 1000,
-                                },
-                              }))
-                            }
-                          />
-                          <span className="unit">μm</span>
-                        </label>
-                      </div>
+                  {formDesign.chip_type === 'modular' && (
+                    <div style={{ marginTop: 14 }}>{renderModularSegmentsEditor()}</div>
+                  )}
 
-                      {formDesign.chip_type !== 'straight' && (
-                        <>
-                          <div className="form-field">
-                            <label>
-                              {formDesign.chip_type === 'T_junction'
-                                ? '分散相入口宽度'
-                                : '入口 2 宽度'}
-                            </label>
-                            <label className="input">
-                              <input
-                                type="number"
-                                value={formDesign.geometry.dispersed_channel_width ?? 100}
-                                onChange={(e) =>
-                                  setFormDesign((prev) => ({
-                                    ...prev,
-                                    geometry: {
-                                      ...prev.geometry,
-                                      dispersed_channel_width: Number(e.target.value) || 100,
-                                    },
-                                  }))
-                                }
-                              />
-                              <span className="unit">μm</span>
-                            </label>
-                          </div>
-
-                          <div className="form-field">
-                            <label>
-                              {formDesign.chip_type === 'T_junction'
-                                ? '分散相入口长度'
-                                : '入口 2 长度'}
-                            </label>
-                            <label className="input">
-                              <input
-                                type="number"
-                                value={formDesign.geometry.dispersed_channel_length ?? 800}
-                                onChange={(e) =>
-                                  setFormDesign((prev) => ({
-                                    ...prev,
-                                    geometry: {
-                                      ...prev.geometry,
-                                      dispersed_channel_length: Number(e.target.value) || 800,
-                                    },
-                                  }))
-                                }
-                              />
-                              <span className="unit">μm</span>
-                            </label>
-                          </div>
-                        </>
-                      )}
-
-                      <div className="form-field">
-                        <label>出口宽度</label>
-                        <label className="input">
-                          <input
-                            type="number"
-                            value={formDesign.geometry.outlet_width}
-                            onChange={(e) => {
-                              const w = Number(e.target.value) || 100;
-                              setFormDesign((prev) => ({
-                                ...prev,
-                                geometry: {
-                                  ...prev.geometry,
-                                  outlet_width: w,
-                                  continuous_channel_width:
-                                    prev.chip_type === 'straight'
-                                      ? w
-                                      : prev.geometry.continuous_channel_width,
-                                },
-                              }));
-                            }}
-                          />
-                          <span className="unit">μm</span>
-                        </label>
-                      </div>
-
-                      <div className="form-field">
-                        <label>出口长度</label>
-                        <label className="input">
-                          <input
-                            type="number"
-                            value={formDesign.geometry.outlet_length}
-                            onChange={(e) =>
-                              setFormDesign((prev) => ({
-                                ...prev,
-                                geometry: {
-                                  ...prev.geometry,
-                                  outlet_length: Number(e.target.value) || 1000,
-                                },
-                              }))
-                            }
-                          />
-                          <span className="unit">μm</span>
-                        </label>
-                      </div>
-                    </>
+                  {formDesign.chip_type === 'blocks' && (
+                    <div style={{ marginTop: 14 }}>{renderBlocksEditor()}</div>
                   )}
                 </div>
 
-                <div style={{ marginTop: 14 }}>{renderPortDiametersEditor()}</div>
-
-                {formDesign.chip_type === 'modular' && (
-                  <div style={{ marginTop: 14 }}>{renderModularSegmentsEditor()}</div>
+                {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' ? (
+                  <label className="manual-sim-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formDesign.simulation)}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setFormDesign((prev) => ({
+                          ...prev,
+                          simulation: enabled
+                            ? prev.simulation || {
+                                physics: 'laminar_flow',
+                                study_type: 'stationary',
+                                density_kg_m3: 998,
+                                dynamic_viscosity_pa_s: 0.001,
+                                inlet_flow_ul_min: prev.chip_type === 'straight' ? [2] : [2, 4],
+                                outlet_pressure_pa: 0,
+                              }
+                            : null,
+                        }));
+                      }}
+                    />
+                    <span>同时提交 COMSOL 单相层流仿真（需后端已配置求解器）</span>
+                  </label>
+                ) : (
+                  <div className="subtle" style={{ fontSize: 12 }}>
+                    模块化/通用积木结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
+                  </div>
                 )}
-              </div>
-
-              {formDesign.chip_type !== 'modular' ? (
-                <label className="manual-sim-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(formDesign.simulation)}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      setFormDesign((prev) => ({
-                        ...prev,
-                        simulation: enabled
-                          ? prev.simulation || {
-                              physics: 'laminar_flow',
-                              study_type: 'stationary',
-                              density_kg_m3: 998,
-                              dynamic_viscosity_pa_s: 0.001,
-                              inlet_flow_ul_min: prev.chip_type === 'straight' ? [2] : [2, 4],
-                              outlet_pressure_pa: 0,
-                            }
-                          : null,
-                      }));
-                    }}
-                  />
-                  <span>同时提交 COMSOL 单相层流仿真（需后端已配置求解器）</span>
-                </label>
-              ) : (
-                <div className="subtle" style={{ fontSize: 12 }}>
-                  模块化/曲线结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
-                </div>
-              )}
               </div>
             </LayoutContent>
           }
@@ -3701,28 +4192,29 @@ export const App: React.FC = () => {
 
       {/* ================= Modal: Structure Template Library ================= */}
       <TemplateLibraryModal
-        isOpen={showTemplateModal}
-        onOpenChange={setShowTemplateModal}
-        onSelectTemplate={(design) => void handleStartDesignRun(design)}
-        extraTemplates={[
-          {
-            name: '圆弧 / 曲线蛇形组合 (modular)',
-            tag: '模块化曲线',
-            desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
-            specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
-            ready: true,
-            design: DEFAULT_MODULAR_DESIGN,
-          },
-          {
-            name: '3 入口斜角鞘流聚焦 (modular)',
-            tag: '鞘流聚焦',
-            desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
-            specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
-            ready: true,
-            design: SHEATH_FLOW_MODULAR_DESIGN,
-          },
-        ]}
-      />
+     isOpen={showTemplateModal}
+     onOpenChange={setShowTemplateModal}
+     onSelectTemplate={(design) => void handleStartDesignRun(design)}
+     extraTemplates={[
+       {
+         name: '圆弧 / 曲线蛇形组合 (modular)',
+         tag: '模块化曲线',
+         desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
+         specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
+         ready: true,
+         design: DEFAULT_MODULAR_DESIGN,
+       },
+       {
+         name: '3 入口斜角鞘流聚焦 (modular)',
+         tag: '鞘流聚焦',
+         desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
+         specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
+         ready: true,
+         design: SHEATH_FLOW_MODULAR_DESIGN,
+       },
+       ...STANDARD_CHIP_TEMPLATES,
+     ]}
+   />
 
       {toast && <div className="toast fade-in">{toast}</div>}
     </div>
