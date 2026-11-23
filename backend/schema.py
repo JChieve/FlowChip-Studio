@@ -102,6 +102,9 @@ class BlockWell(Strict):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     x: Coord = 0.0
     y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
     diameter: Length
     is_port: bool = False
     depth_um: Length | None = None
@@ -112,6 +115,9 @@ class BlockChamber(Strict):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     x: Coord = 0.0
     y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
     width: Length
     length: Length
     corner_radius: float = Field(default=0.0, ge=0.0, le=50_000, allow_inf_nan=False)
@@ -134,6 +140,9 @@ class BlockNode(Strict):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     x: Coord = 0.0
     y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
     is_port: bool = False
     port_diameter: Length | None = None
 
@@ -217,6 +226,9 @@ class BlockLinearArray(Strict):
     prefix: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
     x: Coord = 0.0
     y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
     template: ArrayNodeTemplate
     count_x: int = Field(default=1, ge=1, le=50)
     count_y: int = Field(default=1, ge=1, le=50)
@@ -249,6 +261,149 @@ class BlockLinearArray(Strict):
         return self
 
 
+class BlockPillarArray(Strict):
+    """流道内部镂空微柱/障碍物阵列（从流道流体域中做布尔差集，用于三通道器官芯片、DLD、多孔介质等）。"""
+    kind: Literal["pillar_array"]
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    x: Coord = 0.0
+    y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
+    shape: Literal["circle", "rect"] = "circle"
+    diameter: Length | None = None
+    pillar_width: Length | None = None
+    pillar_length: Length | None = None
+    count_x: int = Field(default=1, ge=1, le=60)
+    count_y: int = Field(default=1, ge=1, le=60)
+    pitch_x: Length = 100.0
+    pitch_y: Length = 100.0
+    stagger_x: float = Field(default=0.0, ge=-50_000, le=50_000, allow_inf_nan=False)
+    col_shift_y: float = Field(default=0.0, ge=-50_000, le=50_000, allow_inf_nan=False)
+    angle_deg: float = Field(default=0.0, ge=-180.0, le=180.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_pillars(self):
+        if self.count_x * self.count_y > 600:
+            raise ValueError(
+                f"pillar_array total count ({self.count_x * self.count_y}) exceeds limit 600; "
+                "reduce count_x or count_y"
+            )
+        if self.shape == "circle":
+            if self.diameter is None:
+                raise ValueError("circle pillar_array requires diameter")
+            if self.pillar_width is not None or self.pillar_length is not None:
+                raise ValueError("circle pillar_array does not accept pillar_width/pillar_length")
+            if self.count_x > 1 and self.pitch_x <= self.diameter:
+                raise ValueError(
+                    f"pillar_array pitch_x ({self.pitch_x} um) must be > diameter ({self.diameter} um)"
+                )
+            if self.count_y > 1 and self.pitch_y <= self.diameter:
+                raise ValueError(
+                    f"pillar_array pitch_y ({self.pitch_y} um) must be > diameter ({self.diameter} um)"
+                )
+        else:
+            if self.pillar_width is None or self.pillar_length is None:
+                raise ValueError("rect pillar_array requires pillar_width and pillar_length")
+            if self.diameter is not None:
+                raise ValueError("rect pillar_array does not accept diameter")
+            if self.count_x > 1 and self.pitch_x <= self.pillar_length:
+                raise ValueError(
+                    f"pillar_array pitch_x ({self.pitch_x} um) must be > pillar_length ({self.pillar_length} um)"
+                )
+            if self.count_y > 1 and self.pitch_y <= self.pillar_width:
+                raise ValueError(
+                    f"pillar_array pitch_y ({self.pitch_y} um) must be > pillar_width ({self.pillar_width} um)"
+                )
+        return self
+
+
+class BlockSpiral(Strict):
+    """阿基米德螺旋通道原语（自动暴露 `{id}_in` 与 `{id}_out` 锚点供通道连接）。"""
+    kind: Literal["spiral"]
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    x: Coord = 0.0
+    y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
+    width: Length
+    inner_radius: Length
+    pitch: Length
+    turns: float = Field(ge=0.5, le=12.0, allow_inf_nan=False)
+    start_angle_deg: float = Field(default=0.0, ge=-360.0, le=360.0, allow_inf_nan=False)
+    direction: Literal["ccw", "cw"] = "ccw"
+
+    @model_validator(mode="after")
+    def validate_spiral(self):
+        min_r = 0.8 * self.width
+        if self.inner_radius < min_r:
+            raise ValueError(
+                f"spiral inner_radius ({self.inner_radius} um) must be >= 0.8*width ({min_r:.1f} um)"
+            )
+        min_pitch = 1.5 * self.width
+        if self.pitch < min_pitch:
+            raise ValueError(
+                f"spiral pitch ({self.pitch} um) must be >= 1.5*width ({min_pitch:.1f} um) "
+                "to preserve wall clearance between adjacent turns"
+            )
+        return self
+
+
+class BlockBifurcationTree(Strict):
+    """对称二叉分流/汇流树（1 分 2^levels 等流阻正交网络，自动暴露 {id}_root 与 {id}_leaf_0..N-1 锚点）。"""
+    kind: Literal["bifurcation_tree"]
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    x: Coord = 0.0
+    y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
+    levels: int = Field(ge=1, le=6)
+    width: Length
+    trunk_width: Length | None = None
+    stage_length: Length = 800.0
+    leaf_pitch: Length = 400.0
+    direction: Literal["right", "left", "up", "down"] = "right"
+
+    @model_validator(mode="after")
+    def validate_tree(self):
+        if self.leaf_pitch <= self.width * 1.2:
+            raise ValueError(
+                f"bifurcation_tree leaf_pitch ({self.leaf_pitch} um) must be > 1.2*width ({self.width * 1.2:.1f} um)"
+            )
+        if self.trunk_width is not None and self.trunk_width < self.width:
+            raise ValueError("bifurcation_tree trunk_width must be >= branch width")
+        return self
+
+
+class BlockGradientTree(Strict):
+    """圣诞树形多级浓度梯度发生器（自动暴露 {id}_in_0.. 与 {id}_out_0.. 锚点）。"""
+    kind: Literal["gradient_tree"]
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    x: Coord = 0.0
+    y: Coord = 0.0
+    anchor_to: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    dx: Coord = 0.0
+    dy: Coord = 0.0
+    inlets: int = Field(default=2, ge=2, le=4)
+    stages: int = Field(default=3, ge=1, le=6)
+    channel_width: Length = 120.0
+    pitch_y: Length = 1200.0
+    stage_length: Length = 1600.0
+    serpentine_cycles: int = Field(default=3, ge=0, le=12)
+    serpentine_amplitude: Length = 220.0
+    direction: Literal["right", "left"] = "right"
+
+    @model_validator(mode="after")
+    def validate_gradient(self):
+        if self.pitch_y < max(self.channel_width * 3.0, self.serpentine_amplitude * 2.4 + self.channel_width * 2.0):
+            raise ValueError(
+                f"gradient_tree pitch_y ({self.pitch_y} um) is too small for channel_width/serpentine_amplitude"
+            )
+        return self
+
+
 class BlocksPattern(Strict):
     """将整组 blocks 单元沿 X / Y 方向阵列复制为多组独立流道（如 8 排并联皮肤芯片）。"""
     count_x: int = Field(default=1, ge=1, le=50)
@@ -264,7 +419,15 @@ class BlocksPattern(Strict):
 
 
 BlockElement = Annotated[
-    BlockWell | BlockChamber | BlockNode | BlockChannel | BlockLinearArray,
+    BlockWell
+    | BlockChamber
+    | BlockNode
+    | BlockChannel
+    | BlockLinearArray
+    | BlockPillarArray
+    | BlockSpiral
+    | BlockBifurcationTree
+    | BlockGradientTree,
     Field(discriminator="kind"),
 ]
 
@@ -320,12 +483,52 @@ class Design(Strict):
             node_ids: set[str] = set()
             used_prefixes: set[str] = set()
             for el in g.elements:
+                anchor_ref = getattr(el, "anchor_to", None)
+                if anchor_ref is not None and anchor_ref not in node_ids:
+                    raise ValueError(
+                        f"Element anchor_to='{anchor_ref}' must reference an earlier node or macro-block anchor"
+                    )
                 if el.kind in ("well", "chamber", "node"):
-                    if el.id in node_ids:
+                    if el.id in node_ids or el.id in used_prefixes:
                         raise ValueError(f"Duplicate element id: {el.id}")
                     node_ids.add(el.id)
+                elif el.kind == "pillar_array":
+                    if el.id in node_ids or el.id in used_prefixes:
+                        raise ValueError(f"Duplicate pillar_array id: {el.id}")
+                    used_prefixes.add(el.id)
+                elif el.kind == "spiral":
+                    if el.id in node_ids or el.id in used_prefixes:
+                        raise ValueError(f"Duplicate spiral id: {el.id}")
+                    used_prefixes.add(el.id)
+                    for suffix in ("in", "out"):
+                        nid = f"{el.id}_{suffix}"
+                        if nid in node_ids:
+                            raise ValueError(f"Duplicate spiral anchor id: {nid}")
+                        node_ids.add(nid)
+                elif el.kind == "bifurcation_tree":
+                    if el.id in node_ids or el.id in used_prefixes:
+                        raise ValueError(f"Duplicate bifurcation_tree id: {el.id}")
+                    used_prefixes.add(el.id)
+                    anchors = [f"{el.id}_root", *[f"{el.id}_leaf_{i}" for i in range(1 << el.levels)]]
+                    for nid in anchors:
+                        if nid in node_ids:
+                            raise ValueError(f"Duplicate tree anchor id: {nid}")
+                        node_ids.add(nid)
+                elif el.kind == "gradient_tree":
+                    if el.id in node_ids or el.id in used_prefixes:
+                        raise ValueError(f"Duplicate gradient_tree id: {el.id}")
+                    used_prefixes.add(el.id)
+                    out_count = el.inlets + el.stages
+                    anchors = [
+                        *[f"{el.id}_in_{i}" for i in range(el.inlets)],
+                        *[f"{el.id}_out_{i}" for i in range(out_count)],
+                    ]
+                    for nid in anchors:
+                        if nid in node_ids:
+                            raise ValueError(f"Duplicate gradient_tree anchor id: {nid}")
+                        node_ids.add(nid)
                 elif el.kind == "linear_array":
-                    if el.prefix in used_prefixes:
+                    if el.prefix in used_prefixes or el.prefix in node_ids:
                         raise ValueError(f"Duplicate array prefix: {el.prefix}")
                     used_prefixes.add(el.prefix)
                     for ix in range(el.count_x):

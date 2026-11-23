@@ -30,6 +30,9 @@ export interface BlockWell {
   id: string;
   x?: number;
   y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
   diameter: number;
   is_port?: boolean;
   depth_um?: number | null;
@@ -40,6 +43,9 @@ export interface BlockChamber {
   id: string;
   x?: number;
   y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
   width: number;
   length: number;
   corner_radius?: number;
@@ -52,6 +58,9 @@ export interface BlockNode {
   id: string;
   x?: number;
   y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
   is_port?: boolean;
   port_diameter?: number | null;
 }
@@ -87,6 +96,9 @@ export interface BlockLinearArray {
   prefix: string;
   x?: number;
   y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
   template: ArrayNodeTemplate;
   count_x?: number;
   count_y?: number;
@@ -96,12 +108,87 @@ export interface BlockLinearArray {
   connect_y_width?: number | null;
 }
 
+export interface BlockPillarArray {
+  kind: 'pillar_array';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  shape?: 'circle' | 'rect';
+  diameter?: number | null;
+  pillar_width?: number | null;
+  pillar_length?: number | null;
+  count_x?: number;
+  count_y?: number;
+  pitch_x?: number;
+  pitch_y?: number;
+  stagger_x?: number;
+  col_shift_y?: number;
+  angle_deg?: number;
+}
+
+export interface BlockSpiral {
+  kind: 'spiral';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  width: number;
+  inner_radius: number;
+  pitch: number;
+  turns: number;
+  start_angle_deg?: number;
+  direction?: 'ccw' | 'cw';
+}
+
+export interface BlockBifurcationTree {
+  kind: 'bifurcation_tree';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  levels: number;
+  width: number;
+  trunk_width?: number | null;
+  stage_length?: number;
+  leaf_pitch?: number;
+  direction?: 'right' | 'left' | 'up' | 'down';
+}
+
+export interface BlockGradientTree {
+  kind: 'gradient_tree';
+  id: string;
+  x?: number;
+  y?: number;
+  anchor_to?: string | null;
+  dx?: number;
+  dy?: number;
+  inlets?: number;
+  stages?: number;
+  channel_width?: number;
+  pitch_y?: number;
+  stage_length?: number;
+  serpentine_cycles?: number;
+  serpentine_amplitude?: number;
+  direction?: 'right' | 'left';
+}
+
 export type BlockElement =
   | BlockWell
   | BlockChamber
   | BlockNode
   | BlockChannel
-  | BlockLinearArray;
+  | BlockLinearArray
+  | BlockPillarArray
+  | BlockSpiral
+  | BlockBifurcationTree
+  | BlockGradientTree;
 
 export interface BlocksPattern {
   count_x?: number;
@@ -153,10 +240,16 @@ export interface PortInfo {
   reservoir_center_um?: [number, number, number] | null;
 }
 
+export interface PreviewShape {
+  exterior: [number, number][];
+  holes: [number, number][][];
+}
+
 export interface PreviewData {
   unit: 'um';
   outline: [number, number][];
   outlines?: [number, number][][];
+  shapes?: PreviewShape[];
   ports: PortInfo[];
 }
 

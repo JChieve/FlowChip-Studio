@@ -76,6 +76,7 @@ import {
   submitDecision,
   subscribeRunEvents,
 } from './api';
+import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
 import { ModelSettingsPage } from './components/ModelSettingsPage';
 import {
@@ -297,18 +298,23 @@ function countDesignPorts(design: Design): { inlets: number; outlets: number } {
 }
 
 function formatBlockElement(el: BlockElement): { name: string; detail: string } {
+  const anchorSuffix =
+    'anchor_to' in el && el.anchor_to
+      ? ` · 相对 ${el.anchor_to} (${el.dx ?? 0}, ${el.dy ?? 0})`
+      : '';
+
   if (el.kind === 'well') {
     return {
       name: `圆孔 (${el.id})`,
-      detail: `Ø ${el.diameter} μm · (${el.x ?? 0}, ${el.y ?? 0})${el.is_port ? ' · 开放端口' : ''}${
-        el.depth_um != null ? ` · 深标注 ${el.depth_um} μm` : ''
-      }`,
+      detail: `Ø ${el.diameter} μm · (${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
+        el.is_port ? ' · 开放端口' : ''
+      }${el.depth_um != null ? ` · 深标注 ${el.depth_um} μm` : ''}`,
     };
   }
   if (el.kind === 'chamber') {
     return {
       name: `腔室 (${el.id})`,
-      detail: `${el.length} × ${el.width} μm · (${el.x ?? 0}, ${el.y ?? 0})${
+      detail: `${el.length} × ${el.width} μm · (${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
         el.corner_radius ? ` · R${el.corner_radius} μm` : ''
       }${el.angle_deg ? ` · ${el.angle_deg}°` : ''}`,
     };
@@ -316,7 +322,7 @@ function formatBlockElement(el: BlockElement): { name: string; detail: string } 
   if (el.kind === 'node') {
     return {
       name: `接点/端头 (${el.id})`,
-      detail: `(${el.x ?? 0}, ${el.y ?? 0})${
+      detail: `(${el.x ?? 0}, ${el.y ?? 0})${anchorSuffix}${
         el.port_diameter != null ? ` · 圆孔 Ø${el.port_diameter} μm` : el.is_port ? ' · 开放端口' : ''
       }`,
     };
@@ -333,6 +339,47 @@ function formatBlockElement(el: BlockElement): { name: string; detail: string } 
       detail: `${styleLabel}${el.waypoints?.length ? ` · ${el.waypoints.length} 折点` : ''}`,
     };
   }
+  if (el.kind === 'pillar_array') {
+    const dimDesc =
+      el.shape === 'rect'
+        ? `矩形 ${el.pillar_length ?? '-'}×${el.pillar_width ?? '-'} μm`
+        : `圆微柱 Ø${el.diameter ?? '-'} μm`;
+    const offsetDesc = el.col_shift_y
+      ? ` · 列偏 ${el.col_shift_y} μm`
+      : el.stagger_x
+      ? ` · 交错 ${el.stagger_x} μm`
+      : '';
+    return {
+      name: `微柱阵 (${el.id})`,
+      detail: `${el.count_x ?? 1}×${el.count_y ?? 1} · ${dimDesc} · 间距 ${el.pitch_x ?? 100}/${
+        el.pitch_y ?? 100
+      } μm${offsetDesc}${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'spiral') {
+    return {
+      name: `螺旋道 (${el.id})`,
+      detail: `${el.turns} 圈 · 宽 ${el.width} μm · 内半径 ${el.inner_radius} μm · 螺距 ${el.pitch} μm${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'bifurcation_tree') {
+    const leaves = 1 << el.levels;
+    return {
+      name: `二叉分流树 (${el.id})`,
+      detail: `1 分 ${leaves} (${el.levels} 级) · 支路宽 ${el.width} μm · 叶距 ${
+        el.leaf_pitch ?? 400
+      } μm${anchorSuffix}`,
+    };
+  }
+  if (el.kind === 'gradient_tree') {
+    const outCount = (el.inlets ?? 2) + (el.stages ?? 3);
+    return {
+      name: `浓度梯度树 (${el.id})`,
+      detail: `${el.inlets ?? 2} 进 ${outCount} 出 (${el.stages ?? 3} 级) · 宽 ${
+        el.channel_width ?? 120
+      } μm${anchorSuffix}`,
+    };
+  }
   const t = el.template;
   const tplDesc =
     t.kind === 'well'
@@ -345,7 +392,7 @@ function formatBlockElement(el: BlockElement): { name: string; detail: string } 
     name: `阵列 (${el.prefix})`,
     detail: `${el.count_x ?? 1}×${el.count_y ?? 1} · ${tplDesc} · 间距 ${el.pitch_x ?? 1000}/${
       el.pitch_y ?? 1000
-    } μm${connParts.length ? ` · ${connParts.join(' / ')}` : ''}`,
+    } μm${connParts.length ? ` · ${connParts.join(' / ')}` : ''}${anchorSuffix}`,
   };
 }
 
@@ -2708,7 +2755,7 @@ export const App: React.FC = () => {
           >
             <LayoutGrid className="icon" />
             结构模板库
-            <span className="count">5 已就绪</span>
+            <span className="count">{5 + STANDARD_CHIP_TEMPLATES.length} 已就绪</span>
           </button>
           <button
             type="button"
@@ -4145,28 +4192,29 @@ export const App: React.FC = () => {
 
       {/* ================= Modal: Structure Template Library ================= */}
       <TemplateLibraryModal
-        isOpen={showTemplateModal}
-        onOpenChange={setShowTemplateModal}
-        onSelectTemplate={(design) => void handleStartDesignRun(design)}
-        extraTemplates={[
-          {
-            name: '圆弧 / 曲线蛇形组合 (modular)',
-            tag: '模块化曲线',
-            desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
-            specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
-            ready: true,
-            design: DEFAULT_MODULAR_DESIGN,
-          },
-          {
-            name: '3 入口斜角鞘流聚焦 (modular)',
-            tag: '鞘流聚焦',
-            desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
-            specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
-            ready: true,
-            design: SHEATH_FLOW_MODULAR_DESIGN,
-          },
-        ]}
-      />
+     isOpen={showTemplateModal}
+     onOpenChange={setShowTemplateModal}
+     onSelectTemplate={(design) => void handleStartDesignRun(design)}
+     extraTemplates={[
+       {
+         name: '圆弧 / 曲线蛇形组合 (modular)',
+         tag: '模块化曲线',
+         desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
+         specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
+         ready: true,
+         design: DEFAULT_MODULAR_DESIGN,
+       },
+       {
+         name: '3 入口斜角鞘流聚焦 (modular)',
+         tag: '鞘流聚焦',
+         desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
+         specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
+         ready: true,
+         design: SHEATH_FLOW_MODULAR_DESIGN,
+       },
+       ...STANDARD_CHIP_TEMPLATES,
+     ]}
+   />
 
       {toast && <div className="toast fade-in">{toast}</div>}
     </div>

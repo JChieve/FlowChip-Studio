@@ -1,14 +1,15 @@
+import copy
 import json
 import logging
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.llm import create_model, error_code
-from backend.schema import Design
+from backend.schema import BlockElement, BlocksPattern, Design, Length
 from backend.storage import encode
 from engineering.cad import layout as validate_layout
 
@@ -24,28 +25,41 @@ Your responsibilities:
    - `new_design`: user asks for a different chip type/application/layout. When `new_design`, ignore conflicting dimensions from `confirmed_parent`.
 2. Merge clear dimensions and constraints from the request and relevant context without inventing missing numbers.
 3. Know the CAD engine capabilities:
-   - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, and multi-row parallel designs):
-     - `well` (circular well/port, optional `depth_um` metadata), `chamber` (rounded/rectangular cavity), `node` (manifold T-junction anchor or open channel end with optional `is_port`/`port_diameter`), `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), and `linear_array`.
-     - `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`): replicates ONE unit across X/Y as multiple independent disconnected flow units (MultiPolygon DXF is natively supported!). For repeated multi-row chips (e.g., 8 rows x 3 wells), specify ONE unit + `pattern` instead of listing all rows manually.
-     - Exports single-layer 2D top-down outline (`simulation=null`).
+   - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, closed-loop mixers/gradients, micropillar arrays, spirals, and multi-row parallel designs):
+     - `well`, `chamber`, `node`, `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), and `linear_array`.
+     - `pillar_array`: hollow micro-pillar/obstacle arrays subtracted from chambers/channels (`shape='circle'|'rect'`, `diameter` or `pillar_width`/`pillar_length`, `count_x`, `count_y`, `pitch_x`, `pitch_y`, optional `stagger_x` or `col_shift_y`, up to 600 pillars).
+     - `spiral`: Archimedean spiral channel (`id`, `x`, `y`, `width`, `inner_radius`, `pitch`, `turns`, `start_angle_deg`, `direction='ccw'|'cw'`), automatically exposing `{id}_in` and `{id}_out` anchors.
+     - `bifurcation_tree`: symmetric 1-to-2^levels orthogonal splitting/merging manifold (`levels` 1..6, `width`, optional `trunk_width`, `stage_length`, `leaf_pitch`, `direction='right'|'left'|'up'|'down'`), automatically exposing `{id}_root` and `{id}_leaf_0`..`{id}_leaf_{2^levels-1}` anchors.
+     - `gradient_tree`: parametric Christmas-tree concentration gradient generator (`inlets` 2..4, `stages` 1..6, `channel_width`, `pitch_y`, `stage_length`, `serpentine_cycles`, `serpentine_amplitude`, `direction='right'|'left'`), automatically exposing `{id}_in_0..` and `{id}_out_0..` anchors.
+     - Relative positioning: any `blocks` element supports `anchor_to` (referencing an earlier node or macro-block anchor) + `dx`/`dy` offsets.
+     - Closed loops / interior holes and MultiPolygon disconnected units via `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) are all natively supported in DXF, 2D/3D preview, and STEP export.
+     - Exports single-layer 2D top-down height (`simulation=null`).
    - `modular` (for sequential single-path channels: `straight`, `taper`, `arc`, `serpentine`, `side_inlet`, `simulation=null`).
    - Classic templates (`straight`, `T_junction`, `Y_junction`, with optional port diameters and optional laminar `simulation`).
-   - Note: true 3D multi-layer heights/valves, hollow micro-pillar arrays, and spirals are not standalone primitives yet; explain the single-layer 2D approximation if relevant.
+   - Note: true multi-layer 2.5D/3D differing heights/valves (e.g. step emulsification, herringbone ridges, multi-depth chemotaxis) and 3D coaxial tubes are not natively extruded at separate depths yet; explain the single-layer 2D approximation clearly if requested.
 4. When critical dimensions are missing or conflicting, call `ask_clarification` with concise Chinese questions and practical options. Do NOT guess missing sizes.
 5. When key requirements and dimensions are clear enough to compile, call `submit_design_spec` with concise Chinese `summary_steps` (2-5 short numbered steps) and structured `spec`.
 """
 
 COMPILER_SYSTEM = """You are the CAD Compiler Agent of FlowChip Studio.
-You receive a clean, structured `DesignSpec` translated by the Language Agent.
-Your ONLY job is to call `propose_design` with a valid `Design` JSON payload (all dimensions in um). Do not write long essays.
+You receive a clean, structured `DesignSpec` translated by the Language Agent (and optionally `confirmed_parent`).
+Your ONLY job is to call `patch_blocks` or `propose_design` with a valid JSON payload (all dimensions in um). Do not write long essays.
 
-Rules:
-- Prefer `chip_type="blocks"` (`geometry.elements`, optional `geometry.pattern`, `simulation=null`) for multi-well/96-well layouts, chambers, manifolds, and multi-row parallel chips.
-- CRITICAL for repeated parallel rows/units (e.g. 8 rows of 3-well manifolds): define ONLY ONE single row/unit in `geometry.elements` and use `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) to replicate it! Never manually list dozens of repeated rows.
-- Use `kind="node"` for T-junction anchors along a manifold channel and for open extended channel ends (`is_port=true`, optional `port_diameter`).
+Tool selection rules:
+- PREFER `patch_blocks` whenever `confirmed_parent` exists with `chip_type="blocks"` AND the user is modifying, adding to, or removing parts of the current chip (e.g., changing channel_height, tweaking well diameters/pillar counts, adding a downstream chamber/tree, or changing `pattern`). Never rewrite the entire JSON when a small patch suffices.
+- Use `propose_design` when starting a new design, switching `chip_type`, or when `confirmed_parent` is absent or not `blocks`.
+
+Design rules:
+- Prefer `chip_type="blocks"` (`geometry.elements`, optional `geometry.pattern`, `simulation=null`) for multi-well/96-well layouts, chambers, manifolds, closed-loop gradient/SAR networks, micropillar/DLD/porous chips, spirals, and multi-row parallel chips.
+- CRITICAL for repeated parallel rows/units: define ONLY ONE single row/unit in `geometry.elements` and use `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) to replicate it!
+- Use `kind="bifurcation_tree"` instead of manually wiring 1-to-2/4/8/16/32/64 splitters, and connect downstream elements to `{id}_leaf_i` using `anchor_to` + `dx`/`dy`.
+- Use `kind="gradient_tree"` for Christmas-tree concentration gradients and connect inlets/chambers to `{id}_in_i` and `{id}_out_i` using `anchor_to` + `dx`/`dy`.
+- Use `kind="pillar_array"` inside a `chamber` to create hollow micropillars, 3-lane hydrogel OoC barriers, DLD shifted arrays (`col_shift_y`), or staggered porous media (`stagger_x`).
+- Use `kind="spiral"` for Archimedean spirals and connect ports/outlets to `{id}_in` and `{id}_out`.
+- Use `kind="node"` for T-junction/split anchors and open extended channel ends (`is_port=true`, optional `port_diameter`).
 - Use classic `straight`, `T_junction`, or `Y_junction` when a simple 1-inlet or 2-inlet junction fits (set `simulation=null` unless simulation parameters are explicitly requested).
 - Use `chip_type="modular"` (`geometry.segments`, `simulation=null`) for sequential single-line channels with `arc`, `serpentine`, `taper`, or `side_inlet`.
-- If `propose_design` returns a schema or geometry layout error, adjust the offending parameters cleanly and call `propose_design` again.
+- If `patch_blocks` or `propose_design` returns a schema or geometry layout error, adjust the offending parameters cleanly and retry.
 """
 
 ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文语言解释 Agent。
@@ -99,6 +113,126 @@ class DesignSpec(BaseModel):
     request_simulation: bool = False
 
 
+class BlockElementUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    target_id: str = Field(
+        min_length=1,
+        max_length=132,
+        description=(
+            "Target element identifier: `id` for well/chamber/node/pillar_array/spiral/bifurcation_tree/gradient_tree, "
+            "`prefix` for linear_array, or `from_id->to_id` for channel."
+        ),
+    )
+    changes: dict[str, Any] = Field(
+        min_length=1,
+        description="Partial fields to merge into the matched element (e.g. {'diameter': 1200} or {'width': 150}).",
+    )
+
+
+class BlocksPatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    channel_height: Length | None = Field(default=None, description="Optional new channel_height in um.")
+    pattern: BlocksPattern | None = Field(default=None, description="Optional new or updated geometry.pattern.")
+    clear_pattern: bool = Field(default=False, description="Set true to remove geometry.pattern (single unit).")
+    remove_ids: list[str] = Field(
+        default_factory=list,
+        description="List of element `id`, `prefix`, or `from_id->to_id` channel keys to remove.",
+    )
+    update_elements: list[BlockElementUpdate] = Field(
+        default_factory=list,
+        description="List of partial updates applied to existing elements.",
+    )
+    add_elements: list[BlockElement] = Field(
+        default_factory=list,
+        description="New block elements to append to geometry.elements.",
+    )
+
+
+def _element_key(el: dict[str, Any]) -> str:
+    kind = el.get("kind")
+    if kind == "linear_array":
+        return str(el.get("prefix", ""))
+    if kind == "channel":
+        return f"{el.get('from_id', '')}->{el.get('to_id', '')}"
+    return str(el.get("id", ""))
+
+
+def apply_blocks_patch(
+    parent_design: dict[str, Any] | Design,
+    patch: BlocksPatchInput | dict[str, Any],
+) -> Design:
+    """将增量补丁应用到已有的 blocks 设计上，并立即执行 Schema 与 CAD 几何校验。"""
+    base = (
+        parent_design.model_dump(mode="json")
+        if isinstance(parent_design, Design)
+        else copy.deepcopy(parent_design)
+    )
+    if base.get("chip_type") != "blocks":
+        raise ValueError(
+            "patch_blocks can only be used when confirmed_parent has chip_type='blocks'; "
+            "use propose_design to create or convert a design."
+        )
+
+    patch_obj = patch if isinstance(patch, BlocksPatchInput) else BlocksPatchInput.model_validate(patch)
+    geom = base.setdefault("geometry", {})
+    elements: list[dict[str, Any]] = list(geom.get("elements") or [])
+
+    if patch_obj.channel_height is not None:
+        geom["channel_height"] = patch_obj.channel_height
+    if patch_obj.clear_pattern:
+        geom["pattern"] = None
+    elif patch_obj.pattern is not None:
+        geom["pattern"] = patch_obj.pattern.model_dump(mode="json")
+
+    if patch_obj.remove_ids:
+        remove_set = set(patch_obj.remove_ids)
+        kept: list[dict[str, Any]] = []
+        removed_prefixes: set[str] = set()
+        for el in elements:
+            key = _element_key(el)
+            if key in remove_set:
+                if el.get("kind") in ("linear_array", "spiral", "bifurcation_tree", "gradient_tree"):
+                    removed_prefixes.add(key)
+                continue
+            kept.append(el)
+
+        def _is_dangling(node_ref: str) -> bool:
+            if node_ref in remove_set:
+                return True
+            return any(node_ref.startswith(f"{p}_") for p in removed_prefixes)
+
+        elements = [
+            el
+            for el in kept
+            if el.get("kind") != "channel"
+            or (not _is_dangling(str(el.get("from_id", ""))) and not _is_dangling(str(el.get("to_id", ""))))
+        ]
+
+    for upd in patch_obj.update_elements:
+        matched = False
+        for idx, el in enumerate(elements):
+            if _element_key(el) == upd.target_id:
+                elements[idx] = {**el, **upd.changes}
+                matched = True
+                break
+        if not matched:
+            available = [_element_key(e) for e in elements]
+            raise ValueError(
+                f"update_elements target_id '{upd.target_id}' not found. Available keys: {available}"
+            )
+
+    for new_el in patch_obj.add_elements:
+        elements.append(new_el.model_dump(mode="json", exclude_none=True))
+
+    geom["elements"] = elements
+
+    validated = Design.model_validate(base)
+    validate_layout(validated)
+    return validated
+
+
 @tool
 def submit_design_spec(summary_steps: str, spec: DesignSpec) -> str:
     """Submit a validated, dimension-complete design specification to the CAD Compiler."""
@@ -114,6 +248,12 @@ def ask_clarification(summary: str, questions: list[ClarificationItem]) -> str:
 @tool
 def propose_design(design: Design) -> str:
     """Validate a complete design and request human confirmation. Does not run engineering tools."""
+    return "待用户确认"
+
+
+@tool
+def patch_blocks(patch: BlocksPatchInput) -> str:
+    """Incrementally patch an existing `blocks` confirmed_parent design without rewriting the whole JSON."""
     return "待用户确认"
 
 
@@ -273,8 +413,10 @@ def cad_compiler(state: State):
     spec = state.get("spec") or {}
     effective_parent = None if spec.get("intent") == "new_design" else state.get("parent")
     steps_text = (state.get("spec_steps") or "").strip()
+    can_patch = isinstance(effective_parent, dict) and effective_parent.get("chip_type") == "blocks"
 
-    llm = model().bind_tools([propose_design])
+    tools = [patch_blocks, propose_design] if can_patch else [propose_design]
+    llm = model().bind_tools(tools)
     messages = [
         SystemMessage(content=COMPILER_SYSTEM),
         HumanMessage(content=encode({
@@ -305,8 +447,9 @@ def cad_compiler(state: State):
             if response.invalid_tool_calls:
                 err_msg = encode(response.invalid_tool_calls)
                 messages.append(AIMessage(content="（上轮工具调用参数格式无效）"))
+                hint_tools = "`patch_blocks` or `propose_design`" if can_patch else "`propose_design`"
                 messages.append(HumanMessage(
-                    content=f"Invalid tool call JSON ({err_msg}). Call `propose_design` with valid `design` parameters."
+                    content=f"Invalid tool call JSON ({err_msg}). Call {hint_tools} with valid parameters."
                 ))
                 continue
             meta = getattr(response, "response_metadata", None) or {}
@@ -316,9 +459,10 @@ def cad_compiler(state: State):
                 if not truncated_retried:
                     truncated_retried = True
                     messages.append(AIMessage(content=text or "（上轮编译输出截断）"))
+                    hint_tools = "`patch_blocks` (for partial edits) or `propose_design`" if can_patch else "`propose_design`"
                     messages.append(HumanMessage(
-                        content="Output was truncated before calling `propose_design`. "
-                                "Use `geometry.pattern` for repeated units, omit prose, and immediately call `propose_design`."
+                        content=f"Output was truncated before calling {hint_tools}. "
+                                "Use `geometry.pattern` for repeated units, omit prose, and immediately call the tool."
                     ))
                     continue
                 return {
@@ -351,7 +495,41 @@ def cad_compiler(state: State):
 
         messages.append(response)
         for call in response.tool_calls:
-            if call["name"] == "propose_design":
+            if call["name"] == "patch_blocks":
+                if not can_patch or not effective_parent:
+                    result = "No blocks confirmed_parent available; call `propose_design` instead."
+                else:
+                    try:
+                        raw_patch = call["args"].get("patch") if isinstance(call["args"], dict) else None
+                        if raw_patch is None and isinstance(call["args"], dict):
+                            raw_patch = call["args"]
+                        if isinstance(raw_patch, str):
+                            raw_patch = json.loads(raw_patch)
+                        design = apply_blocks_patch(effective_parent, raw_patch)
+                    except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                        last_validation_hint = _format_constraint_hint(exc)
+                        if isinstance(exc, ValidationError):
+                            result = encode(exc.errors(include_url=False, include_input=False, include_context=True))
+                        elif isinstance(exc, json.JSONDecodeError):
+                            result = f"Invalid JSON in patch_blocks: {exc}"
+                        else:
+                            result = (
+                                f"Incremental patch validation failed: {exc}. "
+                                "Fix the patch fields or call `propose_design`."
+                            )
+                    else:
+                        body = steps_text or (response.text or "").strip()
+                        answer_text = (
+                            f"{body}\n\n---\n已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
+                            if body
+                            else "已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
+                        )
+                        return {
+                            "proposal": design.model_dump(mode="json"),
+                            "answer": answer_text[:6000],
+                            "error_info": None,
+                        }
+            elif call["name"] == "propose_design":
                 try:
                     raw = call["args"].get("design") if isinstance(call["args"], dict) else None
                     if raw is None and isinstance(call["args"], dict) and "chip_type" in call["args"]:
@@ -388,7 +566,7 @@ def cad_compiler(state: State):
                         "error_info": None,
                     }
             else:
-                result = "Unsupported tool; call `propose_design`."
+                result = "Unsupported tool; call `patch_blocks` or `propose_design`."
             messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
 
     return {

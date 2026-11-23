@@ -9,7 +9,13 @@ from shapely.affinity import translate
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
-from backend.schema import Design
+from backend.schema import (
+    BlockBifurcationTree,
+    BlockGradientTree,
+    BlockPillarArray,
+    BlockSpiral,
+    Design,
+)
 
 
 def freecad_artifacts():
@@ -25,9 +31,15 @@ def export_freecad(target: Path):
     script = Path(__file__).with_name("freecad_export.py").resolve()
     env = {name: os.environ[name] for name in ("HOME", "PATH", "SYSTEMROOT") if name in os.environ}
     env["PYTHONPATH"] = str(python.parent.parent / "lib")
-    subprocess.run([str(python), str(script), str(target.resolve())], cwd=target,
-                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   check=True, timeout=40)
+    subprocess.run(
+        [str(python), str(script), str(target.resolve())],
+        cwd=target,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        check=True,
+        timeout=40,
+    )
 
 
 def _point(dx: float, dy: float, distance: float, side: float) -> tuple[float, float]:
@@ -105,17 +117,271 @@ def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polyg
     return merged
 
 
-def _extract_valid_polygons(geom) -> list[Polygon]:
+def _spiral_ribbon_poly(
+    el: BlockSpiral, ox: float, oy: float
+) -> tuple[Polygon, tuple[float, float], tuple[float, float]]:
+    """生成阿基米德螺旋通道多边形，并返回内端与外端中心锚点坐标。"""
+    w2 = el.width / 2.0
+    b = el.pitch / (2.0 * math.pi)
+    phi0 = math.radians(el.start_angle_deg)
+    sign = 1.0 if el.direction == "ccw" else -1.0
+    total_theta = 2.0 * math.pi * el.turns
+    steps = max(24, int(math.ceil(el.turns * 72)))
+
+    left_pts: list[tuple[float, float]] = []
+    right_pts: list[tuple[float, float]] = []
+    p_in = (0.0, 0.0)
+    p_out = (0.0, 0.0)
+
+    for i in range(steps + 1):
+        theta = total_theta * (i / steps)
+        r = el.inner_radius + b * theta
+        phi = phi0 + sign * theta
+        cos_p = math.cos(phi)
+        sin_p = math.sin(phi)
+        px = ox + r * cos_p
+        py = oy + r * sin_p
+        if i == 0:
+            p_in = (px, py)
+        if i == steps:
+            p_out = (px, py)
+
+        tx = b * cos_p - sign * r * sin_p
+        ty = b * sin_p + sign * r * cos_p
+        t_len = math.hypot(tx, ty)
+        if t_len < 1e-12:
+            continue
+        nx = -ty / t_len
+        ny = tx / t_len
+        left_pts.append((px + nx * w2, py + ny * w2))
+        right_pts.append((px - nx * w2, py - ny * w2))
+
+    poly = Polygon(right_pts + list(reversed(left_pts)))
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    if poly.geom_type == "MultiPolygon":
+        poly = max(poly.geoms, key=lambda g: g.area)
+    if poly.geom_type != "Polygon" or not poly.is_valid or poly.area <= 0:
+        raise ValueError(
+            f"Spiral '{el.id}' produced an invalid geometry; increase inner_radius or pitch"
+        )
+    return poly, p_in, p_out
+
+
+def _pillar_array_polys(el: BlockPillarArray, ox: float, oy: float) -> list[Polygon]:
+    """生成微柱/障碍物阵列多边形列表（支持矩形网格、交错排布及 DLD 列偏移包裹）。"""
+    heading = math.radians(el.angle_deg)
+    x_start = -((el.count_x - 1) * el.pitch_x) / 2.0
+    total_y_span = el.count_y * el.pitch_y
+    use_col_shift = abs(el.col_shift_y) > 1e-9
+
+    polys: list[Polygon] = []
+    for ix in range(el.count_x):
+        lx_base = x_start + ix * el.pitch_x
+        for iy in range(el.count_y):
+            lx = lx_base + (el.stagger_x if (iy % 2 == 1) else 0.0)
+            if use_col_shift:
+                ly = ((iy * el.pitch_y + el.pitch_y / 2.0 + ix * el.col_shift_y) % total_y_span) - (
+                    total_y_span / 2.0
+                )
+            else:
+                ly = -((el.count_y - 1) * el.pitch_y) / 2.0 + iy * el.pitch_y
+
+            gx, gy = _local_to_global(ox, oy, heading, lx, ly)
+            if el.shape == "circle":
+                assert el.diameter is not None
+                polys.append(_circle_poly(gx, gy, el.diameter, segments=24))
+            else:
+                assert el.pillar_width is not None and el.pillar_length is not None
+                polys.append(_rounded_rect_poly(gx, gy, el.pillar_width, el.pillar_length, 0.0, el.angle_deg))
+    return polys
+
+
+def _resolve_origin(el, node_centers: dict[str, tuple[float, float]]) -> tuple[float, float]:
+    anchor_to = getattr(el, "anchor_to", None)
+    if anchor_to:
+        if anchor_to not in node_centers:
+            raise ValueError(f"Unknown anchor_to target '{anchor_to}'")
+        ax, ay = node_centers[anchor_to]
+        return ax + float(getattr(el, "dx", 0.0)), ay + float(getattr(el, "dy", 0.0))
+    return float(el.x), float(el.y)
+
+
+def _bifurcation_tree_polys(
+    el: BlockBifurcationTree, ox: float, oy: float
+) -> tuple[list[Polygon], dict[str, tuple[float, float]]]:
+    """生成对称二叉正交分流/汇流树多边形及锚点字典。"""
+    heading = {"right": 0.0, "up": math.pi / 2.0, "left": math.pi, "down": -math.pi / 2.0}[el.direction]
+    levels = el.levels
+    n_leaves = 1 << levels
+    w_leaf = float(el.width)
+    w_trunk = float(el.trunk_width if el.trunk_width is not None else el.width)
+
+    level_ys: list[list[float]] = [[] for _ in range(levels + 1)]
+    level_ys[levels] = [(i - (n_leaves - 1) / 2.0) * el.leaf_pitch for i in range(n_leaves)]
+    for lv in range(levels - 1, -1, -1):
+        child_ys = level_ys[lv + 1]
+        level_ys[lv] = [0.5 * (child_ys[2 * i] + child_ys[2 * i + 1]) for i in range(1 << lv)]
+
+    polys: list[Polygon] = []
+    for lv in range(levels):
+        x0 = lv * el.stage_length
+        x1 = (lv + 1) * el.stage_length
+        x_mid = 0.5 * (x0 + x1)
+        t = lv / max(1, levels - 1) if levels > 1 else 1.0
+        w_cur = w_trunk + (w_leaf - w_trunk) * t
+        for i, y_parent in enumerate(level_ys[lv]):
+            for child_idx in (2 * i, 2 * i + 1):
+                y_child = level_ys[lv + 1][child_idx]
+                local_pts = [(x0, y_parent), (x_mid, y_parent), (x_mid, y_child), (x1, y_child)]
+                global_pts = [_local_to_global(ox, oy, heading, lx, ly) for lx, ly in local_pts]
+                polys.append(_polyline_ribbon_poly(global_pts, w_cur))
+
+    anchors: dict[str, tuple[float, float]] = {
+        f"{el.id}_root": (ox, oy),
+    }
+    x_leaf = levels * el.stage_length
+    for i, y_l in enumerate(level_ys[levels]):
+        anchors[f"{el.id}_leaf_{i}"] = _local_to_global(ox, oy, heading, x_leaf, y_l)
+    return polys, anchors
+
+
+def _gradient_tree_polys(
+    el: BlockGradientTree, ox: float, oy: float
+) -> tuple[list[Polygon], dict[str, tuple[float, float]]]:
+    """生成圣诞树形多级浓度梯度网络多边形及进/出口锚点字典。"""
+    heading = 0.0 if el.direction == "right" else math.pi
+    w = float(el.channel_width)
+    split_dx = max(el.pitch_y * 0.65, w * 4.0)
+    polys: list[Polygon] = []
+    anchors: dict[str, tuple[float, float]] = {}
+
+    def to_g(lx: float, ly: float) -> tuple[float, float]:
+        return _local_to_global(ox, oy, heading, lx, ly)
+
+    def stage_ys(count: int) -> list[float]:
+        return [(i - (count - 1) / 2.0) * el.pitch_y for i in range(count)]
+
+    cur_x = 0.0
+    prev_ys = stage_ys(el.inlets)
+    for i, y0 in enumerate(prev_ys):
+        anchors[f"{el.id}_in_{i}"] = to_g(cur_x, y0)
+
+    for s in range(1, el.stages + 1):
+        next_count = el.inlets + s
+        next_ys = stage_ys(next_count)
+        mix_x0 = cur_x + split_dx
+        mix_x1 = mix_x0 + el.stage_length
+
+        for i, y_up in enumerate(prev_ys):
+            for j in (i, i + 1):
+                y_dn = next_ys[j]
+                polys.append(_polyline_ribbon_poly([to_g(cur_x, y_up), to_g(mix_x0, y_dn)], w))
+
+        for y_dn in next_ys:
+            if el.serpentine_cycles > 0:
+                serp_pts = [to_g(mix_x0, y_dn)]
+                step_x = el.stage_length / (el.serpentine_cycles * 2)
+                for k in range(el.serpentine_cycles * 2):
+                    lx = mix_x0 + (k + 0.5) * step_x
+                    ly = y_dn + (el.serpentine_amplitude if k % 2 == 0 else -el.serpentine_amplitude)
+                    serp_pts.append(to_g(lx, ly))
+                serp_pts.append(to_g(mix_x1, y_dn))
+                polys.append(_polyline_ribbon_poly(serp_pts, w))
+            else:
+                polys.append(_polyline_ribbon_poly([to_g(mix_x0, y_dn), to_g(mix_x1, y_dn)], w))
+
+        cur_x = mix_x1
+        prev_ys = next_ys
+
+    for i, y_end in enumerate(prev_ys):
+        anchors[f"{el.id}_out_{i}"] = to_g(cur_x, y_end)
+    return polys, anchors
+
+
+def _signed_area(coords: list[tuple[float, float]]) -> float:
+    area2 = 0.0
+    n = len(coords)
+    for i in range(n):
+        x1, y1 = coords[i]
+        x2, y2 = coords[(i + 1) % n]
+        area2 += x1 * y2 - x2 * y1
+    return 0.5 * area2
+
+
+def _orient_ring(coords: list[tuple[float, float]], ccw: bool = True) -> list[tuple[float, float]]:
+    if len(coords) < 3:
+        return coords
+    area = _signed_area(coords)
+    if (ccw and area < 0) or ((not ccw) and area > 0):
+        return list(reversed(coords))
+    return coords
+
+
+def _clean_outline(
+    coords: list[tuple[float, float]], min_dist: float = 0.01, ccw: bool = True
+) -> list[tuple[float, float]]:
+    """清理极短微边（默认 0.01 um = 1e-5 mm，安全避开 OpenCASCADE 1e-7 mm 容差）、直边共线点并规范绕向。"""
+    pts: list[tuple[float, float]] = []
+    for x, y in coords:
+        px, py = float(x), float(y)
+        if not pts or math.hypot(px - pts[-1][0], py - pts[-1][1]) >= min_dist:
+            pts.append((px, py))
+    while len(pts) > 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < min_dist:
+        pts.pop()
+    if len(pts) < 3:
+        return _orient_ring([(float(x), float(y)) for x, y in coords], ccw=ccw)
+
+    simplified: list[tuple[float, float]] = []
+    n = len(pts)
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p_curr = pts[i]
+        p_next = pts[(i + 1) % n]
+        vx, vy = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
+        base = math.hypot(vx, vy)
+        if base < min_dist:
+            continue
+        cross = abs((p_curr[0] - p_prev[0]) * vy - (p_curr[1] - p_prev[1]) * vx)
+        dot = (p_curr[0] - p_prev[0]) * (p_next[0] - p_curr[0]) + (p_curr[1] - p_prev[1]) * (
+            p_next[1] - p_curr[1]
+        )
+        if cross / base < 1e-5 and dot > 0:
+            continue
+        simplified.append(p_curr)
+
+    if len(simplified) >= 3:
+        candidate = Polygon(simplified)
+        if candidate.is_valid and candidate.area > 0 and not candidate.interiors:
+            return _orient_ring(simplified, ccw=ccw)
+    return _orient_ring(pts, ccw=ccw)
+
+
+def _polygon_to_shape_dict(poly: Polygon) -> dict:
+    exterior = _clean_outline(list(poly.exterior.coords)[:-1], ccw=True)
+    holes: list[list[tuple[float, float]]] = []
+    for ring in poly.interiors:
+        ring_coords = list(ring.coords)[:-1]
+        if len(ring_coords) >= 3 and Polygon(ring_coords).area > 1e-2:
+            holes.append(_clean_outline(ring_coords, ccw=False))
+    return {"exterior": exterior, "holes": holes}
+
+
+def _extract_valid_polygons(geom, allow_holes: bool = False) -> list[Polygon]:
+    if geom.is_empty:
+        raise ValueError("Layout produced empty geometry; check pillar subtraction or element positions")
     if geom.geom_type == "Polygon":
         polys = [geom]
     elif geom.geom_type == "MultiPolygon":
         polys = list(geom.geoms)
+    elif geom.geom_type == "GeometryCollection":
+        polys = [g for g in geom.geoms if g.geom_type == "Polygon" and g.area > 1e-2]
     else:
         raise ValueError(f"Layout produced unsupported geometry type: {geom.geom_type}")
     if not polys:
-        raise ValueError("Layout produced no geometry")
+        raise ValueError("Layout produced no valid fluid polygons")
     for p in polys:
-        if p.interiors:
+        if not allow_holes and p.interiors:
             raise ValueError(
                 "Layout formed an enclosed hole/loop; "
                 "adjust channel waypoints, node spacing, or serpentine amplitude/cycles"
@@ -304,7 +570,7 @@ def _attach_port_reservoirs(
     return merged
 
 
-def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
+def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
     g = design.geometry
     h = g.channel_height
     elements = g.elements or []
@@ -314,6 +580,7 @@ def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], lis
     pending_open_nodes: dict[str, tuple[float, float]] = {}
     node_connections: dict[str, list[tuple[tuple[float, float], float]]] = {}
     all_polys: list[Polygon] = []
+    cut_polys: list[Polygon] = []
     unit_ports: list[dict] = []
 
     def register_solid_node(
@@ -340,44 +607,67 @@ def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], lis
                 "reservoir_center_um": [float(cx), float(cy), float(h / 2.0)],
             })
 
-    # 第一遍：展开所有节点（well / chamber / node）与线性阵列
+    # 第一遍：展开节点、螺旋道、微柱阵、复合积木与线性阵列（全部支持 anchor_to 相对定位）
     for el in elements:
         if el.kind == "well":
-            poly = _circle_poly(el.x, el.y, el.diameter)
+            ox, oy = _resolve_origin(el, node_centers)
+            poly = _circle_poly(ox, oy, el.diameter)
             register_solid_node(
                 el.id,
-                el.x,
-                el.y,
+                ox,
+                oy,
                 poly,
                 is_port=el.is_port,
                 port_diameter=el.diameter if el.is_port else None,
                 area_um2=math.pi * (el.diameter / 2.0) ** 2,
             )
         elif el.kind == "chamber":
-            poly = _rounded_rect_poly(el.x, el.y, el.width, el.length, el.corner_radius, el.angle_deg)
-            register_solid_node(el.id, el.x, el.y, poly, is_port=False, area_um2=el.width * el.length)
+            ox, oy = _resolve_origin(el, node_centers)
+            poly = _rounded_rect_poly(ox, oy, el.width, el.length, el.corner_radius, el.angle_deg)
+            register_solid_node(el.id, ox, oy, poly, is_port=False, area_um2=el.width * el.length)
         elif el.kind == "node":
             if el.id in node_centers:
                 raise ValueError(f"Duplicate node id '{el.id}'")
+            ox, oy = _resolve_origin(el, node_centers)
             if el.port_diameter is not None:
-                poly = _circle_poly(el.x, el.y, el.port_diameter)
+                poly = _circle_poly(ox, oy, el.port_diameter)
                 register_solid_node(
                     el.id,
-                    el.x,
-                    el.y,
+                    ox,
+                    oy,
                     poly,
                     is_port=True,
                     port_diameter=el.port_diameter,
                     area_um2=math.pi * (el.port_diameter / 2.0) ** 2,
                 )
             else:
-                node_centers[el.id] = (el.x, el.y)
+                node_centers[el.id] = (ox, oy)
                 if el.is_port:
-                    pending_open_nodes[el.id] = (el.x, el.y)
+                    pending_open_nodes[el.id] = (ox, oy)
+        elif el.kind == "spiral":
+            ox, oy = _resolve_origin(el, node_centers)
+            poly, p_in, p_out = _spiral_ribbon_poly(el, ox, oy)
+            all_polys.append(poly)
+            node_centers[f"{el.id}_in"] = p_in
+            node_centers[f"{el.id}_out"] = p_out
+        elif el.kind == "pillar_array":
+            ox, oy = _resolve_origin(el, node_centers)
+            cut_polys.extend(_pillar_array_polys(el, ox, oy))
+        elif el.kind == "bifurcation_tree":
+            ox, oy = _resolve_origin(el, node_centers)
+            t_polys, t_anchors = _bifurcation_tree_polys(el, ox, oy)
+            all_polys.extend(t_polys)
+            node_centers.update(t_anchors)
+        elif el.kind == "gradient_tree":
+            ox, oy = _resolve_origin(el, node_centers)
+            g_polys, g_anchors = _gradient_tree_polys(el, ox, oy)
+            all_polys.extend(g_polys)
+            node_centers.update(g_anchors)
         elif el.kind == "linear_array":
+            ox, oy = _resolve_origin(el, node_centers)
             t = el.template
-            x_start = el.x - ((el.count_x - 1) * el.pitch_x) / 2.0
-            y_start = el.y - ((el.count_y - 1) * el.pitch_y) / 2.0
+            x_start = ox - ((el.count_x - 1) * el.pitch_x) / 2.0
+            y_start = oy - ((el.count_y - 1) * el.pitch_y) / 2.0
             grid_ids: list[list[str]] = []
             for ix in range(el.count_x):
                 col_ids: list[str] = []
@@ -505,12 +795,15 @@ def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], lis
         })
 
     if not all_polys:
-        raise ValueError("Blocks layout produced no geometry")
+        raise ValueError("Blocks layout produced no fluid geometry")
 
     unit_merged = unary_union(all_polys)
-    unit_polys = _extract_valid_polygons(unit_merged)
+    if cut_polys:
+        obstacles = unary_union(cut_polys)
+        unit_merged = unit_merged.difference(obstacles)
+    unit_polys = _extract_valid_polygons(unit_merged, allow_holes=True)
 
-    # 第三遍：若配置了 pattern，整组阵列复制为多组独立流道（MultiPolygon）
+    # 第三遍：若配置了 pattern，整组阵列复制为多组独立流道（保留每组内部镂空/闭环）
     final_polys: list[Polygon] = []
     final_ports: list[dict] = []
     if g.pattern is not None:
@@ -557,9 +850,9 @@ def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], lis
         final_ports = unit_ports
 
     merged_final = unary_union(final_polys)
-    valid_final_polys = _extract_valid_polygons(merged_final)
-    outlines = [_clean_outline(list(p.exterior.coords)[:-1]) for p in valid_final_polys]
-    return outlines, final_ports
+    valid_final_polys = _extract_valid_polygons(merged_final, allow_holes=True)
+    shapes = [_polygon_to_shape_dict(p) for p in valid_final_polys]
+    return shapes, final_ports
 
 
 def _arc_ribbon_points(
@@ -660,45 +953,6 @@ def _serpentine_rounded_polygon(
 
     poly = Polygon(right_pts + list(reversed(left_pts)))
     return poly, (end_x, end_y, heading)
-
-
-def _clean_outline(
-    coords: list[tuple[float, float]], min_dist: float = 0.01
-) -> list[tuple[float, float]]:
-    """清理极短微边（默认 0.01 um = 1e-5 mm，安全避开 OpenCASCADE 1e-7 mm 容差）及直边冗余共线点。"""
-    pts: list[tuple[float, float]] = []
-    for x, y in coords:
-        px, py = float(x), float(y)
-        if not pts or math.hypot(px - pts[-1][0], py - pts[-1][1]) >= min_dist:
-            pts.append((px, py))
-    while len(pts) > 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < min_dist:
-        pts.pop()
-    if len(pts) < 3:
-        return [(float(x), float(y)) for x, y in coords]
-
-    simplified: list[tuple[float, float]] = []
-    n = len(pts)
-    for i in range(n):
-        p_prev = pts[(i - 1) % n]
-        p_curr = pts[i]
-        p_next = pts[(i + 1) % n]
-        vx, vy = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
-        base = math.hypot(vx, vy)
-        if base < min_dist:
-            continue
-        cross = abs((p_curr[0] - p_prev[0]) * vy - (p_curr[1] - p_prev[1]) * vx)
-        dot = (p_curr[0] - p_prev[0]) * (p_next[0] - p_curr[0]) + (p_curr[1] - p_prev[1]) * (
-            p_next[1] - p_curr[1]
-        )
-        if cross / base < 1e-5 and dot > 0:
-            continue
-        simplified.append(p_curr)
-
-    if len(simplified) >= 3:
-        candidate = Polygon(simplified)
-        if candidate.is_valid and candidate.area > 0 and not candidate.interiors:
-            return simplified
-    return pts
 
 
 def _modular_layout(design: Design):
@@ -955,15 +1209,15 @@ def _modular_layout(design: Design):
         poly_entries=poly_entries,
         port_owners=port_owners,
     )
-    return _clean_outline(list(merged.exterior.coords)[:-1]), ports
+    return _clean_outline(list(merged.exterior.coords)[:-1], ccw=True), ports
 
 
-def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
+def layout_shapes(design: Design) -> tuple[list[dict], list[dict]]:
     if design.chip_type == "blocks":
         return _blocks_layout(design)
     if design.chip_type == "modular":
         points, ports = _modular_layout(design)
-        return [points], ports
+        return [{"exterior": points, "holes": []}], ports
 
     g = design.geometry
     branch = design.chip_type != "straight"
@@ -1030,21 +1284,35 @@ def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], li
         raise ValueError("Layout did not produce a single valid flow domain")
 
     merged = _attach_port_reservoirs([outline], ports, port_widths, port_diameters, g.channel_height)
-    return [_clean_outline(list(merged.exterior.coords)[:-1])], ports
+    pts = _clean_outline(list(merged.exterior.coords)[:-1], ccw=True)
+    return [{"exterior": pts, "holes": []}], ports
+
+
+def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
+    shapes, ports = layout_shapes(design)
+    return [s["exterior"] for s in shapes], ports
 
 
 def layout(design: Design):
-    outlines, ports = layout_outlines(design)
-    return outlines[0], ports
+    shapes, ports = layout_shapes(design)
+    return shapes[0]["exterior"], ports
 
 
 def preview(design: Design):
-    outlines, ports = layout_outlines(design)
-    return {"unit": "um", "outline": outlines[0], "outlines": outlines, "ports": ports}
+    shapes, ports = layout_shapes(design)
+    outlines = [s["exterior"] for s in shapes]
+    return {
+        "unit": "um",
+        "outline": outlines[0],
+        "outlines": outlines,
+        "shapes": shapes,
+        "ports": ports,
+    }
 
 
 def generate(design: Design, target: Path):
-    outlines, ports = layout_outlines(design)
+    shapes, ports = layout_shapes(design)
+    outlines = [s["exterior"] for s in shapes]
     target.mkdir(parents=True, exist_ok=True)
 
     doc = ezdxf.new("R2000")
@@ -1053,11 +1321,14 @@ def generate(design: Design, target: Path):
 
     all_xs: list[float] = []
     all_ys: list[float] = []
-    for poly_pts in outlines:
-        pts = [(float(x), float(y)) for x, y in poly_pts]
-        msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "0"})
-        all_xs.extend(p[0] for p in pts)
-        all_ys.extend(p[1] for p in pts)
+    for shape in shapes:
+        ext_pts = [(float(x), float(y)) for x, y in shape["exterior"]]
+        msp.add_lwpolyline(ext_pts, close=True, dxfattribs={"layer": "0"})
+        all_xs.extend(p[0] for p in ext_pts)
+        all_ys.extend(p[1] for p in ext_pts)
+        for hole in shape["holes"]:
+            hole_pts = [(float(x), float(y)) for x, y in hole]
+            msp.add_lwpolyline(hole_pts, close=True, dxfattribs={"layer": "0"})
 
     min_x, max_x = min(all_xs), max(all_xs)
     min_y, max_y = min(all_ys), max(all_ys)
@@ -1074,6 +1345,15 @@ def generate(design: Design, target: Path):
     for name, value in [
         ("parameters.json", design.model_dump(mode="json")),
         ("ports.json", {"unit": "um", "ports": ports}),
-        ("preview.json", {"unit": "um", "outline": outlines[0], "outlines": outlines, "ports": ports}),
+        (
+            "preview.json",
+            {
+                "unit": "um",
+                "outline": outlines[0],
+                "outlines": outlines,
+                "shapes": shapes,
+                "ports": ports,
+            },
+        ),
     ]:
         (target / name).write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf-8")

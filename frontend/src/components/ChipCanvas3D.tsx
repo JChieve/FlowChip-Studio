@@ -9,7 +9,7 @@ import {
   Orbit,
   Eye,
 } from 'lucide-react';
-import { Design, PreviewData } from '../types';
+import { Design, PreviewData, PreviewShape } from '../types';
 
 export interface ChipCanvas3DProps {
   design: Design;
@@ -34,6 +34,29 @@ function createRoundedRectShape(width: number, height: number, radius: number): 
   s.lineTo(-hw, -hh + r);
   s.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
   return s;
+}
+
+function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[] {
+  if (!previewData) return [];
+  if (Array.isArray(previewData.shapes) && previewData.shapes.length > 0) {
+    return previewData.shapes
+      .filter((s) => Array.isArray(s?.exterior) && s.exterior.length >= 3)
+      .map((s) => ({
+        exterior: s.exterior,
+        holes: Array.isArray(s.holes)
+          ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
+          : [],
+      }));
+  }
+  if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
+    return previewData.outlines
+      .filter((poly) => Array.isArray(poly) && poly.length >= 3)
+      .map((exterior) => ({ exterior, holes: [] }));
+  }
+  if (Array.isArray(previewData.outline) && previewData.outline.length >= 3) {
+    return [{ exterior: previewData.outline, holes: [] }];
+  }
+  return [];
 }
 
 export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
@@ -62,14 +85,9 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
 
   const hUm = design.geometry.channel_height || 50;
   const isBlocks = String(design.chip_type) === 'blocks';
-
-  const rawOutlines = previewData?.outlines;
-  const outlineCount =
-    Array.isArray(rawOutlines) && rawOutlines.length > 0
-      ? rawOutlines.filter((poly) => Array.isArray(poly) && poly.length >= 3).length
-      : previewData?.outline && previewData.outline.length >= 3
-      ? 1
-      : 0;
+  const normalizedShapes = normalizePreviewShapes(previewData);
+  const outlineCount = normalizedShapes.length;
+  const holeCount = normalizedShapes.reduce((acc, s) => acc + s.holes.length, 0);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -78,7 +96,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     const width = Math.max(container.clientWidth, 300);
     const height = Math.max(container.clientHeight, 260);
 
-    // Scene & Renderer
     const scene = new THREE.Scene();
 
     const renderer = new THREE.WebGLRenderer({
@@ -94,12 +111,10 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Studio glass environment for crisp refractions & specular highlights
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
 
-    // Camera & OrbitControls
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 100);
     camera.position.set(5.4, 4.4, 5.8);
     cameraRef.current = camera;
@@ -114,7 +129,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     controls.autoRotateSpeed = 1.1;
     controlsRef.current = controls;
 
-    // High-tech studio lights
     const ambient = new THREE.AmbientLight(0xcbe8ff, 0.45);
     scene.add(ambient);
 
@@ -130,32 +144,26 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     accentPoint.position.set(0, 2.8, 0);
     scene.add(accentPoint);
 
-    // Optical bench reference grid
     const grid = new THREE.GridHelper(14, 28, 0x1e3a5f, 0x0f2238);
     grid.position.y = -0.02;
     scene.add(grid);
 
-    // Track disposable resources
     const geometries: THREE.BufferGeometry[] = [];
     const materials: THREE.Material[] = [];
     const pulseRings: THREE.Mesh[] = [];
 
-    const candidateOutlines = previewData?.outlines;
-    const serverOutlines: [number, number][][] =
-      Array.isArray(candidateOutlines) && candidateOutlines.length > 0
-        ? candidateOutlines.filter((poly) => Array.isArray(poly) && poly.length >= 3)
-        : previewData?.outline && previewData.outline.length >= 3
-        ? [previewData.outline]
-        : [];
+    const serverShapes = normalizePreviewShapes(previewData);
 
-    if (serverOutlines.length > 0) {
+    if (serverShapes.length > 0) {
       let minX = Number.POSITIVE_INFINITY;
       let maxX = Number.NEGATIVE_INFINITY;
       let minY = Number.POSITIVE_INFINITY;
       let maxY = Number.NEGATIVE_INFINITY;
+      let totalHoles = 0;
 
-      for (const poly of serverOutlines) {
-        for (const [x, y] of poly) {
+      for (const s of serverShapes) {
+        totalHoles += s.holes.length;
+        for (const [x, y] of s.exterior) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -180,20 +188,32 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       const chipGroup = new THREE.Group();
       scene.add(chipGroup);
 
-      // 1. Extruded Microchannel Fluid Bodies (supports single & multi-outline designs)
-      const channelShapes: THREE.Shape[] = serverOutlines.map((poly) => {
+      // 1. Extruded Microchannel Fluid Bodies (with interior holes / pillars / closed loops)
+      const channelShapes: THREE.Shape[] = serverShapes.map((s) => {
         const shape = new THREE.Shape();
-        poly.forEach(([x, y], idx) => {
+        s.exterior.forEach(([x, y], idx) => {
           const sx = (x - cx) * scale;
           const sy = (y - cy) * scale;
           if (idx === 0) shape.moveTo(sx, sy);
           else shape.lineTo(sx, sy);
         });
         shape.closePath();
+
+        for (const holeRing of s.holes) {
+          const holePath = new THREE.Path();
+          holeRing.forEach(([x, y], idx) => {
+            const sx = (x - cx) * scale;
+            const sy = (y - cy) * scale;
+            if (idx === 0) holePath.moveTo(sx, sy);
+            else holePath.lineTo(sx, sy);
+          });
+          holePath.closePath();
+          shape.holes.push(holePath);
+        }
         return shape;
       });
 
-      const enableBevel = !isBlocks && serverOutlines.length === 1;
+      const enableBevel = !isBlocks && serverShapes.length === 1 && totalHoles === 0;
       const chGeom = new THREE.ExtrudeGeometry(channelShapes, {
         depth: chHeight,
         bevelEnabled: enableBevel,
@@ -201,7 +221,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         bevelSize: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
         bevelSegments: enableBevel ? 2 : 0,
       });
-      // Rotate so 2D (X, Y) lies on XZ plane and extrusion goes +Y
       chGeom.rotateX(-Math.PI / 2);
       geometries.push(chGeom);
 
@@ -223,13 +242,13 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       chMesh.position.y = glassBaseH;
       chipGroup.add(chMesh);
 
-      // Crisp luminous edges on microchannel
-      const chEdgesGeom = new THREE.EdgesGeometry(chGeom, 18);
+      const edgeAngle = totalHoles > 20 ? 32 : 18;
+      const chEdgesGeom = new THREE.EdgesGeometry(chGeom, edgeAngle);
       geometries.push(chEdgesGeom);
       const chEdgesMat = new THREE.LineBasicMaterial({
         color: 0x7dd3fc,
         transparent: true,
-        opacity: 0.78,
+        opacity: totalHoles > 40 ? 0.55 : 0.78,
       });
       materials.push(chEdgesMat);
       const chEdges = new THREE.LineSegments(chEdgesGeom, chEdgesMat);
@@ -244,7 +263,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         const slabD = normD + padD * 2;
         const slabShape = createRoundedRectShape(slabW, slabD, 0.24);
 
-        // Optical borosilicate glass base slide
         const baseGeom = new THREE.ExtrudeGeometry(slabShape, {
           depth: glassBaseH,
           bevelEnabled: true,
@@ -274,7 +292,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         baseMesh.position.y = 0;
         chipGroup.add(baseMesh);
 
-        // Transparent PDMS top block (IOR = 1.43)
         const pdmsGeom = new THREE.ExtrudeGeometry(slabShape, {
           depth: pdmsTopH,
           bevelEnabled: true,
@@ -305,7 +322,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         pdmsMesh.position.y = glassBaseH;
         chipGroup.add(pdmsMesh);
 
-        // Crystal rim outline on PDMS block
         const pdmsEdgeGeom = new THREE.EdgesGeometry(pdmsGeom, 25);
         geometries.push(pdmsEdgeGeom);
         const pdmsEdgeMat = new THREE.LineBasicMaterial({
@@ -319,7 +335,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         chipGroup.add(pdmsEdges);
       }
 
-      // 3. Port Punch Reservoirs & Glowing Collar Rings (shared materials for multi-port arrays)
+      // 3. Port Punch Reservoirs & Glowing Collar Rings
       const ports = previewData?.ports ?? [];
       const defaultPortRadius = Math.max(0.11, Math.min(0.24, Math.sqrt(normW * normD) * 0.038));
       const portHeight = showPdms ? pdmsTopH + 0.04 : chHeight + 0.16;
@@ -394,14 +410,12 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         const colMat = isOutlet ? outletColMat : inletColMat;
         const ringMat = isOutlet ? outletRingMat : inletRingMat;
 
-        // Vertical fluid reservoir column
         const colGeom = new THREE.CylinderGeometry(colRadius, colRadius, colHeight, radialSegs);
         geometries.push(colGeom);
         const colMesh = new THREE.Mesh(colGeom, colMat);
         colMesh.position.set(px, colStartY + colHeight / 2, pz);
         chipGroup.add(colMesh);
 
-        // Outer glass punch bore sleeve
         if (showPdms && !wireframe) {
           const sleeveGeom = new THREE.CylinderGeometry(
             sleeveRadius,
@@ -417,7 +431,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
           chipGroup.add(sleeve);
         }
 
-        // Top luminous halo ring (clamped thickness so both small & large ports stay crisp)
         const ringThickness = Math.max(0.018, Math.min(0.085, portRadius * 0.22));
         const ringInner = Math.max(0.012, colRadius - ringThickness * 0.25);
         const ringOuter = colRadius + ringThickness * 0.75;
@@ -434,7 +447,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       controls.update();
     }
 
-    // Animation loop
     let rafId = 0;
     const clock = new THREE.Clock();
     const animate = () => {
@@ -450,7 +462,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     };
     animate();
 
-    // Responsive ResizeObserver
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.max(entry.contentRect.width, 200);
@@ -507,6 +518,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         <span className="badge mono badge-3d">
           {design.chip_type}
           {outlineCount > 1 ? ` · ${outlineCount} 组流道` : ''}
+          {holeCount > 0 ? ` · ${holeCount} 内孔` : ''}
         </span>
       </div>
 

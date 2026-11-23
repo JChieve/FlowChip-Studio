@@ -6,16 +6,12 @@ import {
   Maximize2,
   Ruler,
 } from 'lucide-react';
-import { Design, PreviewData } from '../types';
-
-type PreviewDataWithOutlines = PreviewData & {
-  outlines?: [number, number][][];
-};
+import { Design, PreviewData, PreviewShape } from '../types';
 
 interface ChipCanvasProps {
   mode: 'preview' | 'simulation';
   design: Design;
-  previewData?: PreviewDataWithOutlines | null;
+  previewData?: PreviewData | null;
   preferServerOutline?: boolean;
   versionLabel: string;
   geometryId?: string | null;
@@ -37,6 +33,15 @@ function estimateTextWidth(text: string): number {
     width += /[\u3000-\u9fff]/.test(ch) ? 10.5 : 6.2;
   }
   return width;
+}
+
+function ringToPathD(pts: [number, number][]): string {
+  if (pts.length < 3) return '';
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length; i++) {
+    d += `L${pts[i][0].toFixed(1)},${pts[i][1].toFixed(1)}`;
+  }
+  return `${d}Z`;
 }
 
 function sampleOutlinePoints(pts: [number, number][], stepPx = 9): [number, number][] {
@@ -96,6 +101,29 @@ function segmentsIntersect(
   );
 }
 
+function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[] {
+  if (!previewData) return [];
+  if (Array.isArray(previewData.shapes) && previewData.shapes.length > 0) {
+    return previewData.shapes
+      .filter((s) => Array.isArray(s?.exterior) && s.exterior.length >= 3)
+      .map((s) => ({
+        exterior: s.exterior,
+        holes: Array.isArray(s.holes)
+          ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
+          : [],
+      }));
+  }
+  if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
+    return previewData.outlines
+      .filter((poly) => Array.isArray(poly) && poly.length >= 3)
+      .map((exterior) => ({ exterior, holes: [] }));
+  }
+  if (Array.isArray(previewData.outline) && previewData.outline.length >= 3) {
+    return [{ exterior: previewData.outline, holes: [] }];
+  }
+  return [];
+}
+
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   mode,
   design,
@@ -138,14 +166,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const totalLen = Math.round(cl + ol);
   const safeId = (geometryId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
 
-  const rawOutlines = previewData?.outlines;
-  const serverOutlines: [number, number][][] =
-    Array.isArray(rawOutlines) && rawOutlines.length > 0
-      ? rawOutlines.filter((poly) => Array.isArray(poly) && poly.length >= 3)
-      : previewData?.outline && previewData.outline.length >= 3
-      ? [previewData.outline]
-      : [];
-  const hasServerOutlines = serverOutlines.length > 0;
+  const serverShapes = normalizePreviewShapes(previewData);
+  const hasServerShapes = serverShapes.length > 0;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panMode && e.button !== 1) return;
@@ -209,7 +231,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       : undefined;
 
   const renderPolygonOutline = () => {
-    if (!previewData || !hasServerOutlines) return null;
+    if (!previewData || !hasServerShapes) return null;
 
     const ports = previewData.ports ?? [];
 
@@ -217,8 +239,11 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     let maxX = Number.NEGATIVE_INFINITY;
     let minY = Number.POSITIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
-    for (const poly of serverOutlines) {
-      for (const [x, yUm] of poly) {
+    let totalHoles = 0;
+
+    for (const shape of serverShapes) {
+      totalHoles += shape.holes.length;
+      for (const [x, yUm] of shape.exterior) {
         const y = -yUm;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -244,16 +269,21 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       return [centerX + (x - cx) * scale, centerY + (y - cy) * scale];
     };
 
-    const mappedPolys = serverOutlines.map((poly) => poly.map(([x, y]) => mapPt(x, y)));
-    const pointsAttrList = mappedPolys.map((poly) =>
-      poly.map(([sx, sy]) => `${sx.toFixed(1)},${sy.toFixed(1)}`).join(' ')
-    );
+    const mappedShapes = serverShapes.map((shape) => {
+      const exterior = shape.exterior.map(([x, y]) => mapPt(x, y));
+      const holes = shape.holes.map((ring) => ring.map(([x, y]) => mapPt(x, y)));
+      const d = [ringToPathD(exterior), ...holes.map(ringToPathD)].filter(Boolean).join(' ');
+      return { exterior, holes, d };
+    });
 
     const dimParts: string[] = [];
-    if (serverOutlines.length > 1) {
-      dimParts.push(`${serverOutlines.length} 组流道`);
+    if (serverShapes.length > 1) {
+      dimParts.push(`${serverShapes.length} 组流道`);
     }
     dimParts.push(`总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`);
+    if (totalHoles > 0) {
+      dimParts.push(`${totalHoles} 处内孔/微柱`);
+    }
     if (ports.length > 12) {
       dimParts.push(`${ports.length} 端口`);
     }
@@ -269,7 +299,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       return Math.max(7, Math.min(18, Math.max(halfWPx + 2.5, halfWPx * 1.35)));
     };
 
-    // blocks 模式几何已包含真实孔洞与端头，不额外叠加放大的示意圆环
     const schematicPorts = isBlocks
       ? []
       : ports
@@ -299,15 +328,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const placedLabels = (() => {
       if (!showFullPortLabels) return [];
 
-      const sampleStep = mappedPolys.length > 1 ? 14 : 9;
+      const sampleStep = mappedShapes.length > 1 ? 14 : 9;
       const outlineSamples: [number, number][] = [];
       const allEdges: Array<[number, number, number, number]> = [];
-      for (const poly of mappedPolys) {
-        outlineSamples.push(...sampleOutlinePoints(poly, sampleStep));
-        const n = poly.length;
+      for (const { exterior } of mappedShapes) {
+        outlineSamples.push(...sampleOutlinePoints(exterior, sampleStep));
+        const n = exterior.length;
         for (let i = 0; i < n; i++) {
-          const [e1x, e1y] = poly[i];
-          const [e2x, e2y] = poly[(i + 1) % n];
+          const [e1x, e1y] = exterior[i];
+          const [e2x, e2y] = exterior[(i + 1) % n];
           allEdges.push([e1x, e1y, e2x, e2y]);
         }
       }
@@ -445,6 +474,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       });
     })();
 
+    const strokeW = totalHoles > 30 ? 1.1 : 1.5;
+
     return (
       <g>
         {hasSchematicPorts && (
@@ -464,15 +495,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
             <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="white" />
-              {pointsAttrList.map((ptsAttr, idx) => (
-                <polygon key={`port-mask-poly-${idx}`} points={ptsAttr} fill="black" />
+              {mappedShapes.map(({ d }, idx) => (
+                <path key={`port-mask-poly-${idx}`} d={d} fillRule="evenodd" fill="black" />
               ))}
             </mask>
 
             <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="black" />
-              {pointsAttrList.map((ptsAttr, idx) => (
-                <polygon key={`fill-mask-poly-${idx}`} points={ptsAttr} fill="white" />
+              {mappedShapes.map(({ d }, idx) => (
+                <path key={`fill-mask-poly-${idx}`} d={d} fillRule="evenodd" fill="white" />
               ))}
               {schematicPorts.map(({ port, px, py, r }) => (
                 <circle
@@ -498,8 +529,14 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               stroke="none"
             />
           ))}
-          {pointsAttrList.map((ptsAttr, idx) => (
-            <polygon key={`bg-poly-${idx}`} points={ptsAttr} fill="var(--surface-2)" stroke="none" />
+          {mappedShapes.map(({ d }, idx) => (
+            <path
+              key={`bg-poly-${idx}`}
+              d={d}
+              fillRule="evenodd"
+              fill="var(--surface-2)"
+              stroke="none"
+            />
           ))}
           {hasSchematicPorts ? (
             <rect
@@ -512,19 +549,25 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               mask={`url(#${fillMaskId})`}
             />
           ) : (
-            pointsAttrList.map((ptsAttr, idx) => (
-              <polygon key={`fill-poly-${idx}`} points={ptsAttr} fill="var(--channel-fill)" stroke="none" />
+            mappedShapes.map(({ d }, idx) => (
+              <path
+                key={`fill-poly-${idx}`}
+                d={d}
+                fillRule="evenodd"
+                fill="var(--channel-fill)"
+                stroke="none"
+              />
             ))
           )}
         </g>
 
-        {pointsAttrList.map((ptsAttr, idx) => (
-          <polygon
+        {mappedShapes.map(({ d }, idx) => (
+          <path
             key={`stroke-poly-${idx}`}
-            points={ptsAttr}
+            d={d}
             fill="none"
             stroke="var(--channel-stroke)"
-            strokeWidth={1.5}
+            strokeWidth={strokeW}
             vectorEffect="non-scaling-stroke"
             mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
           />
@@ -856,7 +899,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           }}
         >
           {mode === 'preview' ? (
-            (preferServerOutline || isBlocks) && hasServerOutlines ? (
+            (preferServerOutline || isBlocks) && hasServerShapes ? (
               renderPolygonOutline()
             ) : isCustomLayout ? (
               <g>
