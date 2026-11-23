@@ -80,13 +80,14 @@ def process_round(row):
             set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
                     answer=answer_text, pending=encode(pending) if pending else None)
     except Exception as exc:
-        code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
-            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
-        } else llm.error_code(exc)
-        LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
-        with db(write=True) as conn:
-            set_run(conn, run_id, "failed", error=code)
-            event(conn, run_id, "run.error", code=code)
+            LOG.exception("Agent round %s crashed before error_code mapping", run_id)
+            code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
+                "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
+            } else llm.error_code(exc)
+            LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
+            with db(write=True) as conn:
+                set_run(conn, run_id, "failed", error=code)
+                event(conn, run_id, "run.error", code=code)
 
 
 async def mcp_build(job_id):
