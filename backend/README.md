@@ -99,4 +99,76 @@ OpenCode Go 的供应商 ID 为 `opencode_go`，默认使用 `https://opencode.a
 
 `result.json` 必须包含 `converged: true`、`template_version`、`solver_version` 和 `metrics`。必需的有限数值：`pressure_drop_pa`、正值 `max_velocity_m_s`、不高于 0.01 的 `mass_balance_error_fraction`、不高于 0.05 的 `mesh_refinement_delta_fraction`。阈值是当前示例验收线，需要结合已验证的代表性工况调整。工作站重启后中断作业标记失败，不自动重跑。
 
+## COMSOL MCP 仿真与远程算力接入
+
+项目已内置基于 COMSOL Multiphysics（`comsolcompile` + `comsolbatch`）的 3D 层流仿真引擎与 MCP 服务器（`engineering/comsol_mcp.py`），自动从 CAD 产出的 `parameters.json`、`ports.json`、`preview.json` / `geometry.dxf` 构建 3D 几何并执行网格无关性校验，输出全套结果文件（`solution.mph`、`metrics.csv`、`velocity.png`、`pressure.png`、`streamlines.png`、`result.json`、`solver.log`）。
+
+支持三种接入方式（按优先级生效）：
+
+### 方式 1：本机直连（Local COMSOL MCP，stdio）
+
+后端与 COMSOL 运行在同一台电脑时，只需设置：
+
+```text
+FLOWCHIP_COMSOL_MODE=local
+```
+
+可选变量：
+- `FLOWCHIP_COMSOL_ROOT`：COMSOL 安装目录（未设置时自动探测，如 `D:\Software\COMSOL64\Multiphysics`）
+- `FLOWCHIP_COMSOL_MESH_LEVEL`：基础网格等级（COMSOL `autoMeshSize`，默认 `6`）
+- `FLOWCHIP_COMSOL_MESH_CHECK`：是否自动做一次加密网格对比（默认 `1`，设为 `0` 可跳过加快调试）
+- `FLOWCHIP_COMSOL_CORES`：传给 `comsolbatch -np` 的 CPU 核心数
+
+### 方式 2：云服务器部署 + 本机 COMSOL 算力中继（推荐，无需公网 IP / 端口映射）
+
+适合将 FlowChip 部署在阿里云等 Linux 服务器、但算力在本机 Windows 电脑的场景。本机通过纯出站 HTTPS 主动拉取云端任务，在本地调用 COMSOL MCP 计算后回传结果。
+
+1. **云端服务器**（`~/flowchip/flowchip.env`）配置：
+   ```text
+   FLOWCHIP_COMSOL_MODE=relay
+   FLOWCHIP_COMPUTE_TOKEN=<至少32位随机密钥>
+   ```
+2. **本机 Windows 电脑**启动算力中继：
+   ```powershell
+   .\deploy\start-comsol-relay.ps1 -Server "https://api.flowchip.example" -Token "<与云端一致的密钥>"
+   ```
+   或直接运行：
+   ```powershell
+   python -m engineering.comsol_relay --server https://api.flowchip.example --token "<与云端一致的密钥>"
+   ```
+   连接成功后，`/api/capabilities` 会返回 `solver_configured: true`、`solver_mode: "relay"` 以及 `compute_nodes_online: 1`。
+
+### 方式 3：云服务器部署 + 远程 Streamable HTTP MCP（SSH 反向隧道 / Tailscale / FRP）
+
+如果你更习惯通过 SSH 反向隧道或 Tailscale 组网直接暴露本机 MCP 服务：
+
+1. **本机 Windows 电脑**启动 HTTP MCP 服务：
+   ```powershell
+   .\deploy\start-comsol-mcp-http.ps1 -Token "<MCP密钥>" -Port 18766
+   ```
+2. **本机建立 SSH 反向隧道**到云服务器：
+   ```powershell
+   ssh -N -R 18766:127.0.0.1:18766 user@your-server
+   ```
+3. **云端服务器**配置：
+   ```text
+   FLOWCHIP_COMSOL_MCP_URL=http://127.0.0.1:18766/mcp
+   FLOWCHIP_COMSOL_MCP_TOKEN=<MCP密钥>
+   ```
+
+### 外部 MCP 客户端接入（Cursor / Claude Desktop / Antigravity）
+
+```json
+{
+  "mcpServers": {
+    "flowchip-comsol": {
+      "command": "d:\\Project\\FlowChip\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "engineering.comsol_mcp"]
+    }
+  }
+}
+```
+
+提供工具：`comsol_status`、`run_comsol_simulation`、`run_comsol_job`。
+
 这版 CAD 输出直通道、T 型、Y 型的 DXF 轮廓、预览和端口数据。STEP、DWG、更多结构、团队成员配置和 COMSOL 模板/启动器属于后续集成；当前授权按项目所有者隔离。仿真报告中的模型建议为待复算建议。接口契约见 [前后端联调契约](../Document/前后端联调契约.md)。
