@@ -93,6 +93,17 @@ def init():
           token_hash TEXT PRIMARY KEY, identity TEXT NOT NULL,
           code_hash TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS compute_nodes (
+          id TEXT PRIMARY KEY, hostname TEXT NOT NULL, version TEXT,
+          cpu_count INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS compute_tasks (
+          id TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+          template_version TEXT NOT NULL, payload TEXT NOT NULL, result TEXT,
+          error TEXT, worker_node TEXT, created_at TEXT NOT NULL,
+          claimed_at TEXT, finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS compute_tasks_queue ON compute_tasks(status, created_at);
         """)
     finally:
         conn.close()

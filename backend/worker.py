@@ -21,6 +21,7 @@ from backend import llm
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
+from engineering.comsol_client import active_solver_mode, effective_template_version, solve_with_comsol
 
 LOG = logging.getLogger("flowchip.worker")
 MODES = ("all", "runs", "jobs")
@@ -151,13 +152,17 @@ def process_job(job):
             conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
         if parameters["simulation"]:
             stage = "submit_simulation"
-            template = os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION")
-            if not template or not os.getenv("FLOWCHIP_SOLVER_EXECUTABLE"):
+            solver_mode = active_solver_mode()
+            if not solver_mode:
                 raise RuntimeError("SOLVER_NOT_CONFIGURED")
+            template = effective_template_version()
             with db(write=True) as conn:
                 conn.execute("UPDATE jobs SET stage=?,template_version=? WHERE id=?", (stage, template, job_id))
                 event(conn, run_id, "tool.progress", tool=stage, state="running", job_id=job_id)
-            result = solve(directory, template)
+            if solver_mode == "executable":
+                result = solve(directory, template)
+            else:
+                result = solve_with_comsol(job_id, directory, template)
             items = inspect_artifacts(directory, RESULTS)
             output.update(simulation_status="succeeded", result=result)
             try:
@@ -242,6 +247,10 @@ def recover(mode="all"):
                 # Do not replay an interrupted external solver or publish unverified outputs.
                 conn.execute("UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
                              (now(), job["id"]))
+                conn.execute(
+                    "UPDATE compute_tasks SET status='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE job_id=? AND status IN ('queued','running')",
+                    (now(), job["id"]),
+                )
                 set_run(conn, job["run_id"], "failed", error="WORKER_INTERRUPTED")
                 event(conn, job["run_id"], "run.error", code="WORKER_INTERRUPTED")
 

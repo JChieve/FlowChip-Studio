@@ -18,7 +18,9 @@ from backend.schema import Decision, Design, ID, LoginCodeInput, ProjectInput, R
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
 from backend import llm
+from backend.compute_api import register_compute_routes
 from backend.model_api import register_routes
+from engineering.comsol_client import solver_capabilities
 
 TERMINAL = {"completed", "failed", "rejected", "needs_input"}
 LOGIN_WINDOW_SECONDS = 300
@@ -66,13 +68,15 @@ def _prune_failures(client_key: str, current: float) -> list[float]:
 
 def capabilities_payload(conn, identity: str):
     active = llm.selected_config_summary(conn, identity)
+    solver = solver_capabilities(conn)
     return {
         "model_configured": active is not None,
         "active_model": active,
         "templates": ["straight", "T_junction", "Y_junction"],
         "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
-        "solver_configured": bool(os.getenv("FLOWCHIP_SOLVER_EXECUTABLE")
-                                  and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION")),
+        "solver_configured": solver["solver_configured"],
+        "solver_mode": solver["solver_mode"],
+        "compute_nodes_online": solver["compute_nodes_online"],
     }
 
 
@@ -117,6 +121,7 @@ Owner = Annotated[str, Depends(owner)]
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]
 
 register_routes(app, owner)
+register_compute_routes(app)
 
 
 def one(conn, sql, *args):
@@ -268,6 +273,7 @@ def delete_project(project_id: ID, identity: Owner):
             for r in conn.execute("SELECT storage_key FROM artifacts WHERE project_id=?", (project_id,))
         ]
         conn.execute("DELETE FROM artifacts WHERE project_id=?", (project_id,))
+        conn.execute("DELETE FROM compute_tasks WHERE job_id IN (SELECT id FROM jobs WHERE project_id=?)", (project_id,))
         conn.execute("DELETE FROM jobs WHERE project_id=?", (project_id,))
         conn.execute("DELETE FROM events WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
         conn.execute("DELETE FROM run_model_configs WHERE run_id IN (SELECT id FROM runs WHERE project_id=?)", (project_id,))
