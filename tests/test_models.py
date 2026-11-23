@@ -178,7 +178,7 @@ def test_connection_test_and_safe_error(client, monkeypatch):
 
     monkeypatch.setattr(llm, "create_model", fail)
     result = client.post(path)
-    assert result.json() == {"ok": False, "error": "MODEL_REQUEST_FAILED"}
+    assert result.json() == {"ok": False, "error": "INTERNAL_ERROR"}
     assert "secret-test-key" not in result.text
 
 

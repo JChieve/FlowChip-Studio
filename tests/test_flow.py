@@ -51,13 +51,20 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
     def model_api(request):
         body = json.loads(request.content)
         calls.append(body)
-        assert {t["function"]["name"] for t in body["tools"]} == {
-            "list_templates", "propose_design", "ask_clarification",
-        }
+        tool_names = {t["function"]["name"] for t in body["tools"]}
         if len(calls) == 1:
-            name, args = "list_templates", {}
+            assert tool_names == {"submit_design_spec", "ask_clarification"}
+            name, args = "submit_design_spec", {
+                "summary_steps": "1. 创建 T 型微流控通道",
+                "spec": {
+                    "intent": "new_design",
+                    "preferred_mode": "classic",
+                    "chip_summary": "T 型芯片，测试 CAD",
+                    "channel_height_um": 50,
+                },
+            }
         else:
-            assert body["messages"][-1]["role"] == "tool"
+            assert "propose_design" in tool_names
             name, args = "propose_design", {"design": DESIGN}
         return httpx.Response(200, json={"id": f"mock-{len(calls)}", "object": "chat.completion",
             "model": "qwen-plus", "choices": [{"index": 0, "finish_reason": "tool_calls",
