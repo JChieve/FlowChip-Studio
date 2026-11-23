@@ -408,7 +408,7 @@
 .panel-head {
   height: 48px; flex: none; display: flex; align-items: center; gap: var(--sp-2);
   padding: 0 var(--sp-3) 0 var(--sp-2); border-bottom: 1px solid var(--border);
-  overflow-x: auto;
+  position: relative; z-index: 20; overflow: visible;
 }
 .tabs { display: flex; gap: 2px; }
 .tab {
@@ -1367,6 +1367,8 @@
 .panel-head > [role="tablist"] {
   flex: 1;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .canvas-mode-switch-astryx {
