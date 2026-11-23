@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
 import {
   Hand,
   ZoomIn,
@@ -27,10 +27,21 @@ interface ChipCanvasProps {
   onSwitchTo3D?: () => void;
 }
 
-function estimateTextWidth(text: string): number {
+function estimateTextWidth(text: string, fontSize = 11): number {
+  const scale = fontSize / 11;
   let width = 0;
   for (const ch of Array.from(text)) {
-    width += /[\u3000-\u9fff]/.test(ch) ? 10.5 : 6.2;
+    if (/[\u3000-\u9fff]/.test(ch)) {
+      width += 10.6 * scale;
+    } else if (/[Ø∅μ×·]/.test(ch)) {
+      width += 7.6 * scale;
+    } else if (/[A-Z0-9]/.test(ch)) {
+      width += 6.6 * scale;
+    } else if (ch === ' ') {
+      width += 4.0 * scale;
+    } else {
+      width += 5.8 * scale;
+    }
   }
   return width;
 }
@@ -142,6 +153,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [zoom, setZoom] = useState<number>(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
+  const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
+  const textRefs = useRef<Record<string, SVGTextElement | null>>({});
+  const dimTextRef = useRef<SVGTextElement | null>(null);
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
     active: false,
     startX: 0,
@@ -168,6 +182,44 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   const serverShapes = normalizePreviewShapes(previewData);
   const hasServerShapes = serverShapes.length > 0;
+
+  useLayoutEffect(() => {
+    const next: Record<string, number> = {};
+    let changed = false;
+
+    for (const [key, el] of Object.entries(textRefs.current)) {
+      if (!el) continue;
+      try {
+        const w = Math.ceil(el.getBBox().width);
+        if (w > 0) {
+          next[key] = w;
+          if (Math.abs((measuredWidths[key] ?? 0) - w) > 0.5) {
+            changed = true;
+          }
+        }
+      } catch {
+        // 不可见时忽略 getBBox 异常
+      }
+    }
+
+    if (dimTextRef.current) {
+      try {
+        const dwBox = Math.ceil(dimTextRef.current.getBBox().width);
+        if (dwBox > 0) {
+          next.__dim__ = dwBox;
+          if (Math.abs((measuredWidths.__dim__ ?? 0) - dwBox) > 0.5) {
+            changed = true;
+          }
+        }
+      } catch {
+        // 忽略
+      }
+    }
+
+    if (changed) {
+      setMeasuredWidths(next);
+    }
+  }, [previewData, design, showDims, mode, measuredWidths]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panMode && e.button !== 1) return;
@@ -256,10 +308,10 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const spanX = Math.max(maxX - minX, 100);
     const spanY = Math.max(maxY - minY, 100);
 
-    const targetW = 440;
-    const targetH = 186;
-    const centerX = 300;
-    const centerY = 162;
+    const targetW = 390;
+    const targetH = 178;
+    const centerX = 288;
+    const centerY = 160;
     const scale = Math.min(targetW / spanX, targetH / spanY);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
@@ -290,8 +342,10 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const dimText = isCustomLayout
       ? dimParts.join(' · ')
       : `${totalLen} μm · W=${cw}/${ow} μm`;
-    const dimPillW = Math.max(140, estimateTextWidth(dimText) + 22);
-    const dimY = 314;
+    const dimFontSize = 10.5;
+    const actualDimW = measuredWidths.__dim__ ?? estimateTextWidth(dimText, dimFontSize);
+    const dimPillW = Math.max(150, actualDimW + 30);
+    const dimY = 318;
 
     const getSchematicRadius = (port: PreviewData['ports'][number]) => {
       const portWUm = h > 0 && port.area_um2 > 0 ? port.area_um2 / h : cw;
@@ -342,8 +396,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       }
 
       const placedBoxes: Array<{ x: number; y: number; hw: number; hh: number }> = [];
-      const angleOffsetsDeg = [0, 35, -35, 70, -70, 105, -105, 140, -140, 180];
-      const radialPads = [8, 19, 34];
+      const angleOffsetsDeg = [0, 26, -26, 52, -52, 85, -85, 125, -125, 165, -165];
+      const radialPads = [10, 20, 32];
 
       return portCircles.map(({ port, hasReal, px, py, rPx }) => {
         const baseLabel = getPortLabel(port.name);
@@ -351,20 +405,38 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           ? `${baseLabel} Ø${port.port_diameter_um}`
           : baseLabel;
         const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
-        const dotGap = 9;
-        const textW = estimateTextWidth(label);
-        const totalW = dotGap + textW;
-        const hw = totalW / 2 + 3;
-        const hh = 7.5;
+        const dotOffset = 7.5;
+        const textStartOffset = 13.5;
+
+        // 优先使用真实渲染字宽，放不下时自动小幅缩字号自适应
+        const measuredW = measuredWidths[port.name];
+        const baseEstW = estimateTextWidth(label, 11);
+        const rightRoom = 594 - (px + rPx + 10);
+        const needsCompactFont =
+          isOutlet && (measuredW ?? baseEstW) + textStartOffset + 12 > rightRoom;
+        const lblFontSize = needsCompactFont ? 10 : 11;
+        const textW =
+          measuredW && !needsCompactFont
+            ? measuredW
+            : estimateTextWidth(label, lblFontSize);
+
+        const pillW = textStartOffset + textW + 10;
+        const pillH = needsCompactFont ? 17 : 18;
+        const hw = pillW / 2 + 3;
+        const hh = pillH / 2 + 2;
 
         const nx = port.normal?.[0] ?? 0;
         const ny = port.normal?.[1] ?? 0;
         const nLen = Math.hypot(nx, ny);
-        const snx = nLen > 1e-6 ? nx / nLen : 0;
-        const sny = nLen > 1e-6 ? -ny / nLen : 1;
+        let snx = nLen > 1e-6 ? nx / nLen : isOutlet ? 1 : -1;
+        let sny = nLen > 1e-6 ? -ny / nLen : 0;
+        if (isOutlet) {
+          snx = 1;
+          sny = 0;
+        }
         const baseAngle = Math.atan2(sny, snx);
 
-        let best = { lx: px, ly: py + rPx + 14, score: Number.POSITIVE_INFINITY };
+        let best = { lx: px + rPx + hw + 10, ly: py, score: Number.POSITIVE_INFINITY };
         const sightStartOffset = hasReal ? rPx + 1.5 : rPx + 0.5;
 
         for (let tier = 0; tier < radialPads.length; tier++) {
@@ -384,7 +456,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
             let score = tier * 24 + (Math.abs(deg) / 180) * 26;
 
-            if (lx - hw < 10 || lx + hw > 590 || ly - hh < 36 || ly + hh > 296) {
+            // 出口胶囊左缘必须留在圆孔右侧外侧，绝不往左拽压住圆孔
+            if (isOutlet && lx - hw < px + rPx + 6) {
+              score += 6000;
+            }
+
+            if (lx - hw < 10 || lx + hw > 596 || ly - hh < 36 || ly + hh > 298) {
               score += 2000;
             }
 
@@ -417,16 +494,16 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             for (let i = 0; i < portCircles.length; i++) {
               const c = portCircles[i];
               const d = distPointToBox(c.px, c.py, lx, ly, hw, hh) - c.rPx;
-              if (d < 0) {
-                score += 1500;
-              } else if (d < 6) {
-                score += (6 - d) * 90;
+              if (d < 4) {
+                score += 3600 + (4 - d) * 200;
+              } else if (d < 8) {
+                score += (8 - d) * 100;
               }
             }
 
             for (let i = 0; i < placedBoxes.length; i++) {
               const b = placedBoxes[i];
-              if (Math.abs(lx - b.x) < hw + b.hw + 6 && Math.abs(ly - b.y) < hh + b.hh + 6) {
+              if (Math.abs(lx - b.x) < hw + b.hw + 8 && Math.abs(ly - b.y) < hh + b.hh + 8) {
                 score += 1800;
               }
             }
@@ -437,26 +514,32 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           }
         }
 
-        const finalX = Math.max(hw + 8, Math.min(600 - hw - 8, best.lx));
-        const finalY = Math.max(42, Math.min(294, best.ly));
+        // 出口允许靠右贴近安全边，但绝不向左拽回压圆孔
+        const minAllowedX = isOutlet ? px + rPx + hw + 6 : hw + 10;
+        const maxAllowedX = 596 - hw;
+        const finalX =
+          minAllowedX <= maxAllowedX
+            ? Math.max(minAllowedX, Math.min(maxAllowedX, best.lx))
+            : Math.max(px + rPx + hw + 4, best.lx);
+        const finalY = Math.max(42, Math.min(296, best.ly));
         placedBoxes.push({ x: finalX, y: finalY, hw, hh });
 
         const gapToCircle = distPointToBox(px, py, finalX, finalY, hw, hh) - rPx;
         let leader: { x1: number; y1: number; x2: number; y2: number } | null = null;
-        if (gapToCircle > 20) {
-          const nearX = Math.max(finalX - hw, Math.min(finalX + hw, px));
-          const nearY = Math.max(finalY - hh, Math.min(finalY + hh, py));
+        if (gapToCircle > 6) {
+          const nearX = Math.max(finalX - pillW / 2, Math.min(finalX + pillW / 2, px));
+          const nearY = Math.max(finalY - pillH / 2, Math.min(finalY + pillH / 2, py));
           const dx = nearX - px;
           const dy = nearY - py;
           const dist = Math.hypot(dx, dy);
-          if (dist > rPx + 8) {
+          if (dist > rPx + 4) {
             const ux = dx / dist;
             const uy = dy / dist;
             leader = {
-              x1: px + ux * (rPx + 3),
-              y1: py + uy * (rPx + 3),
-              x2: nearX - ux * 3.5,
-              y2: nearY - uy * 3.5,
+              x1: px + ux * (rPx + 2),
+              y1: py + uy * (rPx + 2),
+              x2: nearX - ux * 1.5,
+              y2: nearY - uy * 1.5,
             };
           }
         }
@@ -467,14 +550,17 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           isOutlet,
           lx: finalX,
           ly: finalY,
-          totalW,
-          dotGap,
+          pillW,
+          pillH,
+          dotOffset,
+          textStartOffset,
+          lblFontSize,
           leader,
         };
       });
     })();
 
-    const strokeW = totalHoles > 30 ? 1.1 : 1.5;
+    const strokeW = totalHoles > 30 ? 1.15 : 1.5;
 
     return (
       <g>
@@ -587,50 +673,63 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         ))}
 
         {showFullPortLabels
-          ? placedLabels.map(({ port, label, isOutlet, lx, ly, totalW, dotGap, leader }) => {
-              const accent = isOutlet ? '#f97316' : '#0ea5e9';
-              const startX = lx - totalW / 2;
-              return (
-                <g key={`lbl-${port.name}`} style={{ pointerEvents: 'none' }}>
-                  {leader && (
-                    <line
-                      x1={leader.x1}
-                      y1={leader.y1}
-                      x2={leader.x2}
-                      y2={leader.y2}
-                      stroke={accent}
-                      strokeOpacity={0.55}
-                      strokeWidth={1}
-                      strokeDasharray="4 3"
+          ? placedLabels.map(
+              ({ port, label, isOutlet, lx, ly, pillW, pillH, dotOffset, textStartOffset, lblFontSize, leader }) => {
+                const accent = isOutlet ? 'var(--warning)' : 'var(--accent)';
+                const pillLeft = lx - pillW / 2;
+                return (
+                  <g key={`lbl-${port.name}`} style={{ pointerEvents: 'none' }}>
+                    {leader && (
+                      <line
+                        x1={leader.x1}
+                        y1={leader.y1}
+                        x2={leader.x2}
+                        y2={leader.y2}
+                        stroke="var(--border-strong)"
+                        strokeWidth={1}
+                        strokeDasharray="2.5 2.5"
+                      />
+                    )}
+                    <rect
+                      x={pillLeft}
+                      y={ly - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={pillH / 2}
+                      fill="var(--surface)"
+                      stroke="var(--border-strong)"
+                      strokeWidth={0.9}
                     />
-                  )}
-                  <circle
-                    cx={startX + 2.8}
-                    cy={ly}
-                    r={2.6}
-                    fill={accent}
-                    stroke="var(--surface-2)"
-                    strokeWidth={1.5}
-                  />
-                  <text
-                    className="lbl-text"
-                    x={startX + dotGap}
-                    y={ly}
-                    textAnchor="start"
-                    dominantBaseline="central"
-                  >
-                    {label}
-                  </text>
-                </g>
-              );
-            })
+                    <circle
+                      cx={pillLeft + dotOffset}
+                      cy={ly}
+                      r={2.2}
+                      fill={accent}
+                    />
+                    <text
+                      ref={(node) => {
+                        textRefs.current[port.name] = node;
+                      }}
+                      className="lbl-text"
+                      x={pillLeft + textStartOffset}
+                      y={ly}
+                      textAnchor="start"
+                      dominantBaseline="central"
+                      style={{ fontSize: lblFontSize, strokeWidth: 0 }}
+                    >
+                      {label}
+                    </text>
+                  </g>
+                );
+              }
+            )
           : portCircles.map(({ port, px, py }) => {
               const baseLabel = getPortLabel(port.name);
               const tip = port.port_diameter_um
                 ? `${baseLabel} · Ø${port.port_diameter_um} μm`
                 : baseLabel;
               const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
-              const accent = isOutlet ? '#f97316' : '#0ea5e9';
+              const accent = isOutlet ? 'var(--warning)' : 'var(--accent)';
               return (
                 <circle
                   key={`dot-${port.name}`}
@@ -638,9 +737,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                   cy={py}
                   r={2.2}
                   fill={accent}
-                  fillOpacity={0.85}
-                  stroke="var(--surface-2)"
-                  strokeWidth={0.8}
+                  stroke="var(--surface)"
+                  strokeWidth={0.9}
                 >
                   <title>{tip}</title>
                 </circle>
@@ -648,22 +746,28 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             })}
 
         {showDims && (
-          <g className="dim">
-            <line className="dim-line" x1={80} y1={dimY} x2={520} y2={dimY} />
+          <g className="dim" style={{ pointerEvents: 'none' }}>
+            <line className="dim-line" x1={90} y1={dimY} x2={510} y2={dimY} />
+            <line className="dim-line" x1={90} y1={dimY - 3.5} x2={90} y2={dimY + 3.5} />
+            <line className="dim-line" x1={510} y1={dimY - 3.5} x2={510} y2={dimY + 3.5} />
             <rect
               x={300 - dimPillW / 2}
               y={dimY - 10}
               width={dimPillW}
               height={20}
-              rx={4}
-              fill="var(--surface-2)"
+              rx={10}
+              fill="var(--surface)"
+              stroke="var(--border-strong)"
+              strokeWidth={0.9}
             />
             <text
+              ref={dimTextRef}
               className="dim-text"
               x={300}
               y={dimY}
               textAnchor="middle"
               dominantBaseline="central"
+              style={{ fontSize: dimFontSize }}
             >
               {dimText}
             </text>
@@ -861,7 +965,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       </div>
 
       {mode === 'preview' && onSwitchTo3D && (
-        <div className="canvas-mode-switch">
+        <div className="canvas-mode-switch canvas-mode-switch-astryx">
           <button type="button" className="active">
             2D
           </button>
