@@ -33,6 +33,9 @@ import {
   Play,
   RefreshCw,
   Waves,
+  RotateCcw,
+  Eye,
+  ChevronDown,
 } from 'lucide-react';
 import {
   ArtifactItem,
@@ -89,6 +92,33 @@ import {
   PipelineStepper,
 } from './components/Widgets';
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
+
+const isCadArtifact = (name: string): boolean => /\.(dxf|step|stp|fcstd)$/i.test(name);
+
+const isComsolArtifact = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.mph') ||
+    lower === 'velocity.png' ||
+    lower === 'pressure.png' ||
+    lower === 'streamlines.png' ||
+    lower === 'metrics.csv'
+  );
+};
+
+const formatArtifactLabel = (name: string): string => {
+  const map: Record<string, string> = {
+    'geometry.dxf': '2D 几何图纸 (DXF)',
+    'geometry.step': '3D CAD 模型 (STEP)',
+    'geometry.fcstd': 'FreeCAD 工程 (FCStd)',
+    'solution.mph': 'COMSOL 求解工程 (MPH)',
+    'velocity.png': '速度场云图 (PNG)',
+    'pressure.png': '压力场云图 (PNG)',
+    'streamlines.png': '流线图 (PNG)',
+    'metrics.csv': '仿真关键指标 (CSV)',
+  };
+  return map[name.toLowerCase()] || name;
+};
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -895,6 +925,21 @@ export const App: React.FC = () => {
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [capabilitiesRefreshing, setCapabilitiesRefreshing] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [rollingBackVersionId, setRollingBackVersionId] = useState<string | null>(null);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [downloadMenuOpen]);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
@@ -913,7 +958,7 @@ export const App: React.FC = () => {
   const [activeProjectName, setActiveProjectName] = useState<string>('新项目');
   const [projectVersions, setProjectVersions] = useState<VersionRecord[]>([]);
   const [projectRuns, setProjectRuns] = useState<
-    { id: string; message: string; answer: string | null; status: string; created_at: string }[]
+    { id: string; message: string; answer: string | null; status: string; version_id?: string | null; created_at: string }[]
   >([]);
   const [liveRun, setLiveRun] = useState<RunSnapshot | null>(null);
   const [liveJob, setLiveJob] = useState<SimulationJobResponse | null>(null);
@@ -1717,6 +1762,94 @@ export const App: React.FC = () => {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '启动 COMSOL 仿真失败');
     } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Switch preview/files/simulation view to a specific historical version
+  const handleInspectVersion = async (ver: VersionRecord, versionNumber: number) => {
+    setSelectedVersionId(ver.id);
+    setFormDesign(ver.parameters);
+    setServerPreview(null);
+    setSimImageUrls({});
+    const matchedRun = projectRuns.find((r) => r.version_id === ver.id);
+    if (matchedRun && apiHealthy && getAuthToken()) {
+      try {
+        const snap = await fetchRunSnapshot(matchedRun.id);
+        setLiveRun(snap);
+        if (snap.job_id) {
+          const job = await fetchSimulationJob(snap.job_id);
+          setLiveJob(job);
+          const arts = job.artifacts || [];
+          setLiveArtifacts(arts);
+          await loadSimImages(arts, activeProjectIdRef.current);
+        } else {
+          setLiveJob(null);
+          setLiveArtifacts([]);
+        }
+      } catch {
+        // Fallback to parameter-only preview
+      }
+    }
+    setActiveTab('preview');
+    showToast(`已切换查看 v${versionNumber} (${ver.id.slice(0, 8)})`);
+  };
+
+  // Roll back to a historical version by creating and approving a new design run with its parameters
+  const handleRollbackVersion = async (ver: VersionRecord, versionNumber: number) => {
+    if (!apiHealthy || !getAuthToken()) {
+      setShowAuthModal(true);
+      showToast('请先输入登录码或配置访问令牌连接后端');
+      return;
+    }
+    const designToSubmit = sanitizeDesignForSubmit(ver.parameters);
+    setRollingBackVersionId(ver.id);
+    setActionBusy(true);
+    const rollbackLabel = `回退至 v${versionNumber}（${designToSubmit.chip_type}）`;
+    setLiveUserMessage(rollbackLabel);
+    try {
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} 版本回退`);
+      activeProjectIdRef.current = pid;
+      setLiveTools([]);
+      setLiveArtifacts([]);
+      setLiveJob(null);
+      setServerPreview(null);
+      setLiveRun(null);
+      setFormDesign(designToSubmit);
+      setSimImageUrls({});
+      setSelectedVersionId(null);
+
+      const snap = await startDesignRun(pid, designToSubmit);
+      let activeSnap = snap;
+      if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
+        activeSnap = await submitDecision(
+          snap.id,
+          {
+            decision_id: snap.pending.decision_id,
+            decision: 'approve',
+          },
+          makeIdempotencyKey()
+        );
+      }
+
+      setProjectRuns((prev) => [
+        {
+          id: activeSnap.id,
+          message: rollbackLabel,
+          answer: activeSnap.answer,
+          status: activeSnap.status,
+          version_id: activeSnap.version_id,
+          created_at: activeSnap.created_at,
+        },
+        ...prev.filter((r) => r.id !== activeSnap.id),
+      ]);
+      attachRunSSE(activeSnap);
+      setActiveTab(designToSubmit.simulation ? 'sim' : 'preview');
+      showToast(`已回退至 v${versionNumber} 并重新生成工程产物`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '版本回退失败');
+    } finally {
+      setRollingBackVersionId(null);
       setActionBusy(false);
     }
   };
@@ -2797,6 +2930,10 @@ export const App: React.FC = () => {
   const displayMassErrPct = liveMetrics ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3)) : 0;
   const hasDesign = Boolean(liveRun?.version_id || projectVersions.length || serverPreview);
   const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
+  const cadArtifacts = liveArtifacts.filter((art) => isCadArtifact(art.name));
+  const comsolArtifacts = liveArtifacts.filter((art) => isComsolArtifact(art.name));
+  const filteredArtifacts = [...cadArtifacts, ...comsolArtifacts];
+  const activeVersionId = selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
 
   return (
     <Theme theme={neutralTheme} mode={theme}>
@@ -3228,37 +3365,76 @@ export const App: React.FC = () => {
                     value="files"
                     label="文件"
                     endContent={
-                      liveArtifacts.length > 0 ? (
-                        <Badge variant="info" label={liveArtifacts.length} />
+                      filteredArtifacts.length > 0 ? (
+                        <Badge variant="info" label={filteredArtifacts.length} />
                       ) : undefined
                     }
                   />
-                  <Tab value="versions" label="版本" />
+                  <Tab
+                    value="versions"
+                    label="版本"
+                    endContent={
+                      projectVersions.length > 0 ? (
+                        <Badge variant="neutral" label={projectVersions.length} />
+                      ) : undefined
+                    }
+                  />
                 </TabList>
                 <div className="actions">
-                  {activeTab !== 'sim' && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon={<Waves className="h-3.5 w-3.5" />}
-                      label="COMSOL 仿真"
-                      onClick={() => {
-                        setActiveTab('sim');
-                        void refreshCapabilities(true);
-                      }}
-                    />
-                  )}
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    label="下载 DXF 几何文件"
-                    icon={<Download className="h-4 w-4" />}
-                    isDisabled={!liveArtifacts.some((art) => art.name.endsWith('.dxf'))}
-                    onClick={() => {
-                      const dxfArt = liveArtifacts.find((art) => art.name.endsWith('.dxf'));
-                      if (dxfArt) void handleDownloadArtifact(dxfArt);
-                    }}
-                  />
+                  <div className="download-menu-wrap" ref={downloadMenuRef}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm download-trigger"
+                      disabled={filteredArtifacts.length === 0}
+                      title="下载 CAD 或 COMSOL 仿真文件"
+                      onClick={() => setDownloadMenuOpen((open) => !open)}
+                    >
+                      <Download className="h-4 w-4" />
+                      <ChevronDown className="h-3 w-3 opacity-70" />
+                    </button>
+                    {downloadMenuOpen && filteredArtifacts.length > 0 && (
+                      <div className="download-menu">
+                        {cadArtifacts.length > 0 && (
+                          <div className="download-menu-group">
+                            <div className="download-menu-title">CAD 几何文件</div>
+                            {cadArtifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="download-menu-item"
+                                onClick={() => {
+                                  setDownloadMenuOpen(false);
+                                  void handleDownloadArtifact(art);
+                                }}
+                              >
+                                <span className="download-menu-name">{formatArtifactLabel(art.name)}</span>
+                                <span className="download-menu-ext">{art.name.split('.').pop()?.toUpperCase()}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {comsolArtifacts.length > 0 && (
+                          <div className="download-menu-group">
+                            <div className="download-menu-title">COMSOL 仿真文件</div>
+                            {comsolArtifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="download-menu-item"
+                                onClick={() => {
+                                  setDownloadMenuOpen(false);
+                                  void handleDownloadArtifact(art);
+                                }}
+                              >
+                                <span className="download-menu-name">{formatArtifactLabel(art.name)}</span>
+                                <span className="download-menu-ext">{art.name.split('.').pop()?.toUpperCase()}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <IconButton
                     variant="ghost"
                     size="sm"
@@ -3991,22 +4167,42 @@ export const App: React.FC = () => {
                 {activeTab === 'files' && (
                   <div className="pane scroll">
                     <div className="files">
-                      {liveArtifacts.length > 0 ? (
+                      {filteredArtifacts.length > 0 ? (
                         <>
-                          <div className="pane-section-title" style={{ padding: '8px 10px 0' }}>
-                            当前工程作业产物 · {liveArtifacts.length} 个文件
-                          </div>
-                          {liveArtifacts.map((art) => (
-                            <FileRow
-                              key={art.id}
-                              artifact={art}
-                              onDownload={handleDownloadArtifact}
-                            />
-                          ))}
+                          {cadArtifacts.length > 0 && (
+                            <div className="files-group">
+                              <div className="pane-section-title" style={{ padding: '8px 10px 4px' }}>
+                                <span>CAD 几何文件</span>
+                                <span className="mono">{cadArtifacts.length}</span>
+                              </div>
+                              {cadArtifacts.map((art) => (
+                                <FileRow
+                                  key={art.id}
+                                  artifact={art}
+                                  onDownload={handleDownloadArtifact}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {comsolArtifacts.length > 0 && (
+                            <div className="files-group">
+                              <div className="pane-section-title" style={{ padding: '12px 10px 4px' }}>
+                                <span>COMSOL 仿真文件</span>
+                                <span className="mono">{comsolArtifacts.length}</span>
+                              </div>
+                              {comsolArtifacts.map((art) => (
+                                <FileRow
+                                  key={art.id}
+                                  artifact={art}
+                                  onDownload={handleDownloadArtifact}
+                                />
+                              ))}
+                            </div>
+                          )}
                         </>
                       ) : (
                         <div className="subtle" style={{ padding: 16 }}>
-                          暂无生成文件
+                          暂无 CAD 或 COMSOL 仿真文件
                         </div>
                       )}
                     </div>
@@ -4018,70 +4214,94 @@ export const App: React.FC = () => {
                   <div className="pane scroll">
                     <div className="timeline">
                       {projectVersions.length > 0 ? (
-                        projectVersions.map((ver, idx) => (
-                          <div
-                            key={ver.id}
-                            className={`tl-item ${idx === 0 ? 'current' : ''}`}
-                            onClick={() => {
-                              setFormDesign(ver.parameters);
-                              setActiveTab('preview');
-                              showToast(`已切换至版本 ${ver.id.slice(0, 8)}`);
-                            }}
-                          >
-                            <span className="tl-node">{projectVersions.length - idx}</span>
-                            <div>
-                              <div className="tl-title">
-                                v{projectVersions.length - idx} · {ver.parameters.chip_type}
-                                <span className="badge badge-success">已确认</span>
-                              </div>
-                              <div className="tl-meta">
-                                {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
-                              </div>
-                              <div className="tl-chips">
-                                {ver.parameters.chip_type === 'blocks' ? (
-                                  <>
-                                    <span className="badge">
-                                      共 {ver.parameters.geometry.elements?.length ?? 0} 个积木
-                                    </span>
-                                    {ver.parameters.geometry.pattern && (
+                        projectVersions.map((ver, idx) => {
+                          const versionNumber = projectVersions.length - idx;
+                          const isLatest = idx === 0;
+                          const isViewing = activeVersionId === ver.id;
+                          const hasSim = Boolean(ver.parameters.simulation);
+                          return (
+                            <div
+                              key={ver.id}
+                              className={`tl-item ${isViewing ? 'current' : ''}`}
+                              onClick={() => void handleInspectVersion(ver, versionNumber)}
+                            >
+                              <span className="tl-node">{versionNumber}</span>
+                              <div className="min-w-0 flex-1">
+                                <div className="tl-title">
+                                  <span>v{versionNumber} · {ver.parameters.chip_type}</span>
+                                  {isLatest && <span className="badge badge-success">当前最新</span>}
+                                  {isViewing && !isLatest && <span className="badge badge-info">正在查看</span>}
+                                  <span className="badge">{hasSim ? '含 COMSOL 仿真' : '仅 CAD'}</span>
+                                </div>
+                                <div className="tl-meta">
+                                  {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
+                                </div>
+                                <div className="tl-chips">
+                                  {ver.parameters.chip_type === 'blocks' ? (
+                                    <>
                                       <span className="badge">
-                                        {ver.parameters.geometry.pattern.count_x ?? 1}×
-                                        {ver.parameters.geometry.pattern.count_y ?? 1} 阵列
+                                        共 {ver.parameters.geometry.elements?.length ?? 0} 个积木
                                       </span>
-                                    )}
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                ) : ver.parameters.chip_type === 'modular' ? (
-                                  <>
-                                    <span className="badge">
-                                      {countDesignPorts(ver.parameters).inlets} 入口 · 1 出口
-                                    </span>
-                                    <span className="badge">
-                                      共 {ver.parameters.geometry.segments?.length ?? 0} 段结构
-                                    </span>
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <span className="badge">
-                                      入口 {ver.parameters.geometry.continuous_channel_width} μm
-                                    </span>
-                                    <span className="badge">
-                                      出口 {ver.parameters.geometry.outlet_width} μm
-                                    </span>
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                )}
+                                      {ver.parameters.geometry.pattern && (
+                                        <span className="badge">
+                                          {ver.parameters.geometry.pattern.count_x ?? 1}×
+                                          {ver.parameters.geometry.pattern.count_y ?? 1} 阵列
+                                        </span>
+                                      )}
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  ) : ver.parameters.chip_type === 'modular' ? (
+                                    <>
+                                      <span className="badge">
+                                        {countDesignPorts(ver.parameters).inlets} 入口 · 1 出口
+                                      </span>
+                                      <span className="badge">
+                                        共 {ver.parameters.geometry.segments?.length ?? 0} 段结构
+                                      </span>
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="badge">
+                                        入口 {ver.parameters.geometry.continuous_channel_width} μm
+                                      </span>
+                                      <span className="badge">
+                                        出口 {ver.parameters.geometry.outlet_width} μm
+                                      </span>
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                <div className="tl-actions" onClick={(e) => e.stopPropagation()}>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    icon={<Eye className="h-3.5 w-3.5" />}
+                                    label="查看"
+                                    onClick={() => void handleInspectVersion(ver, versionNumber)}
+                                  />
+                                  {!isLatest && (
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                                      isLoading={rollingBackVersionId === ver.id}
+                                      isDisabled={actionBusy && rollingBackVersionId !== ver.id}
+                                      label="回退到此版本"
+                                      onClick={() => void handleRollbackVersion(ver, versionNumber)}
+                                    />
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        ))
+                          );
+                        })
                       ) : (
                         <div className="subtle" style={{ padding: 16 }}>
                           暂无设计版本
