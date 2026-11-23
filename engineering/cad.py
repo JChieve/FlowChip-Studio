@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import ezdxf
+from shapely.affinity import translate
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
@@ -45,6 +46,84 @@ def _local_poly(
     x0: float, y0: float, heading: float, local_pts: list[tuple[float, float]]
 ) -> Polygon:
     return Polygon([_local_to_global(x0, y0, heading, lx, ly) for lx, ly in local_pts])
+
+
+def _circle_poly(cx: float, cy: float, diameter: float, segments: int = 48) -> Polygon:
+    r = diameter / 2.0
+    pts = [
+        (cx + r * math.cos(2.0 * math.pi * i / segments), cy + r * math.sin(2.0 * math.pi * i / segments))
+        for i in range(segments)
+    ]
+    return Polygon(pts)
+
+
+def _rounded_rect_poly(
+    cx: float, cy: float, width: float, length: float, corner_radius: float, angle_deg: float, seg_pts: int = 8
+) -> Polygon:
+    """构造以 (cx, cy) 为中心、沿局部 x 轴长度为 length、局部 y 轴宽度为 width 的带圆角矩形。"""
+    hw = length / 2.0
+    hh = width / 2.0
+    r = max(0.0, min(float(corner_radius), hw, hh))
+    if r <= 1e-9:
+        local = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+        return _local_poly(cx, cy, math.radians(angle_deg), local)
+
+    corners = [
+        (hw - r, hh - r, 0.0, math.pi / 2.0),
+        (-hw + r, hh - r, math.pi / 2.0, math.pi),
+        (-hw + r, -hh + r, math.pi, 1.5 * math.pi),
+        (hw - r, -hh + r, 1.5 * math.pi, 2.0 * math.pi),
+    ]
+    local: list[tuple[float, float]] = []
+    for ox, oy, a0, a1 in corners:
+        for k in range(seg_pts + 1):
+            ang = a0 + (a1 - a0) * (k / seg_pts)
+            local.append((ox + r * math.cos(ang), oy + r * math.sin(ang)))
+    return _local_poly(cx, cy, math.radians(angle_deg), local)
+
+
+def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polygon:
+    """沿折线中心点列生成恒定宽度的连通流道多边形（含端点与拐角圆盘衔接）。"""
+    if len(pts) < 2:
+        raise ValueError("Polyline requires at least 2 points")
+    w2 = width / 2.0
+    parts: list[Polygon] = []
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        seg_len = math.hypot(dx, dy)
+        if seg_len <= 1e-6:
+            continue
+        heading = math.atan2(dy, dx)
+        parts.append(_local_poly(x0, y0, heading, [(0.0, -w2), (seg_len, -w2), (seg_len, w2), (0.0, w2)]))
+        parts.append(_circle_poly(x1, y1, width, segments=24))
+    parts.append(_circle_poly(pts[0][0], pts[0][1], width, segments=24))
+    merged = unary_union(parts)
+    if not merged.is_valid or merged.area <= 0:
+        raise ValueError("Failed to construct valid channel ribbon")
+    if merged.geom_type == "MultiPolygon":
+        merged = max(merged.geoms, key=lambda g: g.area)
+    return merged
+
+
+def _extract_valid_polygons(geom) -> list[Polygon]:
+    if geom.geom_type == "Polygon":
+        polys = [geom]
+    elif geom.geom_type == "MultiPolygon":
+        polys = list(geom.geoms)
+    else:
+        raise ValueError(f"Layout produced unsupported geometry type: {geom.geom_type}")
+    if not polys:
+        raise ValueError("Layout produced no geometry")
+    for p in polys:
+        if p.interiors:
+            raise ValueError(
+                "Layout formed an enclosed hole/loop; "
+                "adjust channel waypoints, node spacing, or serpentine amplitude/cycles"
+            )
+        if not p.is_valid or p.area <= 0:
+            raise ValueError("Layout produced an invalid polygon; check dimensions and spacing")
+    polys.sort(key=lambda p: (round(p.bounds[1], 3), round(p.bounds[0], 3)))
+    return polys
 
 
 def _reservoir_polygon(
@@ -145,13 +224,13 @@ def _attach_port_reservoirs(
         for j in range(i + 1, len(port_checks)):
             name_b, w_b, d_b, r_b, cap_b = port_checks[j]
             if d_a is not None and d_b is not None and r_a is not None and r_b is not None:
-                if r_a.intersects(r_b):
-                    raise ValueError(
-                        f"Port reservoirs '{name_a}' and '{name_b}' overlap; "
-                        "reduce port diameters or increase channel lengths"
-                    )
                 min_gap = max(0.5 * min(w_a, w_b), 0.15 * min(d_a, d_b))
                 gap = r_a.distance(r_b)
+                if r_a.intersects(r_b):
+                    raise ValueError(
+                        f"Port reservoirs '{name_a}' and '{name_b}' overlap (gap {gap:.1f} um < required {min_gap:.1f} um); "
+                        "reduce port diameters or increase spacing/lengths"
+                    )
                 if gap < min_gap:
                     raise ValueError(
                         f"Port reservoirs '{name_a}' and '{name_b}' are too close "
@@ -212,17 +291,275 @@ def _attach_port_reservoirs(
     merged = unary_union(all_polys)
     if merged.geom_type != "Polygon":
         raise ValueError(
-            f"Layout split into {merged.geom_type} instead of a single connected channel; "
+            f"Layout split into {merged.geom_type} instead of a single connected flow domain; "
             "check segment alignment or use a classic template (straight/T_junction/Y_junction)"
         )
     if merged.interiors:
         raise ValueError(
-            "Layout self-intersected and created an enclosed hole/loop; "
+            "Layout formed an enclosed hole/loop; "
             "adjust branch_angle_deg, arc angle/length, or serpentine spacing so channels and ports do not loop back"
         )
     if not merged.is_valid or merged.area <= 0:
-        raise ValueError("Layout produced an invalid polygon; check channel widths, lengths, and port diameters")
+        raise ValueError("Layout produced an invalid polygon; check dimensions, spacing, and radii")
     return merged
+
+
+def _blocks_layout(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
+    g = design.geometry
+    h = g.channel_height
+    elements = g.elements or []
+
+    node_centers: dict[str, tuple[float, float]] = {}
+    solid_node_polys: dict[str, Polygon] = {}
+    pending_open_nodes: dict[str, tuple[float, float]] = {}
+    node_connections: dict[str, list[tuple[tuple[float, float], float]]] = {}
+    all_polys: list[Polygon] = []
+    unit_ports: list[dict] = []
+
+    def register_solid_node(
+        node_id: str,
+        cx: float,
+        cy: float,
+        poly: Polygon,
+        is_port: bool = False,
+        port_diameter: float | None = None,
+        area_um2: float | None = None,
+    ):
+        if node_id in node_centers:
+            raise ValueError(f"Duplicate node id '{node_id}'")
+        node_centers[node_id] = (cx, cy)
+        solid_node_polys[node_id] = poly
+        all_polys.append(poly)
+        if is_port:
+            unit_ports.append({
+                "name": node_id,
+                "center_um": [float(cx), float(cy), float(h / 2.0)],
+                "normal": [0.0, 0.0, 1.0],
+                "area_um2": float(area_um2 if area_um2 is not None else poly.area),
+                "port_diameter_um": float(port_diameter) if port_diameter is not None else None,
+                "reservoir_center_um": [float(cx), float(cy), float(h / 2.0)],
+            })
+
+    # 第一遍：展开所有节点（well / chamber / node）与线性阵列
+    for el in elements:
+        if el.kind == "well":
+            poly = _circle_poly(el.x, el.y, el.diameter)
+            register_solid_node(
+                el.id,
+                el.x,
+                el.y,
+                poly,
+                is_port=el.is_port,
+                port_diameter=el.diameter if el.is_port else None,
+                area_um2=math.pi * (el.diameter / 2.0) ** 2,
+            )
+        elif el.kind == "chamber":
+            poly = _rounded_rect_poly(el.x, el.y, el.width, el.length, el.corner_radius, el.angle_deg)
+            register_solid_node(el.id, el.x, el.y, poly, is_port=False, area_um2=el.width * el.length)
+        elif el.kind == "node":
+            if el.id in node_centers:
+                raise ValueError(f"Duplicate node id '{el.id}'")
+            if el.port_diameter is not None:
+                poly = _circle_poly(el.x, el.y, el.port_diameter)
+                register_solid_node(
+                    el.id,
+                    el.x,
+                    el.y,
+                    poly,
+                    is_port=True,
+                    port_diameter=el.port_diameter,
+                    area_um2=math.pi * (el.port_diameter / 2.0) ** 2,
+                )
+            else:
+                node_centers[el.id] = (el.x, el.y)
+                if el.is_port:
+                    pending_open_nodes[el.id] = (el.x, el.y)
+        elif el.kind == "linear_array":
+            t = el.template
+            x_start = el.x - ((el.count_x - 1) * el.pitch_x) / 2.0
+            y_start = el.y - ((el.count_y - 1) * el.pitch_y) / 2.0
+            grid_ids: list[list[str]] = []
+            for ix in range(el.count_x):
+                col_ids: list[str] = []
+                cx = x_start + ix * el.pitch_x
+                for iy in range(el.count_y):
+                    cy = y_start + iy * el.pitch_y
+                    nid = f"{el.prefix}_{ix}_{iy}"
+                    if t.kind == "well":
+                        assert t.diameter is not None
+                        poly = _circle_poly(cx, cy, t.diameter)
+                        register_solid_node(
+                            nid,
+                            cx,
+                            cy,
+                            poly,
+                            is_port=t.is_port,
+                            port_diameter=t.diameter if t.is_port else None,
+                            area_um2=math.pi * (t.diameter / 2.0) ** 2,
+                        )
+                    else:
+                        assert t.width is not None and t.length is not None
+                        poly = _rounded_rect_poly(cx, cy, t.width, t.length, t.corner_radius, t.angle_deg)
+                        register_solid_node(nid, cx, cy, poly, is_port=False, area_um2=t.width * t.length)
+                    col_ids.append(nid)
+                grid_ids.append(col_ids)
+
+            if el.connect_x_width is not None and el.count_x > 1:
+                for ix in range(el.count_x - 1):
+                    for iy in range(el.count_y):
+                        a_id, b_id = grid_ids[ix][iy], grid_ids[ix + 1][iy]
+                        all_polys.append(_polyline_ribbon_poly([node_centers[a_id], node_centers[b_id]], el.connect_x_width))
+            if el.connect_y_width is not None and el.count_y > 1:
+                for ix in range(el.count_x):
+                    for iy in range(el.count_y - 1):
+                        a_id, b_id = grid_ids[ix][iy], grid_ids[ix][iy + 1]
+                        all_polys.append(_polyline_ribbon_poly([node_centers[a_id], node_centers[b_id]], el.connect_y_width))
+
+    # 校验实体节点（well / chamber / 带圆孔 node）之间的最小净壁厚
+    node_items = list(solid_node_polys.items())
+    for i in range(len(node_items)):
+        id_a, poly_a = node_items[i]
+        for j in range(i + 1, len(node_items)):
+            id_b, poly_b = node_items[j]
+            gap = poly_a.distance(poly_b)
+            min_gap = max(20.0, min(100.0, 0.2 * min(math.sqrt(poly_a.area), math.sqrt(poly_b.area))))
+            if gap < min_gap:
+                raise ValueError(
+                    f"Nodes '{id_a}' and '{id_b}' clearance is {gap:.1f} um (< minimum {min_gap:.1f} um); "
+                    "increase spacing/pitch or reduce well diameter / chamber dimensions"
+                )
+
+    # 第二遍：生成显式 channel 连接器
+    for el in elements:
+        if el.kind != "channel":
+            continue
+        if el.from_id not in node_centers or el.to_id not in node_centers:
+            raise ValueError(f"Channel references missing node '{el.from_id}' or '{el.to_id}'")
+        p_start = node_centers[el.from_id]
+        p_end = node_centers[el.to_id]
+        pts = [p_start]
+        if el.waypoints:
+            pts.extend((wp.x, wp.y) for wp in el.waypoints)
+        pts.append(p_end)
+
+        w_start = el.width_start if el.style == "taper" and el.width_start is not None else el.width
+        w_end = el.width_end if el.style == "taper" and el.width_end is not None else el.width
+        node_connections.setdefault(el.from_id, []).append((pts[1], w_start))
+        node_connections.setdefault(el.to_id, []).append((pts[-2], w_end))
+
+        if el.style == "straight":
+            all_polys.append(_polyline_ribbon_poly(pts, el.width))
+        elif el.style == "taper":
+            assert el.width_start is not None and el.width_end is not None
+            total_segs = len(pts) - 1
+            for s_i, ((x0, y0), (x1, y1)) in enumerate(zip(pts, pts[1:])):
+                dx, dy = x1 - x0, y1 - y0
+                seg_len = math.hypot(dx, dy)
+                if seg_len <= 1e-6:
+                    continue
+                t0 = s_i / total_segs
+                t1 = (s_i + 1) / total_segs
+                w0 = el.width_start + (el.width_end - el.width_start) * t0
+                w1 = el.width_start + (el.width_end - el.width_start) * t1
+                heading = math.atan2(dy, dx)
+                all_polys.append(
+                    _local_poly(x0, y0, heading, [(0.0, -w0 / 2.0), (seg_len, -w1 / 2.0), (seg_len, w1 / 2.0), (0.0, w0 / 2.0)])
+                )
+            all_polys.append(_polyline_ribbon_poly(pts, min(el.width_start, el.width_end)))
+        elif el.style == "serpentine":
+            assert el.cycles is not None and el.amplitude is not None and el.pitch is not None
+            dx, dy = p_end[0] - p_start[0], p_end[1] - p_start[1]
+            span = math.hypot(dx, dy)
+            if span <= 1e-6:
+                raise ValueError(f"Serpentine channel '{el.from_id}->{el.to_id}' start and end overlap")
+            heading = math.atan2(dy, dx)
+            amp = el.amplitude
+            step_x = span / max(1, el.cycles * 2)
+            serp_pts: list[tuple[float, float]] = [p_start]
+            for k in range(el.cycles * 2):
+                x_mid = (k + 0.5) * step_x
+                y_sign = 1.0 if k % 2 == 0 else -1.0
+                serp_pts.append(_local_to_global(p_start[0], p_start[1], heading, x_mid, y_sign * amp))
+            serp_pts.append(p_end)
+            all_polys.append(_polyline_ribbon_poly(serp_pts, el.width))
+
+    # 为无圆形储液池的开放端头 node 补齐端口元数据（自动计算端面朝向法向量）
+    for nid, (cx, cy) in pending_open_nodes.items():
+        conns = node_connections.get(nid, [])
+        normal = [0.0, 0.0, 1.0]
+        width_est = 100.0
+        if conns:
+            (ox, oy), width_est = conns[0]
+            if len(conns) == 1:
+                vx, vy = cx - ox, cy - oy
+                vlen = math.hypot(vx, vy)
+                if vlen > 1e-9:
+                    normal = [vx / vlen, vy / vlen, 0.0]
+        unit_ports.append({
+            "name": nid,
+            "center_um": [float(cx), float(cy), float(h / 2.0)],
+            "normal": normal,
+            "area_um2": float(width_est * h),
+            "port_diameter_um": None,
+            "reservoir_center_um": None,
+        })
+
+    if not all_polys:
+        raise ValueError("Blocks layout produced no geometry")
+
+    unit_merged = unary_union(all_polys)
+    unit_polys = _extract_valid_polygons(unit_merged)
+
+    # 第三遍：若配置了 pattern，整组阵列复制为多组独立流道（MultiPolygon）
+    final_polys: list[Polygon] = []
+    final_ports: list[dict] = []
+    if g.pattern is not None:
+        pat = g.pattern
+        if pat.count_x > 1:
+            shifted_x = translate(unit_merged, xoff=pat.pitch_x, yoff=0.0)
+            gap_x = unit_merged.distance(shifted_x)
+            if gap_x < 50.0:
+                raise ValueError(
+                    f"Pattern copies along X collide or are too close (gap {gap_x:.1f} um < minimum 50.0 um); "
+                    "increase pattern.pitch_x"
+                )
+        if pat.count_y > 1:
+            shifted_y = translate(unit_merged, xoff=0.0, yoff=pat.pitch_y)
+            gap_y = unit_merged.distance(shifted_y)
+            if gap_y < 50.0:
+                raise ValueError(
+                    f"Pattern copies along Y collide or are too close (gap {gap_y:.1f} um < minimum 50.0 um); "
+                    "increase pattern.pitch_y"
+                )
+        for iy in range(pat.count_y):
+            for ix in range(pat.count_x):
+                dx = ix * pat.pitch_x
+                dy = iy * pat.pitch_y
+                for p in unit_polys:
+                    final_polys.append(translate(p, xoff=dx, yoff=dy))
+                if pat.count_x > 1 and pat.count_y > 1:
+                    suffix = f"_c{ix}_r{iy}"
+                elif pat.count_y > 1:
+                    suffix = f"_r{iy}"
+                else:
+                    suffix = f"_c{ix}"
+                for port in unit_ports:
+                    c = port["center_um"]
+                    rc = port.get("reservoir_center_um")
+                    final_ports.append({
+                        **port,
+                        "name": f"{port['name']}{suffix}",
+                        "center_um": [c[0] + dx, c[1] + dy, c[2]],
+                        "reservoir_center_um": [rc[0] + dx, rc[1] + dy, rc[2]] if rc is not None else None,
+                    })
+    else:
+        final_polys = unit_polys
+        final_ports = unit_ports
+
+    merged_final = unary_union(final_polys)
+    valid_final_polys = _extract_valid_polygons(merged_final)
+    outlines = [_clean_outline(list(p.exterior.coords)[:-1]) for p in valid_final_polys]
+    return outlines, final_ports
 
 
 def _arc_ribbon_points(
@@ -516,7 +853,6 @@ def _modular_layout(design: Design):
             theta = math.radians(branch_angle)
             sin_t = math.sin(theta)
             cos_t = math.cos(theta)
-            # 汇流区半长覆盖斜支路在主通道壁面上的投影，90° 时退化为 w/2（与原垂直汇流一致）
             s_outer = w2 * (1.0 + abs(cos_t)) / sin_t
             junction_len = 2.0 * s_outer
             jx = s_outer
@@ -622,9 +958,13 @@ def _modular_layout(design: Design):
     return _clean_outline(list(merged.exterior.coords)[:-1]), ports
 
 
-def layout(design: Design):
+def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
+    if design.chip_type == "blocks":
+        return _blocks_layout(design)
     if design.chip_type == "modular":
-        return _modular_layout(design)
+        points, ports = _modular_layout(design)
+        return [points], ports
+
     g = design.geometry
     branch = design.chip_type != "straight"
     half_sqrt3 = math.sqrt(3) / 2
@@ -690,28 +1030,37 @@ def layout(design: Design):
         raise ValueError("Layout did not produce a single valid flow domain")
 
     merged = _attach_port_reservoirs([outline], ports, port_widths, port_diameters, g.channel_height)
-    return _clean_outline(list(merged.exterior.coords)[:-1]), ports
+    return [_clean_outline(list(merged.exterior.coords)[:-1])], ports
+
+
+def layout(design: Design):
+    outlines, ports = layout_outlines(design)
+    return outlines[0], ports
 
 
 def preview(design: Design):
-    points, ports = layout(design)
-    return {"unit": "um", "outline": points, "ports": ports}
+    outlines, ports = layout_outlines(design)
+    return {"unit": "um", "outline": outlines[0], "outlines": outlines, "ports": ports}
 
 
 def generate(design: Design, target: Path):
-    points, ports = layout(design)
+    outlines, ports = layout_outlines(design)
     target.mkdir(parents=True, exist_ok=True)
 
     doc = ezdxf.new("R2000")
     doc.header["$INSUNITS"] = 13  # 13 = micrometers (um)
     msp = doc.modelspace()
-    pts = [(float(x), float(y)) for x, y in points]
-    msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "0"})
 
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
+    all_xs: list[float] = []
+    all_ys: list[float] = []
+    for poly_pts in outlines:
+        pts = [(float(x), float(y)) for x, y in poly_pts]
+        msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "0"})
+        all_xs.extend(p[0] for p in pts)
+        all_ys.extend(p[1] for p in pts)
+
+    min_x, max_x = min(all_xs), max(all_xs)
+    min_y, max_y = min(all_ys), max(all_ys)
     doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
     doc.header["$EXTMAX"] = (max_x, max_y, 0.0)
     if hasattr(doc, "set_modelspace_vport"):
@@ -725,6 +1074,6 @@ def generate(design: Design, target: Path):
     for name, value in [
         ("parameters.json", design.model_dump(mode="json")),
         ("ports.json", {"unit": "um", "ports": ports}),
-        ("preview.json", {"unit": "um", "outline": points, "ports": ports}),
+        ("preview.json", {"unit": "um", "outline": outlines[0], "outlines": outlines, "ports": ports}),
     ]:
         (target / name).write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf-8")

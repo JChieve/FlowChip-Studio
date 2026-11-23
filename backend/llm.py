@@ -39,7 +39,7 @@ class ModelConfig(Strict):
     api_key: SecretStr | None = None
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     max_tokens: int = Field(default=4096, ge=1, le=131072)
-    timeout: float = Field(default=45, ge=1, le=300, allow_inf_nan=False)
+    timeout: float = Field(default=180, ge=1, le=600, allow_inf_nan=False)
     max_retries: int = Field(default=1, ge=0, le=3)
 
     @model_validator(mode="after")
@@ -156,6 +156,10 @@ def create_model(config=None):
     if not config:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
     options = {key: config[key] for key in ("model", "base_url", "timeout", "max_retries", "max_tokens")}
+    min_timeout = float(os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT", "180"))
+    min_max_tokens = int(os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", "4096"))
+    options["timeout"] = max(float(options.get("timeout") or 0), min_timeout)
+    options["max_tokens"] = max(int(options.get("max_tokens") or 0), min_max_tokens)
     options["api_key"] = config["api_key"] or "ollama"
     if config.get("temperature") is not None:
         options["temperature"] = config["temperature"]

@@ -8,10 +8,14 @@ import {
 } from 'lucide-react';
 import { Design, PreviewData } from '../types';
 
+type PreviewDataWithOutlines = PreviewData & {
+  outlines?: [number, number][][];
+};
+
 interface ChipCanvasProps {
   mode: 'preview' | 'simulation';
   design: Design;
-  previewData?: PreviewData | null;
+  previewData?: PreviewDataWithOutlines | null;
   preferServerOutline?: boolean;
   versionLabel: string;
   geometryId?: string | null;
@@ -118,7 +122,11 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     origY: 0,
   });
 
-  const isModular = String(design.chip_type) === 'modular';
+  const chipTypeStr = String(design.chip_type);
+  const isModular = chipTypeStr === 'modular';
+  const isBlocks = chipTypeStr === 'blocks';
+  const isCustomLayout = isModular || isBlocks;
+
   const g = design.geometry;
   const cw = g.continuous_channel_width || 100;
   const dw = g.dispersed_channel_width ?? 100;
@@ -129,6 +137,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const h = g.channel_height || 50;
   const totalLen = Math.round(cl + ol);
   const safeId = (geometryId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const rawOutlines = previewData?.outlines;
+  const serverOutlines: [number, number][][] =
+    Array.isArray(rawOutlines) && rawOutlines.length > 0
+      ? rawOutlines.filter((poly) => Array.isArray(poly) && poly.length >= 3)
+      : previewData?.outline && previewData.outline.length >= 3
+      ? [previewData.outline]
+      : [];
+  const hasServerOutlines = serverOutlines.length > 0;
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panMode && e.button !== 1) return;
@@ -192,15 +209,25 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       : undefined;
 
   const renderPolygonOutline = () => {
-    if (!previewData || !previewData.outline || previewData.outline.length < 3) return null;
+    if (!previewData || !hasServerOutlines) return null;
 
-    const pts = previewData.outline;
-    const xs = pts.map((p) => p[0]);
-    const ys = pts.map((p) => -p[1]);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
+    const ports = previewData.ports ?? [];
+
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const poly of serverOutlines) {
+      for (const [x, yUm] of poly) {
+        const y = -yUm;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
     const spanX = Math.max(maxX - minX, 100);
     const spanY = Math.max(maxY - minY, 100);
 
@@ -217,13 +244,21 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       return [centerX + (x - cx) * scale, centerY + (y - cy) * scale];
     };
 
-    const mappedPts = pts.map(([x, y]) => mapPt(x, y));
-    const pointsAttr = mappedPts
-      .map(([sx, sy]) => `${sx.toFixed(1)},${sy.toFixed(1)}`)
-      .join(' ');
+    const mappedPolys = serverOutlines.map((poly) => poly.map(([x, y]) => mapPt(x, y)));
+    const pointsAttrList = mappedPolys.map((poly) =>
+      poly.map(([sx, sy]) => `${sx.toFixed(1)},${sy.toFixed(1)}`).join(' ')
+    );
 
-    const dimText = isModular
-      ? `总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`
+    const dimParts: string[] = [];
+    if (serverOutlines.length > 1) {
+      dimParts.push(`${serverOutlines.length} 组流道`);
+    }
+    dimParts.push(`总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`);
+    if (ports.length > 12) {
+      dimParts.push(`${ports.length} 端口`);
+    }
+    const dimText = isCustomLayout
+      ? dimParts.join(' · ')
       : `${totalLen} μm · W=${cw}/${ow} μm`;
     const dimPillW = Math.max(140, estimateTextWidth(dimText) + 22);
     const dimY = 314;
@@ -234,159 +269,181 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       return Math.max(7, Math.min(18, Math.max(halfWPx + 2.5, halfWPx * 1.35)));
     };
 
-    const schematicPorts = previewData.ports
-      .filter((p) => !p.port_diameter_um)
-      .map((port) => {
-        const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
-        return { port, px, py, r: getSchematicRadius(port) };
-      });
+    // blocks 模式几何已包含真实孔洞与端头，不额外叠加放大的示意圆环
+    const schematicPorts = isBlocks
+      ? []
+      : ports
+          .filter((p) => !p.port_diameter_um)
+          .map((port) => {
+            const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
+            return { port, px, py, r: getSchematicRadius(port) };
+          });
     const hasSchematicPorts = schematicPorts.length > 0;
     const polyStrokeMaskId = `poly-stroke-mask-${safeId}`;
     const portStrokeMaskId = `port-stroke-mask-${safeId}`;
     const fillMaskId = `union-fill-mask-${safeId}`;
 
-    const outlineSamples = sampleOutlinePoints(mappedPts, 9);
-    const portCircles = previewData.ports.map((port) => {
+    const portCircles = ports.map((port) => {
       const hasReal = Boolean(port.port_diameter_um && port.reservoir_center_um);
       const anchor = hasReal ? port.reservoir_center_um! : port.center_um;
       const [px, py] = mapPt(anchor[0], anchor[1]);
-      const rPx = hasReal ? (port.port_diameter_um! / 2) * scale : getSchematicRadius(port);
+      const rPx = hasReal
+        ? (port.port_diameter_um! / 2) * scale
+        : isBlocks
+        ? 2.2
+        : getSchematicRadius(port);
       return { port, hasReal, px, py, rPx };
     });
 
-    const placedBoxes: Array<{ x: number; y: number; hw: number; hh: number }> = [];
-    const angleOffsetsDeg = [0, 35, -35, 70, -70, 105, -105, 140, -140, 180];
-    const radialPads = [8, 19, 34];
+    const showFullPortLabels = ports.length <= 12;
+    const placedLabels = (() => {
+      if (!showFullPortLabels) return [];
 
-    const placedLabels = portCircles.map(({ port, hasReal, px, py, rPx }) => {
-      const baseLabel = getPortLabel(port.name);
-      const label = port.port_diameter_um
-        ? `${baseLabel} Ø${port.port_diameter_um}`
-        : baseLabel;
-      const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
-      const dotGap = 9;
-      const textW = estimateTextWidth(label);
-      const totalW = dotGap + textW;
-      const hw = totalW / 2 + 3;
-      const hh = 7.5;
+      const sampleStep = mappedPolys.length > 1 ? 14 : 9;
+      const outlineSamples: [number, number][] = [];
+      const allEdges: Array<[number, number, number, number]> = [];
+      for (const poly of mappedPolys) {
+        outlineSamples.push(...sampleOutlinePoints(poly, sampleStep));
+        const n = poly.length;
+        for (let i = 0; i < n; i++) {
+          const [e1x, e1y] = poly[i];
+          const [e2x, e2y] = poly[(i + 1) % n];
+          allEdges.push([e1x, e1y, e2x, e2y]);
+        }
+      }
 
-      const nx = port.normal?.[0] ?? 0;
-      const ny = port.normal?.[1] ?? 0;
-      const nLen = Math.hypot(nx, ny);
-      const snx = nLen > 1e-6 ? nx / nLen : 0;
-      const sny = nLen > 1e-6 ? -ny / nLen : 1;
-      const baseAngle = Math.atan2(sny, snx);
+      const placedBoxes: Array<{ x: number; y: number; hw: number; hh: number }> = [];
+      const angleOffsetsDeg = [0, 35, -35, 70, -70, 105, -105, 140, -140, 180];
+      const radialPads = [8, 19, 34];
 
-      let best = { lx: px, ly: py + rPx + 14, score: Number.POSITIVE_INFINITY };
-      const sightStartOffset = hasReal ? rPx + 1.5 : rPx + 0.5;
-      const edgeCount = mappedPts.length;
+      return portCircles.map(({ port, hasReal, px, py, rPx }) => {
+        const baseLabel = getPortLabel(port.name);
+        const label = port.port_diameter_um
+          ? `${baseLabel} Ø${port.port_diameter_um}`
+          : baseLabel;
+        const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+        const dotGap = 9;
+        const textW = estimateTextWidth(label);
+        const totalW = dotGap + textW;
+        const hw = totalW / 2 + 3;
+        const hh = 7.5;
 
-      for (let tier = 0; tier < radialPads.length; tier++) {
-        const pad = radialPads[tier];
-        for (const deg of angleOffsetsDeg) {
-          const ang = baseAngle + (deg * Math.PI) / 180;
-          const ca = Math.cos(ang);
-          const sa = Math.sin(ang);
-          const lx =
-            px +
-            ca * (rPx + pad) +
-            (ca > 0 ? 1 : ca < 0 ? -1 : 0) * hw * Math.sqrt(Math.abs(ca));
-          const ly =
-            py +
-            sa * (rPx + pad) +
-            (sa > 0 ? 1 : sa < 0 ? -1 : 0) * hh * Math.sqrt(Math.abs(sa));
+        const nx = port.normal?.[0] ?? 0;
+        const ny = port.normal?.[1] ?? 0;
+        const nLen = Math.hypot(nx, ny);
+        const snx = nLen > 1e-6 ? nx / nLen : 0;
+        const sny = nLen > 1e-6 ? -ny / nLen : 1;
+        const baseAngle = Math.atan2(sny, snx);
 
-          let score = tier * 24 + (Math.abs(deg) / 180) * 26;
+        let best = { lx: px, ly: py + rPx + 14, score: Number.POSITIVE_INFINITY };
+        const sightStartOffset = hasReal ? rPx + 1.5 : rPx + 0.5;
 
-          if (lx - hw < 10 || lx + hw > 590 || ly - hh < 36 || ly + hh > 296) {
-            score += 2000;
-          }
+        for (let tier = 0; tier < radialPads.length; tier++) {
+          const pad = radialPads[tier];
+          for (const deg of angleOffsetsDeg) {
+            const ang = baseAngle + (deg * Math.PI) / 180;
+            const ca = Math.cos(ang);
+            const sa = Math.sin(ang);
+            const lx =
+              px +
+              ca * (rPx + pad) +
+              (ca > 0 ? 1 : ca < 0 ? -1 : 0) * hw * Math.sqrt(Math.abs(ca));
+            const ly =
+              py +
+              sa * (rPx + pad) +
+              (sa > 0 ? 1 : sa < 0 ? -1 : 0) * hh * Math.sqrt(Math.abs(sa));
 
-          for (let i = 0; i < outlineSamples.length; i++) {
-            const [sx, sy] = outlineSamples[i];
-            const d = distPointToBox(sx, sy, lx, ly, hw, hh);
-            if (d === 0) {
-              score += 1200;
-            } else if (d < 8) {
-              score += (8 - d) * 38;
+            let score = tier * 24 + (Math.abs(deg) / 180) * 26;
+
+            if (lx - hw < 10 || lx + hw > 590 || ly - hh < 36 || ly + hh > 296) {
+              score += 2000;
             }
-          }
 
-          const nearX = Math.max(lx - hw, Math.min(lx + hw, px));
-          const nearY = Math.max(ly - hh, Math.min(ly + hh, py));
-          const sdx = nearX - px;
-          const sdy = nearY - py;
-          const sDist = Math.hypot(sdx, sdy);
-          if (sDist > sightStartOffset + 1) {
-            const s1x = px + (sdx / sDist) * sightStartOffset;
-            const s1y = py + (sdy / sDist) * sightStartOffset;
-            for (let i = 0; i < edgeCount; i++) {
-              const [e1x, e1y] = mappedPts[i];
-              const [e2x, e2y] = mappedPts[(i + 1) % edgeCount];
-              if (segmentsIntersect(s1x, s1y, nearX, nearY, e1x, e1y, e2x, e2y)) {
-                score += 1600;
+            for (let i = 0; i < outlineSamples.length; i++) {
+              const [sx, sy] = outlineSamples[i];
+              const d = distPointToBox(sx, sy, lx, ly, hw, hh);
+              if (d === 0) {
+                score += 1200;
+              } else if (d < 8) {
+                score += (8 - d) * 38;
               }
             }
-          }
 
-          for (let i = 0; i < portCircles.length; i++) {
-            const c = portCircles[i];
-            const d = distPointToBox(c.px, c.py, lx, ly, hw, hh) - c.rPx;
-            if (d < 0) {
-              score += 1500;
-            } else if (d < 6) {
-              score += (6 - d) * 90;
+            const nearX = Math.max(lx - hw, Math.min(lx + hw, px));
+            const nearY = Math.max(ly - hh, Math.min(ly + hh, py));
+            const sdx = nearX - px;
+            const sdy = nearY - py;
+            const sDist = Math.hypot(sdx, sdy);
+            if (sDist > sightStartOffset + 1) {
+              const s1x = px + (sdx / sDist) * sightStartOffset;
+              const s1y = py + (sdy / sDist) * sightStartOffset;
+              for (let i = 0; i < allEdges.length; i++) {
+                const [e1x, e1y, e2x, e2y] = allEdges[i];
+                if (segmentsIntersect(s1x, s1y, nearX, nearY, e1x, e1y, e2x, e2y)) {
+                  score += 1600;
+                }
+              }
+            }
+
+            for (let i = 0; i < portCircles.length; i++) {
+              const c = portCircles[i];
+              const d = distPointToBox(c.px, c.py, lx, ly, hw, hh) - c.rPx;
+              if (d < 0) {
+                score += 1500;
+              } else if (d < 6) {
+                score += (6 - d) * 90;
+              }
+            }
+
+            for (let i = 0; i < placedBoxes.length; i++) {
+              const b = placedBoxes[i];
+              if (Math.abs(lx - b.x) < hw + b.hw + 6 && Math.abs(ly - b.y) < hh + b.hh + 6) {
+                score += 1800;
+              }
+            }
+
+            if (score < best.score) {
+              best = { lx, ly, score };
             }
           }
+        }
 
-          for (let i = 0; i < placedBoxes.length; i++) {
-            const b = placedBoxes[i];
-            if (Math.abs(lx - b.x) < hw + b.hw + 6 && Math.abs(ly - b.y) < hh + b.hh + 6) {
-              score += 1800;
-            }
-          }
+        const finalX = Math.max(hw + 8, Math.min(600 - hw - 8, best.lx));
+        const finalY = Math.max(42, Math.min(294, best.ly));
+        placedBoxes.push({ x: finalX, y: finalY, hw, hh });
 
-          if (score < best.score) {
-            best = { lx, ly, score };
+        const gapToCircle = distPointToBox(px, py, finalX, finalY, hw, hh) - rPx;
+        let leader: { x1: number; y1: number; x2: number; y2: number } | null = null;
+        if (gapToCircle > 20) {
+          const nearX = Math.max(finalX - hw, Math.min(finalX + hw, px));
+          const nearY = Math.max(finalY - hh, Math.min(finalY + hh, py));
+          const dx = nearX - px;
+          const dy = nearY - py;
+          const dist = Math.hypot(dx, dy);
+          if (dist > rPx + 8) {
+            const ux = dx / dist;
+            const uy = dy / dist;
+            leader = {
+              x1: px + ux * (rPx + 3),
+              y1: py + uy * (rPx + 3),
+              x2: nearX - ux * 3.5,
+              y2: nearY - uy * 3.5,
+            };
           }
         }
-      }
 
-      const finalX = Math.max(hw + 8, Math.min(600 - hw - 8, best.lx));
-      const finalY = Math.max(42, Math.min(294, best.ly));
-      placedBoxes.push({ x: finalX, y: finalY, hw, hh });
-
-      const gapToCircle = distPointToBox(px, py, finalX, finalY, hw, hh) - rPx;
-      let leader: { x1: number; y1: number; x2: number; y2: number } | null = null;
-      if (gapToCircle > 20) {
-        const nearX = Math.max(finalX - hw, Math.min(finalX + hw, px));
-        const nearY = Math.max(finalY - hh, Math.min(finalY + hh, py));
-        const dx = nearX - px;
-        const dy = nearY - py;
-        const dist = Math.hypot(dx, dy);
-        if (dist > rPx + 8) {
-          const ux = dx / dist;
-          const uy = dy / dist;
-          leader = {
-            x1: px + ux * (rPx + 3),
-            y1: py + uy * (rPx + 3),
-            x2: nearX - ux * 3.5,
-            y2: nearY - uy * 3.5,
-          };
-        }
-      }
-
-      return {
-        port,
-        label,
-        isOutlet,
-        lx: finalX,
-        ly: finalY,
-        totalW,
-        dotGap,
-        leader,
-      };
-    });
+        return {
+          port,
+          label,
+          isOutlet,
+          lx: finalX,
+          ly: finalY,
+          totalW,
+          dotGap,
+          leader,
+        };
+      });
+    })();
 
     return (
       <g>
@@ -407,12 +464,16 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
             <mask id={portStrokeMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="white" />
-              <polygon points={pointsAttr} fill="black" />
+              {pointsAttrList.map((ptsAttr, idx) => (
+                <polygon key={`port-mask-poly-${idx}`} points={ptsAttr} fill="black" />
+              ))}
             </mask>
 
             <mask id={fillMaskId} maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="380">
               <rect x="0" y="0" width="600" height="380" fill="black" />
-              <polygon points={pointsAttr} fill="white" />
+              {pointsAttrList.map((ptsAttr, idx) => (
+                <polygon key={`fill-mask-poly-${idx}`} points={ptsAttr} fill="white" />
+              ))}
               {schematicPorts.map(({ port, px, py, r }) => (
                 <circle
                   key={`fill-mask-${port.name}`}
@@ -437,7 +498,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               stroke="none"
             />
           ))}
-          <polygon points={pointsAttr} fill="var(--surface-2)" stroke="none" />
+          {pointsAttrList.map((ptsAttr, idx) => (
+            <polygon key={`bg-poly-${idx}`} points={ptsAttr} fill="var(--surface-2)" stroke="none" />
+          ))}
           {hasSchematicPorts ? (
             <rect
               x="0"
@@ -449,18 +512,23 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               mask={`url(#${fillMaskId})`}
             />
           ) : (
-            <polygon points={pointsAttr} fill="var(--channel-fill)" stroke="none" />
+            pointsAttrList.map((ptsAttr, idx) => (
+              <polygon key={`fill-poly-${idx}`} points={ptsAttr} fill="var(--channel-fill)" stroke="none" />
+            ))
           )}
         </g>
 
-        <polygon
-          points={pointsAttr}
-          fill="none"
-          stroke="var(--channel-stroke)"
-          strokeWidth={1.5}
-          vectorEffect="non-scaling-stroke"
-          mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
-        />
+        {pointsAttrList.map((ptsAttr, idx) => (
+          <polygon
+            key={`stroke-poly-${idx}`}
+            points={ptsAttr}
+            fill="none"
+            stroke="var(--channel-stroke)"
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+            mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
+          />
+        ))}
         {schematicPorts.map(({ port, px, py, r }) => (
           <circle
             key={`ring-${port.name}`}
@@ -475,43 +543,66 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           />
         ))}
 
-        {placedLabels.map(({ port, label, isOutlet, lx, ly, totalW, dotGap, leader }) => {
-          const accent = isOutlet ? '#f97316' : '#0ea5e9';
-          const startX = lx - totalW / 2;
-          return (
-            <g key={`lbl-${port.name}`} style={{ pointerEvents: 'none' }}>
-              {leader && (
-                <line
-                  x1={leader.x1}
-                  y1={leader.y1}
-                  x2={leader.x2}
-                  y2={leader.y2}
-                  stroke={accent}
-                  strokeOpacity={0.55}
-                  strokeWidth={1}
-                  strokeDasharray="4 3"
-                />
-              )}
-              <circle
-                cx={startX + 2.8}
-                cy={ly}
-                r={2.6}
-                fill={accent}
-                stroke="var(--surface-2)"
-                strokeWidth={1.5}
-              />
-              <text
-                className="lbl-text"
-                x={startX + dotGap}
-                y={ly}
-                textAnchor="start"
-                dominantBaseline="central"
-              >
-                {label}
-              </text>
-            </g>
-          );
-        })}
+        {showFullPortLabels
+          ? placedLabels.map(({ port, label, isOutlet, lx, ly, totalW, dotGap, leader }) => {
+              const accent = isOutlet ? '#f97316' : '#0ea5e9';
+              const startX = lx - totalW / 2;
+              return (
+                <g key={`lbl-${port.name}`} style={{ pointerEvents: 'none' }}>
+                  {leader && (
+                    <line
+                      x1={leader.x1}
+                      y1={leader.y1}
+                      x2={leader.x2}
+                      y2={leader.y2}
+                      stroke={accent}
+                      strokeOpacity={0.55}
+                      strokeWidth={1}
+                      strokeDasharray="4 3"
+                    />
+                  )}
+                  <circle
+                    cx={startX + 2.8}
+                    cy={ly}
+                    r={2.6}
+                    fill={accent}
+                    stroke="var(--surface-2)"
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    className="lbl-text"
+                    x={startX + dotGap}
+                    y={ly}
+                    textAnchor="start"
+                    dominantBaseline="central"
+                  >
+                    {label}
+                  </text>
+                </g>
+              );
+            })
+          : portCircles.map(({ port, px, py }) => {
+              const baseLabel = getPortLabel(port.name);
+              const tip = port.port_diameter_um
+                ? `${baseLabel} · Ø${port.port_diameter_um} μm`
+                : baseLabel;
+              const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+              const accent = isOutlet ? '#f97316' : '#0ea5e9';
+              return (
+                <circle
+                  key={`dot-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={2.2}
+                  fill={accent}
+                  fillOpacity={0.85}
+                  stroke="var(--surface-2)"
+                  strokeWidth={0.8}
+                >
+                  <title>{tip}</title>
+                </circle>
+              );
+            })}
 
         {showDims && (
           <g className="dim">
@@ -765,9 +856,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           }}
         >
           {mode === 'preview' ? (
-            preferServerOutline && previewData && previewData.outline.length >= 3 ? (
+            (preferServerOutline || isBlocks) && hasServerOutlines ? (
               renderPolygonOutline()
-            ) : isModular ? (
+            ) : isCustomLayout ? (
               <g>
                 <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
                   正在等待服务端生成二维轮廓…
