@@ -644,7 +644,8 @@ graph = flow.compile()
 def explain_results(parameters, metrics):
     response = model().invoke([
         SystemMessage(content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
-                              "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"),
+                              "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
+                              "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"),
         HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
     ])
     return response.text.strip()[:6000]

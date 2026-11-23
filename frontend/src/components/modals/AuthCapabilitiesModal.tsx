@@ -154,9 +154,22 @@ export const AuthCapabilitiesModal: React.FC<AuthCapabilitiesModalProps> = ({
                     }`}
                   />
                   <Badge
-                    variant={capabilities?.solver_configured ? 'success' : 'neutral'}
+                    variant={
+                      capabilities?.solver_configured
+                        ? capabilities.solver_mode === 'relay' &&
+                          (capabilities.compute_nodes_online ?? 0) === 0
+                          ? 'warning'
+                          : 'success'
+                        : 'neutral'
+                    }
                     label={`COMSOL 求解器: ${
-                      capabilities?.solver_configured ? '已配置' : '未配置 (仅出 CAD)'
+                      !capabilities?.solver_configured
+                        ? '未配置 (仅出 CAD)'
+                        : capabilities.solver_mode === 'relay'
+                        ? (capabilities.compute_nodes_online ?? 0) > 0
+                          ? `算力中继在线 (${capabilities.compute_nodes_online} 节点)`
+                          : '算力中继已启用 (等待节点上线)'
+                        : `已配置 (${capabilities.solver_mode || 'local'})`
                     }`}
                   />
                 </div>

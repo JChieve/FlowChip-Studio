@@ -30,6 +30,9 @@ import {
   Cpu,
   MessageSquare,
   Layers,
+  Play,
+  RefreshCw,
+  Waves,
 } from 'lucide-react';
 import {
   ArtifactItem,
@@ -891,6 +894,7 @@ export const App: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [capabilitiesRefreshing, setCapabilitiesRefreshing] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
@@ -1596,6 +1600,122 @@ export const App: React.FC = () => {
       showToast(decision === 'approve' ? '已批准并启动 CAD / 仿真工程任务' : '已拒绝该参数方案');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const refreshCapabilities = useCallback(async (silent = true) => {
+    if (!getAuthToken()) return;
+    setCapabilitiesRefreshing(true);
+    try {
+      const caps = await fetchCapabilities();
+      setCapabilities(caps);
+      if (!silent) {
+        if (!caps.solver_configured) {
+          showToast('后端尚未配置 COMSOL 求解器');
+        } else if (caps.solver_mode === 'relay') {
+          showToast(
+            (caps.compute_nodes_online ?? 0) > 0
+              ? `COMSOL 算力中继在线（${caps.compute_nodes_online} 个节点）`
+              : 'COMSOL 算力中继已启用，等待算力机上线'
+          );
+        } else {
+          showToast(`COMSOL 求解器已就绪（${caps.solver_mode}）`);
+        }
+      }
+    } catch {
+      if (!silent) showToast('刷新求解器状态失败');
+    } finally {
+      setCapabilitiesRefreshing(false);
+    }
+  }, [showToast]);
+
+  // One-click start COMSOL simulation for the current design
+  const handleStartSimulation = async () => {
+    if (!apiHealthy || !getAuthToken()) {
+      setShowAuthModal(true);
+      showToast('请先输入登录码或配置访问令牌连接后端');
+      return;
+    }
+    if (formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks') {
+      showToast('模块化/通用积木结构暂不支持 COMSOL 仿真，请使用直通道、T 型或 Y 型结构');
+      return;
+    }
+    if (!capabilities?.solver_configured) {
+      showToast('后端尚未启用 COMSOL 求解器，请检查服务器环境变量配置');
+      return;
+    }
+
+    const baseSim = formDesign.simulation || {
+      physics: 'laminar_flow' as const,
+      study_type: 'stationary' as const,
+      density_kg_m3: 998,
+      dynamic_viscosity_pa_s: 0.001,
+      inlet_flow_ul_min: formDesign.chip_type === 'straight' ? [2] : [2, 4],
+      outlet_pressure_pa: 0,
+    };
+    const expectedInlets = formDesign.chip_type === 'straight' ? 1 : 2;
+    const normalizedFlows =
+      expectedInlets === 1
+        ? [baseSim.inlet_flow_ul_min?.[0] || 2]
+        : [baseSim.inlet_flow_ul_min?.[0] || 2, baseSim.inlet_flow_ul_min?.[1] || 4];
+
+    const designToSubmit = sanitizeDesignForSubmit({
+      ...formDesign,
+      simulation: {
+        ...baseSim,
+        inlet_flow_ul_min: normalizedFlows,
+      },
+    });
+
+    setView('workspace');
+    setActiveTab('sim');
+    setActionBusy(true);
+    const simLabel = `COMSOL 仿真：${designToSubmit.chip_type}`;
+    setLiveUserMessage(simLabel);
+    try {
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} COMSOL 仿真`);
+      activeProjectIdRef.current = pid;
+      setLiveTools([]);
+      setLiveArtifacts([]);
+      setLiveJob(null);
+      setServerPreview(null);
+      setLiveRun(null);
+      setFormDesign(designToSubmit);
+      setSimImageUrls({});
+
+      const snap = await startDesignRun(pid, designToSubmit);
+      let activeSnap = snap;
+      if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
+        activeSnap = await submitDecision(
+          snap.id,
+          {
+            decision_id: snap.pending.decision_id,
+            decision: 'approve',
+          },
+          makeIdempotencyKey()
+        );
+      }
+
+      setProjectRuns((prev) => [
+        {
+          id: activeSnap.id,
+          message: simLabel,
+          answer: activeSnap.answer,
+          status: activeSnap.status,
+          created_at: activeSnap.created_at,
+        },
+        ...prev.filter((r) => r.id !== activeSnap.id),
+      ]);
+      attachRunSSE(activeSnap);
+      if (capabilities.solver_mode === 'relay' && (capabilities.compute_nodes_online ?? 0) === 0) {
+        showToast('仿真任务已提交排队，等待 COMSOL 算力机启动 Relay 后自动接单');
+      } else {
+        showToast('已启动 CAD 构建与 COMSOL 仿真任务');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '启动 COMSOL 仿真失败');
     } finally {
       setActionBusy(false);
     }
@@ -3091,7 +3211,13 @@ export const App: React.FC = () => {
               <div className="panel-head">
                 <TabList
                   value={activeTab}
-                  onChange={(v) => setActiveTab(v as 'preview' | 'sim' | 'params' | 'files' | 'versions')}
+                  onChange={(v) => {
+                    const nextTab = v as 'preview' | 'sim' | 'params' | 'files' | 'versions';
+                    setActiveTab(nextTab);
+                    if (nextTab === 'sim') {
+                      void refreshCapabilities(true);
+                    }
+                  }}
                   size="sm"
                   role="tablist"
                 >
@@ -3110,6 +3236,18 @@ export const App: React.FC = () => {
                   <Tab value="versions" label="版本" />
                 </TabList>
                 <div className="actions">
+                  {activeTab !== 'sim' && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<Waves className="h-3.5 w-3.5" />}
+                      label="COMSOL 仿真"
+                      onClick={() => {
+                        setActiveTab('sim');
+                        void refreshCapabilities(true);
+                      }}
+                    />
+                  )}
                   <IconButton
                     variant="ghost"
                     size="sm"
@@ -3186,7 +3324,7 @@ export const App: React.FC = () => {
 
                 {/* 2. 仿真结果 Tab */}
                 {activeTab === 'sim' && (
-                  <div className="pane">
+                  <div className="pane scroll">
                     {projectSwitching ? (
                       <div className="canvas canvas-loading">
                         <div className="canvas-loading-card">
@@ -3208,6 +3346,230 @@ export const App: React.FC = () => {
                       simImageUrls={simImageUrls}
                     />
                     )}
+
+                    {/* COMSOL 仿真控制台 */}
+                    <div className="pane-section">
+                      <div className="pane-section-title">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Waves className="h-3.5 w-3.5" />
+                          COMSOL 仿真控制
+                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <Badge
+                            variant={
+                              !capabilities?.solver_configured
+                                ? 'neutral'
+                                : capabilities.solver_mode === 'relay' &&
+                                  (capabilities.compute_nodes_online ?? 0) === 0
+                                ? 'warning'
+                                : 'success'
+                            }
+                            label={
+                              !capabilities?.solver_configured
+                                ? '求解器未配置'
+                                : capabilities.solver_mode === 'relay'
+                                ? (capabilities.compute_nodes_online ?? 0) > 0
+                                  ? `算力节点在线 (${capabilities.compute_nodes_online})`
+                                  : '等待算力节点上线'
+                                : `已就绪 (${capabilities.solver_mode || 'local'})`
+                            }
+                          />
+                          <IconButton
+                            variant="ghost"
+                            size="sm"
+                            label="刷新算力节点状态"
+                            icon={
+                              <RefreshCw
+                                className={`h-3.5 w-3.5 ${capabilitiesRefreshing ? 'animate-spin' : ''}`}
+                              />
+                            }
+                            onClick={() => void refreshCapabilities(false)}
+                          />
+                        </div>
+                      </div>
+
+                      {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
+                        <div className="sim-control-card text-[12.5px] text-[var(--text-2)] leading-relaxed">
+                          当前芯片类型为 <span className="mono">{formDesign.chip_type}</span>，暂仅支持 CAD 导出；
+                          请切换为直通道（<span className="mono">straight</span>）、T 型（<span className="mono">T_junction</span>）或 Y 型（<span className="mono">Y_junction</span>）以运行 COMSOL 3D 层流仿真。
+                        </div>
+                      ) : (
+                        <div className="sim-control-card">
+                          <div className="sim-control-grid">
+                            <div className="sim-field">
+                              <span className="sim-field-label">流体介质</span>
+                              <label className="input">
+                                <select
+                                  value={
+                                    formDesign.simulation?.density_kg_m3 === 840 ? 'oil' : 'water'
+                                  }
+                                  onChange={(e) => {
+                                    const isOil = e.target.value === 'oil';
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          density_kg_m3: isOil ? 840 : 998,
+                                          dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                >
+                                  <option value="water">水 (Water · 20 °C)</option>
+                                  <option value="oil">矿物油 (Mineral Oil)</option>
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="sim-field">
+                              <span className="sim-field-label">入口 A 流量</span>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  min={0.01}
+                                  step={0.5}
+                                  value={formDesign.simulation?.inlet_flow_ul_min?.[0] ?? 2}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 2;
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          inlet_flow_ul_min:
+                                            prev.chip_type === 'straight'
+                                              ? [v]
+                                              : [v, base.inlet_flow_ul_min[1] ?? 4],
+                                        },
+                                      };
+                                    });
+                                  }}
+                                />
+                                <span className="unit">μL/min</span>
+                              </label>
+                            </div>
+
+                            {formDesign.chip_type !== 'straight' && (
+                              <div className="sim-field">
+                                <span className="sim-field-label">入口 B 流量</span>
+                                <label className="input">
+                                  <input
+                                    type="number"
+                                    min={0.01}
+                                    step={0.5}
+                                    value={formDesign.simulation?.inlet_flow_ul_min?.[1] ?? 4}
+                                    onChange={(e) => {
+                                      const v = Number(e.target.value) || 4;
+                                      setFormDesign((prev) => {
+                                        const base = prev.simulation || {
+                                          physics: 'laminar_flow' as const,
+                                          study_type: 'stationary' as const,
+                                          density_kg_m3: 998,
+                                          dynamic_viscosity_pa_s: 0.001,
+                                          inlet_flow_ul_min: [2, 4],
+                                          outlet_pressure_pa: 0,
+                                        };
+                                        return {
+                                          ...prev,
+                                          simulation: {
+                                            ...base,
+                                            inlet_flow_ul_min: [
+                                              base.inlet_flow_ul_min[0] ?? 2,
+                                              v,
+                                            ],
+                                          },
+                                        };
+                                      });
+                                    }}
+                                  />
+                                  <span className="unit">μL/min</span>
+                                </label>
+                              </div>
+                            )}
+
+                            <div className="sim-field">
+                              <span className="sim-field-label">出口压力</span>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  step={10}
+                                  value={formDesign.simulation?.outlet_pressure_pa ?? 0}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 0;
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          outlet_pressure_pa: v,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                />
+                                <span className="unit">Pa</span>
+                              </label>
+                            </div>
+                          </div>
+
+                          <div className="sim-control-foot">
+                            <span className="sim-control-hint">
+                              {liveRun?.status === 'engineering'
+                                ? '正在执行 CAD 构建与 COMSOL 3D 层流求解…'
+                                : capabilities?.solver_mode === 'relay' &&
+                                  (capabilities.compute_nodes_online ?? 0) === 0
+                                ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
+                                : '将基于当前几何参数自动构建 CAD 并调用 COMSOL 求解。'}
+                            </span>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              icon={<Play className="h-3.5 w-3.5" />}
+                              isLoading={actionBusy || liveRun?.status === 'engineering'}
+                              isDisabled={!capabilities?.solver_configured}
+                              label={
+                                liveRun?.status === 'engineering'
+                                  ? '仿真运行中…'
+                                  : simConverged
+                                  ? '重新运行 COMSOL 仿真'
+                                  : '启动 COMSOL 仿真'
+                              }
+                              onClick={() => void handleStartSimulation()}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="pane-section">
                       <div className="pane-section-title">
                         <span>关键指标</span>

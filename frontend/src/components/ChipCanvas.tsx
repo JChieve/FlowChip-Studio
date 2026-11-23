@@ -806,7 +806,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   return (
     <div
-      className={`canvas ${panMode ? 'panning' : ''}`}
+      className={`canvas ${mode === 'simulation' ? 'canvas-sim' : ''} ${panMode ? 'panning' : ''}`}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
