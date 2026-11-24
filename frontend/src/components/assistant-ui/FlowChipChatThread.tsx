@@ -231,7 +231,7 @@ const LiveRunExtras: React.FC = () => {
             <span className="text-[13px] font-semibold text-[var(--text)]">
               AI 仿真结果解读
             </span>
-            <Badge variant="info" label="待复算验证" />
+            <Badge variant="info" label="COMSOL 报告" />
           </div>
           <MarkdownMessage content={liveJob.output.analysis} className="md-analysis" />
         </Card>

@@ -30,6 +30,12 @@ import {
   Cpu,
   MessageSquare,
   Layers,
+  Play,
+  RefreshCw,
+  Waves,
+  RotateCcw,
+  Eye,
+  ChevronDown,
 } from 'lucide-react';
 import {
   ArtifactItem,
@@ -86,6 +92,33 @@ import {
   PipelineStepper,
 } from './components/Widgets';
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
+
+const isCadArtifact = (name: string): boolean => /\.(dxf|step|stp|fcstd)$/i.test(name);
+
+const isComsolArtifact = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith('.mph') ||
+    lower === 'velocity.png' ||
+    lower === 'pressure.png' ||
+    lower === 'streamlines.png' ||
+    lower === 'metrics.csv'
+  );
+};
+
+const formatArtifactLabel = (name: string): string => {
+  const map: Record<string, string> = {
+    'geometry.dxf': '2D 几何图纸 (DXF)',
+    'geometry.step': '3D CAD 模型 (STEP)',
+    'geometry.fcstd': 'FreeCAD 工程 (FCStd)',
+    'solution.mph': 'COMSOL 求解工程 (MPH)',
+    'velocity.png': '速度场云图 (PNG)',
+    'pressure.png': '压力场云图 (PNG)',
+    'streamlines.png': '流线图 (PNG)',
+    'metrics.csv': '仿真关键指标 (CSV)',
+  };
+  return map[name.toLowerCase()] || name;
+};
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -891,6 +924,22 @@ export const App: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [capabilitiesRefreshing, setCapabilitiesRefreshing] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [rollingBackVersionId, setRollingBackVersionId] = useState<string | null>(null);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [downloadMenuOpen]);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
@@ -909,7 +958,7 @@ export const App: React.FC = () => {
   const [activeProjectName, setActiveProjectName] = useState<string>('新项目');
   const [projectVersions, setProjectVersions] = useState<VersionRecord[]>([]);
   const [projectRuns, setProjectRuns] = useState<
-    { id: string; message: string; answer: string | null; status: string; created_at: string }[]
+    { id: string; message: string; answer: string | null; status: string; version_id?: string | null; created_at: string }[]
   >([]);
   const [liveRun, setLiveRun] = useState<RunSnapshot | null>(null);
   const [liveJob, setLiveJob] = useState<SimulationJobResponse | null>(null);
@@ -1597,6 +1646,210 @@ export const App: React.FC = () => {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '操作失败');
     } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const refreshCapabilities = useCallback(async (silent = true) => {
+    if (!getAuthToken()) return;
+    setCapabilitiesRefreshing(true);
+    try {
+      const caps = await fetchCapabilities();
+      setCapabilities(caps);
+      if (!silent) {
+        if (!caps.solver_configured) {
+          showToast('后端尚未配置 COMSOL 求解器');
+        } else if (caps.solver_mode === 'relay') {
+          showToast(
+            (caps.compute_nodes_online ?? 0) > 0
+              ? `COMSOL 算力中继在线（${caps.compute_nodes_online} 个节点）`
+              : 'COMSOL 算力中继已启用，等待算力机上线'
+          );
+        } else {
+          showToast(`COMSOL 求解器已就绪（${caps.solver_mode}）`);
+        }
+      }
+    } catch {
+      if (!silent) showToast('刷新求解器状态失败');
+    } finally {
+      setCapabilitiesRefreshing(false);
+    }
+  }, [showToast]);
+
+  // One-click start COMSOL simulation for the current design
+  const handleStartSimulation = async () => {
+    if (!apiHealthy || !getAuthToken()) {
+      setShowAuthModal(true);
+      showToast('请先输入登录码或配置访问令牌连接后端');
+      return;
+    }
+    if (formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks') {
+      showToast('模块化/通用积木结构暂不支持 COMSOL 仿真，请使用直通道、T 型或 Y 型结构');
+      return;
+    }
+    if (!capabilities?.solver_configured) {
+      showToast('后端尚未启用 COMSOL 求解器，请检查服务器环境变量配置');
+      return;
+    }
+
+    const baseSim = formDesign.simulation || {
+      physics: 'laminar_flow' as const,
+      study_type: 'stationary' as const,
+      density_kg_m3: 998,
+      dynamic_viscosity_pa_s: 0.001,
+      inlet_flow_ul_min: formDesign.chip_type === 'straight' ? [2] : [2, 4],
+      outlet_pressure_pa: 0,
+    };
+    const expectedInlets = formDesign.chip_type === 'straight' ? 1 : 2;
+    const normalizedFlows =
+      expectedInlets === 1
+        ? [baseSim.inlet_flow_ul_min?.[0] || 2]
+        : [baseSim.inlet_flow_ul_min?.[0] || 2, baseSim.inlet_flow_ul_min?.[1] || 4];
+
+    const designToSubmit = sanitizeDesignForSubmit({
+      ...formDesign,
+      simulation: {
+        ...baseSim,
+        inlet_flow_ul_min: normalizedFlows,
+      },
+    });
+
+    setView('workspace');
+    setActiveTab('sim');
+    setActionBusy(true);
+    const simLabel = `COMSOL 仿真：${designToSubmit.chip_type}`;
+    setLiveUserMessage(simLabel);
+    try {
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} COMSOL 仿真`);
+      activeProjectIdRef.current = pid;
+      setLiveTools([]);
+      setLiveArtifacts([]);
+      setLiveJob(null);
+      setServerPreview(null);
+      setLiveRun(null);
+      setFormDesign(designToSubmit);
+      setSimImageUrls({});
+
+      const snap = await startDesignRun(pid, designToSubmit);
+      let activeSnap = snap;
+      if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
+        activeSnap = await submitDecision(
+          snap.id,
+          {
+            decision_id: snap.pending.decision_id,
+            decision: 'approve',
+          },
+          makeIdempotencyKey()
+        );
+      }
+
+      setProjectRuns((prev) => [
+        {
+          id: activeSnap.id,
+          message: simLabel,
+          answer: activeSnap.answer,
+          status: activeSnap.status,
+          created_at: activeSnap.created_at,
+        },
+        ...prev.filter((r) => r.id !== activeSnap.id),
+      ]);
+      attachRunSSE(activeSnap);
+      if (capabilities.solver_mode === 'relay' && (capabilities.compute_nodes_online ?? 0) === 0) {
+        showToast('仿真任务已提交排队，等待 COMSOL 算力机启动 Relay 后自动接单');
+      } else {
+        showToast('已启动 CAD 构建与 COMSOL 仿真任务');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '启动 COMSOL 仿真失败');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Switch preview/files/simulation view to a specific historical version
+  const handleInspectVersion = async (ver: VersionRecord, versionNumber: number) => {
+    setSelectedVersionId(ver.id);
+    setFormDesign(ver.parameters);
+    setServerPreview(null);
+    setSimImageUrls({});
+    const matchedRun = projectRuns.find((r) => r.version_id === ver.id);
+    if (matchedRun && apiHealthy && getAuthToken()) {
+      try {
+        const snap = await fetchRunSnapshot(matchedRun.id);
+        setLiveRun(snap);
+        if (snap.job_id) {
+          const job = await fetchSimulationJob(snap.job_id);
+          setLiveJob(job);
+          const arts = job.artifacts || [];
+          setLiveArtifacts(arts);
+          await loadSimImages(arts, activeProjectIdRef.current);
+        } else {
+          setLiveJob(null);
+          setLiveArtifacts([]);
+        }
+      } catch {
+        // Fallback to parameter-only preview
+      }
+    }
+    setActiveTab('preview');
+    showToast(`已切换查看 v${versionNumber} (${ver.id.slice(0, 8)})`);
+  };
+
+  // Roll back to a historical version by creating and approving a new design run with its parameters
+  const handleRollbackVersion = async (ver: VersionRecord, versionNumber: number) => {
+    if (!apiHealthy || !getAuthToken()) {
+      setShowAuthModal(true);
+      showToast('请先输入登录码或配置访问令牌连接后端');
+      return;
+    }
+    const designToSubmit = sanitizeDesignForSubmit(ver.parameters);
+    setRollingBackVersionId(ver.id);
+    setActionBusy(true);
+    const rollbackLabel = `回退至 v${versionNumber}（${designToSubmit.chip_type}）`;
+    setLiveUserMessage(rollbackLabel);
+    try {
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} 版本回退`);
+      activeProjectIdRef.current = pid;
+      setLiveTools([]);
+      setLiveArtifacts([]);
+      setLiveJob(null);
+      setServerPreview(null);
+      setLiveRun(null);
+      setFormDesign(designToSubmit);
+      setSimImageUrls({});
+      setSelectedVersionId(null);
+
+      const snap = await startDesignRun(pid, designToSubmit);
+      let activeSnap = snap;
+      if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
+        activeSnap = await submitDecision(
+          snap.id,
+          {
+            decision_id: snap.pending.decision_id,
+            decision: 'approve',
+          },
+          makeIdempotencyKey()
+        );
+      }
+
+      setProjectRuns((prev) => [
+        {
+          id: activeSnap.id,
+          message: rollbackLabel,
+          answer: activeSnap.answer,
+          status: activeSnap.status,
+          version_id: activeSnap.version_id,
+          created_at: activeSnap.created_at,
+        },
+        ...prev.filter((r) => r.id !== activeSnap.id),
+      ]);
+      attachRunSSE(activeSnap);
+      setActiveTab(designToSubmit.simulation ? 'sim' : 'preview');
+      showToast(`已回退至 v${versionNumber} 并重新生成工程产物`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '版本回退失败');
+    } finally {
+      setRollingBackVersionId(null);
       setActionBusy(false);
     }
   };
@@ -2677,6 +2930,10 @@ export const App: React.FC = () => {
   const displayMassErrPct = liveMetrics ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3)) : 0;
   const hasDesign = Boolean(liveRun?.version_id || projectVersions.length || serverPreview);
   const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
+  const cadArtifacts = liveArtifacts.filter((art) => isCadArtifact(art.name));
+  const comsolArtifacts = liveArtifacts.filter((art) => isComsolArtifact(art.name));
+  const filteredArtifacts = [...cadArtifacts, ...comsolArtifacts];
+  const activeVersionId = selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
 
   return (
     <Theme theme={neutralTheme} mode={theme}>
@@ -3091,7 +3348,13 @@ export const App: React.FC = () => {
               <div className="panel-head">
                 <TabList
                   value={activeTab}
-                  onChange={(v) => setActiveTab(v as 'preview' | 'sim' | 'params' | 'files' | 'versions')}
+                  onChange={(v) => {
+                    const nextTab = v as 'preview' | 'sim' | 'params' | 'files' | 'versions';
+                    setActiveTab(nextTab);
+                    if (nextTab === 'sim') {
+                      void refreshCapabilities(true);
+                    }
+                  }}
                   size="sm"
                   role="tablist"
                 >
@@ -3102,25 +3365,76 @@ export const App: React.FC = () => {
                     value="files"
                     label="文件"
                     endContent={
-                      liveArtifacts.length > 0 ? (
-                        <Badge variant="info" label={liveArtifacts.length} />
+                      filteredArtifacts.length > 0 ? (
+                        <Badge variant="info" label={filteredArtifacts.length} />
                       ) : undefined
                     }
                   />
-                  <Tab value="versions" label="版本" />
+                  <Tab
+                    value="versions"
+                    label="版本"
+                    endContent={
+                      projectVersions.length > 0 ? (
+                        <Badge variant="neutral" label={projectVersions.length} />
+                      ) : undefined
+                    }
+                  />
                 </TabList>
                 <div className="actions">
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    label="下载 DXF 几何文件"
-                    icon={<Download className="h-4 w-4" />}
-                    isDisabled={!liveArtifacts.some((art) => art.name.endsWith('.dxf'))}
-                    onClick={() => {
-                      const dxfArt = liveArtifacts.find((art) => art.name.endsWith('.dxf'));
-                      if (dxfArt) void handleDownloadArtifact(dxfArt);
-                    }}
-                  />
+                  <div className="download-menu-wrap" ref={downloadMenuRef}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm download-trigger"
+                      disabled={filteredArtifacts.length === 0}
+                      title="下载 CAD 或 COMSOL 仿真文件"
+                      onClick={() => setDownloadMenuOpen((open) => !open)}
+                    >
+                      <Download className="h-4 w-4" />
+                      <ChevronDown className="h-3 w-3 opacity-70" />
+                    </button>
+                    {downloadMenuOpen && filteredArtifacts.length > 0 && (
+                      <div className="download-menu">
+                        {cadArtifacts.length > 0 && (
+                          <div className="download-menu-group">
+                            <div className="download-menu-title">CAD 几何文件</div>
+                            {cadArtifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="download-menu-item"
+                                onClick={() => {
+                                  setDownloadMenuOpen(false);
+                                  void handleDownloadArtifact(art);
+                                }}
+                              >
+                                <span className="download-menu-name">{formatArtifactLabel(art.name)}</span>
+                                <span className="download-menu-ext">{art.name.split('.').pop()?.toUpperCase()}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {comsolArtifacts.length > 0 && (
+                          <div className="download-menu-group">
+                            <div className="download-menu-title">COMSOL 仿真文件</div>
+                            {comsolArtifacts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="download-menu-item"
+                                onClick={() => {
+                                  setDownloadMenuOpen(false);
+                                  void handleDownloadArtifact(art);
+                                }}
+                              >
+                                <span className="download-menu-name">{formatArtifactLabel(art.name)}</span>
+                                <span className="download-menu-ext">{art.name.split('.').pop()?.toUpperCase()}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <IconButton
                     variant="ghost"
                     size="sm"
@@ -3186,7 +3500,7 @@ export const App: React.FC = () => {
 
                 {/* 2. 仿真结果 Tab */}
                 {activeTab === 'sim' && (
-                  <div className="pane">
+                  <div className="pane scroll">
                     {projectSwitching ? (
                       <div className="canvas canvas-loading">
                         <div className="canvas-loading-card">
@@ -3208,6 +3522,230 @@ export const App: React.FC = () => {
                       simImageUrls={simImageUrls}
                     />
                     )}
+
+                    {/* COMSOL 仿真控制台 */}
+                    <div className="pane-section">
+                      <div className="pane-section-title">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Waves className="h-3.5 w-3.5" />
+                          COMSOL 仿真控制
+                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <Badge
+                            variant={
+                              !capabilities?.solver_configured
+                                ? 'neutral'
+                                : capabilities.solver_mode === 'relay' &&
+                                  (capabilities.compute_nodes_online ?? 0) === 0
+                                ? 'warning'
+                                : 'success'
+                            }
+                            label={
+                              !capabilities?.solver_configured
+                                ? '求解器未配置'
+                                : capabilities.solver_mode === 'relay'
+                                ? (capabilities.compute_nodes_online ?? 0) > 0
+                                  ? `算力节点在线 (${capabilities.compute_nodes_online})`
+                                  : '等待算力节点上线'
+                                : `已就绪 (${capabilities.solver_mode || 'local'})`
+                            }
+                          />
+                          <IconButton
+                            variant="ghost"
+                            size="sm"
+                            label="刷新算力节点状态"
+                            icon={
+                              <RefreshCw
+                                className={`h-3.5 w-3.5 ${capabilitiesRefreshing ? 'animate-spin' : ''}`}
+                              />
+                            }
+                            onClick={() => void refreshCapabilities(false)}
+                          />
+                        </div>
+                      </div>
+
+                      {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
+                        <div className="sim-control-card text-[12.5px] text-[var(--text-2)] leading-relaxed">
+                          当前芯片类型为 <span className="mono">{formDesign.chip_type}</span>，暂仅支持 CAD 导出；
+                          请切换为直通道（<span className="mono">straight</span>）、T 型（<span className="mono">T_junction</span>）或 Y 型（<span className="mono">Y_junction</span>）以运行 COMSOL 3D 层流仿真。
+                        </div>
+                      ) : (
+                        <div className="sim-control-card">
+                          <div className="sim-control-grid">
+                            <div className="sim-field">
+                              <span className="sim-field-label">流体介质</span>
+                              <label className="input">
+                                <select
+                                  value={
+                                    formDesign.simulation?.density_kg_m3 === 840 ? 'oil' : 'water'
+                                  }
+                                  onChange={(e) => {
+                                    const isOil = e.target.value === 'oil';
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          density_kg_m3: isOil ? 840 : 998,
+                                          dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                >
+                                  <option value="water">水 (Water · 20 °C)</option>
+                                  <option value="oil">矿物油 (Mineral Oil)</option>
+                                </select>
+                              </label>
+                            </div>
+
+                            <div className="sim-field">
+                              <span className="sim-field-label">入口 A 流量</span>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  min={0.01}
+                                  step={0.5}
+                                  value={formDesign.simulation?.inlet_flow_ul_min?.[0] ?? 2}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 2;
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          inlet_flow_ul_min:
+                                            prev.chip_type === 'straight'
+                                              ? [v]
+                                              : [v, base.inlet_flow_ul_min[1] ?? 4],
+                                        },
+                                      };
+                                    });
+                                  }}
+                                />
+                                <span className="unit">μL/min</span>
+                              </label>
+                            </div>
+
+                            {formDesign.chip_type !== 'straight' && (
+                              <div className="sim-field">
+                                <span className="sim-field-label">入口 B 流量</span>
+                                <label className="input">
+                                  <input
+                                    type="number"
+                                    min={0.01}
+                                    step={0.5}
+                                    value={formDesign.simulation?.inlet_flow_ul_min?.[1] ?? 4}
+                                    onChange={(e) => {
+                                      const v = Number(e.target.value) || 4;
+                                      setFormDesign((prev) => {
+                                        const base = prev.simulation || {
+                                          physics: 'laminar_flow' as const,
+                                          study_type: 'stationary' as const,
+                                          density_kg_m3: 998,
+                                          dynamic_viscosity_pa_s: 0.001,
+                                          inlet_flow_ul_min: [2, 4],
+                                          outlet_pressure_pa: 0,
+                                        };
+                                        return {
+                                          ...prev,
+                                          simulation: {
+                                            ...base,
+                                            inlet_flow_ul_min: [
+                                              base.inlet_flow_ul_min[0] ?? 2,
+                                              v,
+                                            ],
+                                          },
+                                        };
+                                      });
+                                    }}
+                                  />
+                                  <span className="unit">μL/min</span>
+                                </label>
+                              </div>
+                            )}
+
+                            <div className="sim-field">
+                              <span className="sim-field-label">出口压力</span>
+                              <label className="input">
+                                <input
+                                  type="number"
+                                  step={10}
+                                  value={formDesign.simulation?.outlet_pressure_pa ?? 0}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value) || 0;
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          outlet_pressure_pa: v,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                />
+                                <span className="unit">Pa</span>
+                              </label>
+                            </div>
+                          </div>
+
+                          <div className="sim-control-foot">
+                            <span className="sim-control-hint">
+                              {liveRun?.status === 'engineering'
+                                ? '正在执行 CAD 构建与 COMSOL 3D 层流求解…'
+                                : capabilities?.solver_mode === 'relay' &&
+                                  (capabilities.compute_nodes_online ?? 0) === 0
+                                ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
+                                : '将基于当前几何参数自动构建 CAD 并调用 COMSOL 求解。'}
+                            </span>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              icon={<Play className="h-3.5 w-3.5" />}
+                              isLoading={actionBusy || liveRun?.status === 'engineering'}
+                              isDisabled={!capabilities?.solver_configured}
+                              label={
+                                liveRun?.status === 'engineering'
+                                  ? '仿真运行中…'
+                                  : simConverged
+                                  ? '重新运行 COMSOL 仿真'
+                                  : '启动 COMSOL 仿真'
+                              }
+                              onClick={() => void handleStartSimulation()}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="pane-section">
                       <div className="pane-section-title">
                         <span>关键指标</span>
@@ -3629,22 +4167,42 @@ export const App: React.FC = () => {
                 {activeTab === 'files' && (
                   <div className="pane scroll">
                     <div className="files">
-                      {liveArtifacts.length > 0 ? (
+                      {filteredArtifacts.length > 0 ? (
                         <>
-                          <div className="pane-section-title" style={{ padding: '8px 10px 0' }}>
-                            当前工程作业产物 · {liveArtifacts.length} 个文件
-                          </div>
-                          {liveArtifacts.map((art) => (
-                            <FileRow
-                              key={art.id}
-                              artifact={art}
-                              onDownload={handleDownloadArtifact}
-                            />
-                          ))}
+                          {cadArtifacts.length > 0 && (
+                            <div className="files-group">
+                              <div className="pane-section-title" style={{ padding: '8px 10px 4px' }}>
+                                <span>CAD 几何文件</span>
+                                <span className="mono">{cadArtifacts.length}</span>
+                              </div>
+                              {cadArtifacts.map((art) => (
+                                <FileRow
+                                  key={art.id}
+                                  artifact={art}
+                                  onDownload={handleDownloadArtifact}
+                                />
+                              ))}
+                            </div>
+                          )}
+                          {comsolArtifacts.length > 0 && (
+                            <div className="files-group">
+                              <div className="pane-section-title" style={{ padding: '12px 10px 4px' }}>
+                                <span>COMSOL 仿真文件</span>
+                                <span className="mono">{comsolArtifacts.length}</span>
+                              </div>
+                              {comsolArtifacts.map((art) => (
+                                <FileRow
+                                  key={art.id}
+                                  artifact={art}
+                                  onDownload={handleDownloadArtifact}
+                                />
+                              ))}
+                            </div>
+                          )}
                         </>
                       ) : (
                         <div className="subtle" style={{ padding: 16 }}>
-                          暂无生成文件
+                          暂无 CAD 或 COMSOL 仿真文件
                         </div>
                       )}
                     </div>
@@ -3656,70 +4214,94 @@ export const App: React.FC = () => {
                   <div className="pane scroll">
                     <div className="timeline">
                       {projectVersions.length > 0 ? (
-                        projectVersions.map((ver, idx) => (
-                          <div
-                            key={ver.id}
-                            className={`tl-item ${idx === 0 ? 'current' : ''}`}
-                            onClick={() => {
-                              setFormDesign(ver.parameters);
-                              setActiveTab('preview');
-                              showToast(`已切换至版本 ${ver.id.slice(0, 8)}`);
-                            }}
-                          >
-                            <span className="tl-node">{projectVersions.length - idx}</span>
-                            <div>
-                              <div className="tl-title">
-                                v{projectVersions.length - idx} · {ver.parameters.chip_type}
-                                <span className="badge badge-success">已确认</span>
-                              </div>
-                              <div className="tl-meta">
-                                {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
-                              </div>
-                              <div className="tl-chips">
-                                {ver.parameters.chip_type === 'blocks' ? (
-                                  <>
-                                    <span className="badge">
-                                      共 {ver.parameters.geometry.elements?.length ?? 0} 个积木
-                                    </span>
-                                    {ver.parameters.geometry.pattern && (
+                        projectVersions.map((ver, idx) => {
+                          const versionNumber = projectVersions.length - idx;
+                          const isLatest = idx === 0;
+                          const isViewing = activeVersionId === ver.id;
+                          const hasSim = Boolean(ver.parameters.simulation);
+                          return (
+                            <div
+                              key={ver.id}
+                              className={`tl-item ${isViewing ? 'current' : ''}`}
+                              onClick={() => void handleInspectVersion(ver, versionNumber)}
+                            >
+                              <span className="tl-node">{versionNumber}</span>
+                              <div className="min-w-0 flex-1">
+                                <div className="tl-title">
+                                  <span>v{versionNumber} · {ver.parameters.chip_type}</span>
+                                  {isLatest && <span className="badge badge-success">当前最新</span>}
+                                  {isViewing && !isLatest && <span className="badge badge-info">正在查看</span>}
+                                  <span className="badge">{hasSim ? '含 COMSOL 仿真' : '仅 CAD'}</span>
+                                </div>
+                                <div className="tl-meta">
+                                  {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
+                                </div>
+                                <div className="tl-chips">
+                                  {ver.parameters.chip_type === 'blocks' ? (
+                                    <>
                                       <span className="badge">
-                                        {ver.parameters.geometry.pattern.count_x ?? 1}×
-                                        {ver.parameters.geometry.pattern.count_y ?? 1} 阵列
+                                        共 {ver.parameters.geometry.elements?.length ?? 0} 个积木
                                       </span>
-                                    )}
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                ) : ver.parameters.chip_type === 'modular' ? (
-                                  <>
-                                    <span className="badge">
-                                      {countDesignPorts(ver.parameters).inlets} 入口 · 1 出口
-                                    </span>
-                                    <span className="badge">
-                                      共 {ver.parameters.geometry.segments?.length ?? 0} 段结构
-                                    </span>
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <span className="badge">
-                                      入口 {ver.parameters.geometry.continuous_channel_width} μm
-                                    </span>
-                                    <span className="badge">
-                                      出口 {ver.parameters.geometry.outlet_width} μm
-                                    </span>
-                                    <span className="badge">
-                                      高度 {ver.parameters.geometry.channel_height} μm
-                                    </span>
-                                  </>
-                                )}
+                                      {ver.parameters.geometry.pattern && (
+                                        <span className="badge">
+                                          {ver.parameters.geometry.pattern.count_x ?? 1}×
+                                          {ver.parameters.geometry.pattern.count_y ?? 1} 阵列
+                                        </span>
+                                      )}
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  ) : ver.parameters.chip_type === 'modular' ? (
+                                    <>
+                                      <span className="badge">
+                                        {countDesignPorts(ver.parameters).inlets} 入口 · 1 出口
+                                      </span>
+                                      <span className="badge">
+                                        共 {ver.parameters.geometry.segments?.length ?? 0} 段结构
+                                      </span>
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span className="badge">
+                                        入口 {ver.parameters.geometry.continuous_channel_width} μm
+                                      </span>
+                                      <span className="badge">
+                                        出口 {ver.parameters.geometry.outlet_width} μm
+                                      </span>
+                                      <span className="badge">
+                                        高度 {ver.parameters.geometry.channel_height} μm
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                <div className="tl-actions" onClick={(e) => e.stopPropagation()}>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    icon={<Eye className="h-3.5 w-3.5" />}
+                                    label="查看"
+                                    onClick={() => void handleInspectVersion(ver, versionNumber)}
+                                  />
+                                  {!isLatest && (
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                                      isLoading={rollingBackVersionId === ver.id}
+                                      isDisabled={actionBusy && rollingBackVersionId !== ver.id}
+                                      label="回退到此版本"
+                                      onClick={() => void handleRollbackVersion(ver, versionNumber)}
+                                    />
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        ))
+                          );
+                        })
                       ) : (
                         <div className="subtle" style={{ padding: 16 }}>
                           暂无设计版本

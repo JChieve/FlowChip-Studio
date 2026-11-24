@@ -372,6 +372,8 @@ export interface Capabilities {
   templates: ChipType[];
   cad_formats: string[];
   solver_configured: boolean;
+  solver_mode?: 'mcp_http' | 'relay' | 'mcp_local' | 'executable' | null;
+  compute_nodes_online?: number;
 }
 
 export interface AuthModeResponse {
