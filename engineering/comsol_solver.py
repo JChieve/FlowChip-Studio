@@ -4,6 +4,14 @@ Auto-detects a local COMSOL installation, generates a self-contained COMSOL Java
 model from FlowChip CAD outputs (parameters.json, ports.json, preview.json /
 geometry.dxf), compiles it via `comsolcompile`, and executes it headlessly via
 `comsolbatch`.
+
+Supports:
+- Classic templates (`straight`, `T_junction`, `Y_junction`), `modular`, and `blocks`
+- Multi-polygon shapes and interior holes (micropillars, closed-loop gradient networks)
+- Arbitrary numbers of inlets and outlets (via explicit `inlet_port_names` /
+  `outlet_port_names` or automatic name matching)
+- Both flat vertical channel end-face ports and top-punched circular reservoir stubs
+- `single_unit_only` automatic extraction for patterned multi-unit chips
 """
 from __future__ import annotations
 
@@ -140,37 +148,303 @@ def detect_comsol() -> ComsolInstallation | None:
     return None
 
 
-def _load_outline(job_dir: Path) -> list[tuple[float, float]]:
+def _dedup_ring(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    clean: list[tuple[float, float]] = []
+    for x, y in pts:
+        fx, fy = float(x), float(y)
+        if not clean or math.hypot(fx - clean[-1][0], fy - clean[-1][1]) > 1e-7:
+            clean.append((fx, fy))
+    while len(clean) > 3 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-7:
+        clean.pop()
+    return clean
+
+
+def _polygon_area(pts: list[tuple[float, float]]) -> float:
+    area2 = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        area2 += x1 * y2 - x2 * y1
+    return 0.5 * area2
+
+
+def _ring_bbox(pts: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _point_in_ring(px: float, py: float, ring: list[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 1e-30) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _ring_contains_ring(outer: list[tuple[float, float]], inner: list[tuple[float, float]]) -> bool:
+    ox0, oy0, ox1, oy1 = _ring_bbox(outer)
+    ix0, iy0, ix1, iy1 = _ring_bbox(inner)
+    if ix0 < ox0 - 1e-4 or ix1 > ox1 + 1e-4 or iy0 < oy0 - 1e-4 or iy1 > oy1 + 1e-4:
+        return False
+    # Test centroid of first edge (avoids exact vertex coincidence)
+    mx = 0.5 * (inner[0][0] + inner[1][0])
+    my = 0.5 * (inner[0][1] + inner[1][1])
+    if _point_in_ring(mx, my, outer):
+        return True
+    return _point_in_ring(inner[0][0], inner[0][1], outer)
+
+
+def _shapes_from_dxf(dxf_path: Path) -> list[dict[str, Any]]:
+    doc = ezdxf.readfile(str(dxf_path))
+    msp = doc.modelspace()
+    rings: list[dict[str, Any]] = []
+    for entity in msp.query("LWPOLYLINE"):
+        raw = [(float(p[0]), float(p[1])) for p in entity.get_points("xy")]
+        pts = _dedup_ring(raw)
+        if len(pts) < 3:
+            continue
+        area = abs(_polygon_area(pts))
+        if area <= 1e-4:
+            continue
+        layer = str(entity.dxf.get("layer", "0")).strip().upper()
+        rings.append({"pts": pts, "area": area, "layer": layer})
+
+    if not rings:
+        raise ValueError("No closed LWPOLYLINE found in geometry.dxf")
+
+    has_explicit_hole_layer = any(r["layer"] == "HOLES" for r in rings)
+    exteriors: list[dict[str, Any]] = []
+    holes: list[dict[str, Any]] = []
+
+    if has_explicit_hole_layer:
+        for r in rings:
+            if r["layer"] == "HOLES":
+                holes.append(r)
+            else:
+                exteriors.append({"exterior": r["pts"], "area": r["area"], "holes": []})
+    else:
+        for i, ri in enumerate(rings):
+            depth = 0
+            for j, rj in enumerate(rings):
+                if i == j or rj["area"] <= ri["area"]:
+                    continue
+                if _ring_contains_ring(rj["pts"], ri["pts"]):
+                    depth += 1
+            if depth % 2 == 0:
+                exteriors.append({"exterior": ri["pts"], "area": ri["area"], "holes": []})
+            else:
+                holes.append(ri)
+
+    for h in holes:
+        containers = [
+            ext for ext in exteriors
+            if ext["area"] > h["area"] and _ring_contains_ring(ext["exterior"], h["pts"])
+        ]
+        if containers:
+            parent = min(containers, key=lambda e: e["area"])
+            parent["holes"].append(h["pts"])
+
+    return [{"exterior": ext["exterior"], "holes": ext["holes"]} for ext in exteriors]
+
+
+def _load_shapes(job_dir: Path) -> list[dict[str, Any]]:
     preview_path = job_dir / "preview.json"
     if preview_path.is_file():
         data = json.loads(preview_path.read_text("utf-8"))
-        pts = data.get("outline") or []
-        if len(pts) >= 3:
-            return [(float(p[0]), float(p[1])) for p in pts]
+        raw_shapes = data.get("shapes")
+        if isinstance(raw_shapes, list) and raw_shapes:
+            parsed: list[dict[str, Any]] = []
+            for s in raw_shapes:
+                if not isinstance(s, dict):
+                    continue
+                ext = _dedup_ring([(float(p[0]), float(p[1])) for p in (s.get("exterior") or [])])
+                if len(ext) < 3:
+                    continue
+                holes = [
+                    _dedup_ring([(float(p[0]), float(p[1])) for p in h])
+                    for h in (s.get("holes") or [])
+                ]
+                holes = [h for h in holes if len(h) >= 3]
+                parsed.append({"exterior": ext, "holes": holes})
+            if parsed:
+                return parsed
 
     dxf_path = job_dir / "geometry.dxf"
-    if not dxf_path.is_file():
-        raise ValueError("Neither preview.json nor geometry.dxf found in job directory")
-    doc = ezdxf.readfile(str(dxf_path))
-    msp = doc.modelspace()
-    for entity in msp.query("LWPOLYLINE"):
-        pts = [(float(p[0]), float(p[1])) for p in entity.get_points("xy")]
+    if dxf_path.is_file():
+        return _shapes_from_dxf(dxf_path)
+
+    if preview_path.is_file():
+        data = json.loads(preview_path.read_text("utf-8"))
+        pts = _dedup_ring([(float(p[0]), float(p[1])) for p in (data.get("outline") or [])])
         if len(pts) >= 3:
-            return pts
-    raise ValueError("No closed LWPOLYLINE found in geometry.dxf")
+            return [{"exterior": pts, "holes": []}]
+
+    raise ValueError("Neither valid shapes/outline in preview.json nor geometry.dxf found in job directory")
 
 
 def _java_escape_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/")
 
 
+def _port_xy(port: dict[str, Any]) -> tuple[float, float]:
+    rc = port.get("reservoir_center_um")
+    if isinstance(rc, (list, tuple)) and len(rc) >= 2:
+        return float(rc[0]), float(rc[1])
+    c = port["center_um"]
+    return float(c[0]), float(c[1])
+
+
+def _point_to_bbox_dist(px: float, py: float, bbox: tuple[float, float, float, float]) -> float:
+    x0, y0, x1, y1 = bbox
+    dx = max(0.0, x0 - px, px - x1)
+    dy = max(0.0, y0 - py, py - y1)
+    return math.hypot(dx, dy)
+
+
+def _match_shape_indices_for_ports(
+    shapes: list[dict[str, Any]], target_ports: list[dict[str, Any]]
+) -> list[int]:
+    if len(shapes) <= 1 or not target_ports:
+        return list(range(len(shapes)))
+    matched: set[int] = set()
+    bboxes = [_ring_bbox(s["exterior"]) for s in shapes]
+    for port in target_ports:
+        px, py = _port_xy(port)
+        found = None
+        for idx, s in enumerate(shapes):
+            if _point_in_ring(px, py, s["exterior"]):
+                found = idx
+                break
+        if found is None:
+            found = min(range(len(shapes)), key=lambda i: _point_to_bbox_dist(px, py, bboxes[i]))
+        matched.add(found)
+    return sorted(matched)
+
+
+def _filter_pattern_single_unit(
+    parameters: dict[str, Any],
+    shapes: list[dict[str, Any]],
+    ports: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    geom = parameters.get("geometry") or {}
+    sim = parameters.get("simulation") or {}
+    pattern = geom.get("pattern")
+    if not pattern or len(shapes) <= 1:
+        return shapes, ports
+
+    single_only = sim.get("single_unit_only")
+    if single_only is False:
+        return shapes, ports
+
+    # If explicit port names were provided, filter shapes around those ports
+    explicit_names = set(sim.get("inlet_port_names") or []) | set(sim.get("outlet_port_names") or [])
+    if explicit_names:
+        explicit_ports = [p for p in ports if str(p.get("name", "")) in explicit_names]
+        if explicit_ports:
+            idxs = _match_shape_indices_for_ports(shapes, explicit_ports)
+            return [shapes[i] for i in idxs], explicit_ports
+
+    cx = int(pattern.get("count_x") or 1)
+    cy = int(pattern.get("count_y") or 1)
+    if cx > 1 and cy > 1:
+        unit0_suffix = "_c0_r0"
+    elif cy > 1:
+        unit0_suffix = "_r0"
+    else:
+        unit0_suffix = "_c0"
+
+    unit0_ports = [p for p in ports if str(p.get("name", "")).endswith(unit0_suffix)]
+    if unit0_ports:
+        idxs = _match_shape_indices_for_ports(shapes, unit0_ports)
+        return [shapes[i] for i in idxs], unit0_ports
+
+    return [shapes[0]], ports
+
+
+def _resolve_inlet_outlet_ports(
+    ports: list[dict[str, Any]],
+    sim: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if not ports:
+        raise ValueError(
+            "ports.json defines no ports; ensure inlet/outlet wells or nodes have is_port=true"
+        )
+
+    by_name = {str(p.get("name", "")): p for p in ports}
+
+    def _lookup_names(names: list[str], role: str) -> list[dict[str, Any]]:
+        resolved: list[dict[str, Any]] = []
+        for raw_name in names:
+            if raw_name in by_name:
+                resolved.append(by_name[raw_name])
+                continue
+            # Also tolerate unit-0 pattern suffix automatically (e.g. inlet_1 -> inlet_1_r0)
+            candidates = [
+                p for pname, p in by_name.items()
+                if pname in (f"{raw_name}_c0_r0", f"{raw_name}_r0", f"{raw_name}_c0")
+            ]
+            if len(candidates) == 1:
+                resolved.append(candidates[0])
+                continue
+            raise ValueError(
+                f"Configured {role} port '{raw_name}' not found in ports.json "
+                f"(available: {list(by_name.keys())})"
+            )
+        return resolved
+
+    explicit_inlets = sim.get("inlet_port_names")
+    explicit_outlets = sim.get("outlet_port_names")
+
+    if explicit_inlets:
+        inlet_ports = _lookup_names(list(explicit_inlets), "inlet")
+    else:
+        inlet_ports = [
+            p for p in ports
+            if re.match(r"^(inlet|in_|\bin\b|input|feed|sample|sheath)", str(p.get("name", "")).lower())
+        ]
+
+    if explicit_outlets:
+        outlet_ports = _lookup_names(list(explicit_outlets), "outlet")
+    else:
+        inlet_names_set = {str(p.get("name", "")) for p in inlet_ports}
+        outlet_ports = [
+            p for p in ports
+            if str(p.get("name", "")) not in inlet_names_set
+            and re.match(r"^(outlet|out_|\bout\b|waste|collect|drain)", str(p.get("name", "")).lower())
+        ]
+
+    if not inlet_ports or not outlet_ports:
+        raise ValueError(
+            f"Could not identify both inlet and outlet ports from ports.json "
+            f"(available: {[p.get('name') for p in ports]}). "
+            "Specify inlet_port_names and outlet_port_names in simulation parameters."
+        )
+    return inlet_ports, outlet_ports
+
+
+def _needs_vertical_stub(port: dict[str, Any], chip_type: str) -> bool:
+    if port.get("port_diameter_um") is not None:
+        return True
+    if chip_type == "blocks":
+        return True
+    nx, ny, _nz = [float(v) for v in port.get("normal", [0.0, 0.0, 1.0])]
+    return math.hypot(nx, ny) < 1e-6
+
+
 def _port_box_bounds(port: dict[str, Any], channel_height: float) -> dict[str, float]:
-    """Compute a tight BoxSelection bounding box enclosing a single vertical port face."""
+    """Compute a tight BoxSelection bounding box enclosing a flat vertical port face."""
     cx, cy, _cz = [float(v) for v in port["center_um"]]
     nx, ny, _nz = [float(v) for v in port["normal"]]
     norm = math.hypot(nx, ny)
     if norm < 1e-12:
-        raise ValueError(f"Invalid normal for port {port.get('name')}")
+        raise ValueError(f"Invalid horizontal normal for vertical-face port {port.get('name')}")
     nx, ny = nx / norm, ny / norm
     tx, ty = -ny, nx
 
@@ -187,8 +461,44 @@ def _port_box_bounds(port: dict[str, Any], channel_height: float) -> dict[str, f
         "ymax": cy + half_y,
         "zmin": -eps,
         "zmax": channel_height + eps,
-        "width": width,
         "area_m2": area * 1e-12,
+    }
+
+
+def _port_stub_spec(port: dict[str, Any], channel_height: float) -> dict[str, float]:
+    """Compute a top-mounted circular vertical stub cylinder and top-face BoxSelection."""
+    cx, cy = _port_xy(port)
+    port_diam = port.get("port_diameter_um")
+    if port_diam is not None and float(port_diam) > 0:
+        r_stub = 0.80 * (float(port_diam) / 2.0)
+    else:
+        # Open rounded-cap node in blocks: area_um2 ~= width * channel_height
+        width_est = float(port.get("area_um2", 0.0)) / max(channel_height, 1e-9)
+        r_stub = max(2.0, 0.40 * width_est)
+
+    h_stub = max(5.0, min(channel_height, 0.5 * r_stub))
+    overlap = min(1.0, 0.1 * channel_height, 0.25 * h_stub)
+    z0 = channel_height - overlap
+    h_total = h_stub + overlap
+    z_top = channel_height + h_stub
+
+    eps_xy = max(0.5, 0.05 * r_stub)
+    eps_z = max(0.5, min(2.0, 0.15 * h_stub))
+    area_m2 = math.pi * (r_stub * 1e-6) ** 2
+
+    return {
+        "cx": cx,
+        "cy": cy,
+        "z0": z0,
+        "r": r_stub,
+        "h": h_total,
+        "xmin": cx - r_stub - eps_xy,
+        "xmax": cx + r_stub + eps_xy,
+        "ymin": cy - r_stub - eps_xy,
+        "ymax": cy + r_stub + eps_xy,
+        "zmin": z_top - eps_z,
+        "zmax": z_top + eps_z,
+        "area_m2": area_m2,
     }
 
 
@@ -197,17 +507,21 @@ def generate_java_source(
     job_dir: Path,
     parameters: dict[str, Any],
     ports: list[dict[str, Any]],
-    outline: list[tuple[float, float]],
+    shapes: list[dict[str, Any]],
     template_version: str,
     solver_version: str,
     mesh_level: int = 6,
     enable_mesh_check: bool = True,
 ) -> str:
     """Generate a self-contained COMSOL Java class (`FlowChipSim.java`)."""
+    chip_type = str(parameters.get("chip_type", ""))
     geom = parameters["geometry"]
     sim = parameters["simulation"]
     if not sim:
         raise ValueError("Design parameters do not contain simulation settings")
+
+    eff_shapes, eff_ports = _filter_pattern_single_unit(parameters, shapes, ports)
+    inlet_ports, outlet_ports = _resolve_inlet_outlet_ports(eff_ports, sim)
 
     channel_height = float(geom["channel_height"])
     density = float(sim["density_kg_m3"])
@@ -215,38 +529,74 @@ def generate_java_source(
     inlet_flows_ul_min = [float(v) for v in sim["inlet_flow_ul_min"]]
     outlet_pressure = float(sim["outlet_pressure_pa"])
 
-    inlet_ports = [p for p in ports if str(p.get("name", "")).startswith("inlet")]
-    outlet_ports = [p for p in ports if str(p.get("name", "")) == "outlet"]
-    if not inlet_ports or not outlet_ports:
-        raise ValueError("ports.json must define at least one inlet and one outlet port")
     if len(inlet_ports) != len(inlet_flows_ul_min):
         raise ValueError(
-            f"Mismatch between inlet ports ({len(inlet_ports)}) and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
+            f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
+            f"and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
         )
 
-    # Deduplicate closing vertex if identical to first vertex
-    clean_pts = list(outline)
-    if len(clean_pts) > 3 and math.hypot(
-        clean_pts[0][0] - clean_pts[-1][0], clean_pts[0][1] - clean_pts[-1][1]
-    ) < 1e-9:
-        clean_pts = clean_pts[:-1]
+    # 1. Build 2D workplane geometry (all shapes + interior hole differences)
+    wp_geom_blocks: list[str] = []
+    for s_idx, shape in enumerate(eff_shapes, start=1):
+        ext_pts = _dedup_ring(shape["exterior"])
+        ext_tag = f"pol_e_{s_idx}"
+        coords_rows = ",\n".join(f'      {{"{x:.6f}", "{y:.6f}"}}' for x, y in ext_pts)
+        wp_geom_blocks.append(f"""
+    model.component("comp1").geom("geom1").feature("wp1").geom().create("{ext_tag}", "Polygon");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{ext_tag}").set("source", "table");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{ext_tag}").set("type", "solid");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{ext_tag}").set("table", new String[][]{{
+{coords_rows}
+    }});""")
 
-    coords_rows = ",\n".join(
-        f'      {{"{x:.6f}", "{y:.6f}"}}' for x, y in clean_pts
-    )
+        hole_tags: list[str] = []
+        for h_idx, hole_ring in enumerate(shape.get("holes") or [], start=1):
+            h_pts = _dedup_ring(hole_ring)
+            if len(h_pts) < 3:
+                continue
+            h_tag = f"pol_h_{s_idx}_{h_idx}"
+            hole_tags.append(h_tag)
+            h_rows = ",\n".join(f'      {{"{x:.6f}", "{y:.6f}"}}' for x, y in h_pts)
+            wp_geom_blocks.append(f"""
+    model.component("comp1").geom("geom1").feature("wp1").geom().create("{h_tag}", "Polygon");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{h_tag}").set("source", "table");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{h_tag}").set("type", "solid");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{h_tag}").set("table", new String[][]{{
+{h_rows}
+    }});""")
 
+        if hole_tags:
+            hole_arr = ", ".join(f'"{t}"' for t in hole_tags)
+            dif_tag = f"dif_{s_idx}"
+            wp_geom_blocks.append(f"""
+    model.component("comp1").geom("geom1").feature("wp1").geom().create("{dif_tag}", "Difference");
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{dif_tag}").selection("input").set(new String[]{{"{ext_tag}"}});
+    model.component("comp1").geom("geom1").feature("wp1").geom().feature("{dif_tag}").selection("input2").set(new String[]{{{hole_arr}}});""")
+
+    # 2. Build optional 3D top-mounted circular port stubs + port boundary selections
+    stub_geom_blocks: list[str] = []
+    stub_tags: list[str] = []
     selection_blocks: list[str] = []
     physics_inlet_blocks: list[str] = []
+    physics_outlet_blocks: list[str] = []
     eval_inlet_blocks: list[str] = []
+    eval_outlet_blocks: list[str] = []
     inlet_sel_names: list[str] = []
 
-    for idx, (port, flow_ul_min) in enumerate(zip(inlet_ports, inlet_flows_ul_min, strict=True), start=1):
-        sel_name = f"sel_inlet_{idx}"
-        inlet_sel_names.append(sel_name)
-        box = _port_box_bounds(port, channel_height)
-        flow_m3_s = flow_ul_min * 1e-9 / 60.0
-        mean_vel_m_s = flow_m3_s / max(box["area_m2"], 1e-18)
+    def _add_port_geom_and_selection(port: dict[str, Any], sel_name: str, cyl_tag: str) -> float:
+        if _needs_vertical_stub(port, chip_type):
+            spec = _port_stub_spec(port, channel_height)
+            stub_tags.append(cyl_tag)
+            stub_geom_blocks.append(f"""
+    model.component("comp1").geom("geom1").create("{cyl_tag}", "Cylinder");
+    model.component("comp1").geom("geom1").feature("{cyl_tag}").set("pos", new double[]{{{spec["cx"]:.6f}, {spec["cy"]:.6f}, {spec["z0"]:.6f}}});
+    model.component("comp1").geom("geom1").feature("{cyl_tag}").set("r", {spec["r"]:.6f});
+    model.component("comp1").geom("geom1").feature("{cyl_tag}").set("h", {spec["h"]:.6f});""")
+            box = spec
+        else:
+            box = _port_box_bounds(port, channel_height)
 
+        safe_pname = str(port.get("name", sel_name)).replace("\\", "\\\\").replace('"', '\\"')
         selection_blocks.append(f"""
     model.component("comp1").selection().create("{sel_name}", "Box");
     model.component("comp1").selection("{sel_name}").set("entitydim", 2);
@@ -258,8 +608,16 @@ def generate_java_source(
     model.component("comp1").selection("{sel_name}").set("zmin", {box["zmin"]:.6f});
     model.component("comp1").selection("{sel_name}").set("zmax", {box["zmax"]:.6f});
     if (model.component("comp1").selection("{sel_name}").entities().length == 0) {{
-      throw new RuntimeException("Failed to select boundary for {port['name']}");
+      throw new RuntimeException("Failed to select boundary for {safe_pname}");
     }}""")
+        return box["area_m2"]
+
+    for idx, (port, flow_ul_min) in enumerate(zip(inlet_ports, inlet_flows_ul_min, strict=True), start=1):
+        sel_name = f"sel_inlet_{idx}"
+        inlet_sel_names.append(sel_name)
+        area_m2 = _add_port_geom_and_selection(port, sel_name, f"cyl_in_{idx}")
+        flow_m3_s = flow_ul_min * 1e-9 / 60.0
+        mean_vel_m_s = flow_m3_s / max(area_m2, 1e-18)
 
         physics_inlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 2);
@@ -275,24 +633,33 @@ def generate_java_source(
     model.result().numerical("q_in_{idx}").selection().named("{sel_name}");
     model.result().numerical("q_in_{idx}").set("expr", new String[]{{"-(u*nx+v*ny+w*nz)"}});""")
 
-    outlet_port = outlet_ports[0]
-    out_box = _port_box_bounds(outlet_port, channel_height)
-    selection_blocks.append(f"""
-    model.component("comp1").selection().create("sel_outlet", "Box");
-    model.component("comp1").selection("sel_outlet").set("entitydim", 2);
-    model.component("comp1").selection("sel_outlet").set("condition", "inside");
-    model.component("comp1").selection("sel_outlet").set("xmin", {out_box["xmin"]:.6f});
-    model.component("comp1").selection("sel_outlet").set("xmax", {out_box["xmax"]:.6f});
-    model.component("comp1").selection("sel_outlet").set("ymin", {out_box["ymin"]:.6f});
-    model.component("comp1").selection("sel_outlet").set("ymax", {out_box["ymax"]:.6f});
-    model.component("comp1").selection("sel_outlet").set("zmin", {out_box["zmin"]:.6f});
-    model.component("comp1").selection("sel_outlet").set("zmax", {out_box["zmax"]:.6f});
-    if (model.component("comp1").selection("sel_outlet").entities().length == 0) {{
-      throw new RuntimeException("Failed to select boundary for outlet");
-    }}""")
+    for idx, port in enumerate(outlet_ports, start=1):
+        sel_name = f"sel_outlet_{idx}"
+        _add_port_geom_and_selection(port, sel_name, f"cyl_out_{idx}")
+
+        physics_outlet_blocks.append(f"""
+    model.component("comp1").physics("spf").create("out{idx}", "OutletBoundary", 2);
+    model.component("comp1").physics("spf").feature("out{idx}").selection().named("{sel_name}");
+    model.component("comp1").physics("spf").feature("out{idx}").set("p0", "{outlet_pressure:.12g}");""")
+
+        eval_outlet_blocks.append(f"""
+    model.result().numerical().create("av_p_out_{idx}", "AvSurface");
+    model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
+    model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
+    model.result().numerical().create("q_out_{idx}", "IntSurface");
+    model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
+    model.result().numerical("q_out_{idx}").set("expr", new String[]{{"u*nx+v*ny+w*nz"}});""")
+
+    if stub_tags:
+        union_inputs = ", ".join(f'"{t}"' for t in ["ext1", *stub_tags])
+        stub_geom_blocks.append(f"""
+    model.component("comp1").geom("geom1").create("uni_fluid", "Union");
+    model.component("comp1").geom("geom1").feature("uni_fluid").selection("input").set(new String[]{{{union_inputs}}});
+    model.component("comp1").geom("geom1").feature("uni_fluid").set("intbnd", false);""")
 
     inlet_sel_array = ", ".join(f'"{name}"' for name in inlet_sel_names)
     inlet_count = len(inlet_ports)
+    outlet_count = len(outlet_ports)
 
     out_dir_java = _java_escape_path(job_dir)
     safe_template = template_version.replace("\\", "\\\\").replace('"', '\\"')
@@ -319,10 +686,8 @@ public class FlowChipSim {{
     return vals[0][0];
   }}
 
-  private static double[] evaluateMetrics(Model model, int inletCount) {{
+  private static double[] evaluateMetrics(Model model, int inletCount, int outletCount) {{
     double maxU = evalScalar(model, "max_u");
-    double pOut = evalScalar(model, "av_p_out");
-    double qOut = evalScalar(model, "q_out");
     double maxPIn = Double.NEGATIVE_INFINITY;
     double qInTotal = 0.0;
     for (int i = 1; i <= inletCount; i++) {{
@@ -333,9 +698,16 @@ public class FlowChipSim {{
       }}
       qInTotal += qIn;
     }}
-    double dp = maxPIn - pOut;
-    double massErr = Math.abs(qInTotal - qOut) / Math.max(Math.abs(qInTotal), 1e-18);
-    return new double[]{{dp, maxU, massErr, qInTotal, qOut, maxPIn, pOut}};
+    double pOutSum = 0.0;
+    double qOutTotal = 0.0;
+    for (int j = 1; j <= outletCount; j++) {{
+      pOutSum += evalScalar(model, "av_p_out_" + j);
+      qOutTotal += evalScalar(model, "q_out_" + j);
+    }}
+    double pOutAvg = pOutSum / Math.max(outletCount, 1);
+    double dp = maxPIn - pOutAvg;
+    double massErr = Math.abs(qInTotal - qOutTotal) / Math.max(Math.abs(qInTotal), 1e-18);
+    return new double[]{{dp, maxU, massErr, qInTotal, qOutTotal, maxPIn, pOutAvg}};
   }}
 
   public static Model run() {{
@@ -348,17 +720,12 @@ public class FlowChipSim {{
 
     model.component("comp1").geom("geom1").create("wp1", "WorkPlane");
     model.component("comp1").geom("geom1").feature("wp1").set("unite", true);
-    model.component("comp1").geom("geom1").feature("wp1").geom().create("pol1", "Polygon");
-    model.component("comp1").geom("geom1").feature("wp1").geom().feature("pol1").set("source", "table");
-    model.component("comp1").geom("geom1").feature("wp1").geom().feature("pol1").set("type", "solid");
-    String[][] coords = new String[][]{{
-{coords_rows}
-    }};
-    model.component("comp1").geom("geom1").feature("wp1").geom().feature("pol1").set("table", coords);
+{"".join(wp_geom_blocks)}
 
     model.component("comp1").geom("geom1").create("ext1", "Extrude");
     model.component("comp1").geom("geom1").feature("ext1").set("distance", new String[]{{"{channel_height:.6f}"}});
     model.component("comp1").geom("geom1").feature("ext1").selection("input").set(new String[]{{"wp1"}});
+{"".join(stub_geom_blocks)}
     model.component("comp1").geom("geom1").run();
 
     // Port boundary selections
@@ -375,10 +742,7 @@ public class FlowChipSim {{
     model.component("comp1").physics("spf").feature("fp1").set("mu_mat", "userdef");
     model.component("comp1").physics("spf").feature("fp1").set("mu", "{viscosity:.12g}");
 {"".join(physics_inlet_blocks)}
-
-    model.component("comp1").physics("spf").create("out1", "OutletBoundary", 2);
-    model.component("comp1").physics("spf").feature("out1").selection().named("sel_outlet");
-    model.component("comp1").physics("spf").feature("out1").set("p0", "{outlet_pressure:.12g}");
+{"".join(physics_outlet_blocks)}
 
     // Base mesh and stationary study
     model.component("comp1").mesh().create("mesh1");
@@ -393,17 +757,10 @@ public class FlowChipSim {{
     model.result().numerical().create("max_u", "MaxVolume");
     model.result().numerical("max_u").selection().all();
     model.result().numerical("max_u").set("expr", new String[]{{"spf.U"}});
-
-    model.result().numerical().create("av_p_out", "AvSurface");
-    model.result().numerical("av_p_out").selection().named("sel_outlet");
-    model.result().numerical("av_p_out").set("expr", new String[]{{"p"}});
-
-    model.result().numerical().create("q_out", "IntSurface");
-    model.result().numerical("q_out").selection().named("sel_outlet");
-    model.result().numerical("q_out").set("expr", new String[]{{"u*nx+v*ny+w*nz"}});
 {"".join(eval_inlet_blocks)}
+{"".join(eval_outlet_blocks)}
 
-    double[] coarse = evaluateMetrics(model, {inlet_count});
+    double[] coarse = evaluateMetrics(model, {inlet_count}, {outlet_count});
     double[] finalMetrics = coarse;
     double meshDelta = 0.0;
 
@@ -411,19 +768,19 @@ public class FlowChipSim {{
       model.component("comp1").mesh("mesh1").autoMeshSize({fine_mesh_level});
       model.component("comp1").mesh("mesh1").run();
       model.study("std1").run();
-      double[] fine = evaluateMetrics(model, {inlet_count});
+      double[] fine = evaluateMetrics(model, {inlet_count}, {outlet_count});
       meshDelta = Math.abs(fine[0] - coarse[0]) / Math.max(Math.abs(fine[0]), 1e-12);
       finalMetrics = fine;
     }}
 
-    // Velocity mid-plane slice plot
+    // Velocity mid-plane slice plot (explicit channel mid-plane z = H/2)
     model.result().create("pg_vel", "PlotGroup3D");
     model.result("pg_vel").label("Velocity Magnitude (m/s)");
     model.result("pg_vel").create("slc1", "Slice");
     model.result("pg_vel").feature("slc1").set("expr", "spf.U");
     model.result("pg_vel").feature("slc1").set("quickplane", "xy");
-    model.result("pg_vel").feature("slc1").set("quickzmethod", "number");
-    model.result("pg_vel").feature("slc1").set("quickznumber", 1);
+    model.result("pg_vel").feature("slc1").set("quickzmethod", "coord");
+    model.result("pg_vel").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
     model.result("pg_vel").run();
 
     model.result().export().create("img_vel", "Image3D");
@@ -434,14 +791,14 @@ public class FlowChipSim {{
     model.result().export("img_vel").set("pngfilename", outDir + "/velocity.png");
     model.result().export("img_vel").run();
 
-    // Pressure mid-plane slice plot
+    // Pressure mid-plane slice plot (explicit channel mid-plane z = H/2)
     model.result().create("pg_pres", "PlotGroup3D");
     model.result("pg_pres").label("Pressure (Pa)");
     model.result("pg_pres").create("slc1", "Slice");
     model.result("pg_pres").feature("slc1").set("expr", "p");
     model.result("pg_pres").feature("slc1").set("quickplane", "xy");
-    model.result("pg_pres").feature("slc1").set("quickzmethod", "number");
-    model.result("pg_pres").feature("slc1").set("quickznumber", 1);
+    model.result("pg_pres").feature("slc1").set("quickzmethod", "coord");
+    model.result("pg_pres").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
     model.result("pg_pres").run();
 
     model.result().export().create("img_pres", "Image3D");
@@ -479,7 +836,7 @@ public class FlowChipSim {{
       throw new RuntimeException("Failed to save solution.mph", e);
     }}
 
-    // Emit metrics JSON to stdout (respects COMSOL Java sandbox without direct Files.writeString)
+    // Emit metrics JSON to stdout
     double dp = finalMetrics[0];
     double maxU = finalMetrics[1];
     double massErr = finalMetrics[2];
@@ -550,9 +907,16 @@ def run_comsol_job_dir(
     parameters = json.loads((job_dir / "parameters.json").read_text("utf-8"))
     ports_payload = json.loads((job_dir / "ports.json").read_text("utf-8"))
     ports = ports_payload["ports"] if isinstance(ports_payload, dict) else ports_payload
-    outline = _load_outline(job_dir)
+    shapes = _load_shapes(job_dir)
 
-    eff_mesh = mesh_level if mesh_level is not None else int(os.getenv("FLOWCHIP_COMSOL_MESH_LEVEL", "6"))
+    sim_mesh = (parameters.get("simulation") or {}).get("mesh_level")
+    if mesh_level is not None:
+        eff_mesh = mesh_level
+    elif isinstance(sim_mesh, int) and 1 <= sim_mesh <= 9:
+        eff_mesh = sim_mesh
+    else:
+        eff_mesh = int(os.getenv("FLOWCHIP_COMSOL_MESH_LEVEL", "6"))
+
     eff_mesh_check = (
         enable_mesh_check
         if enable_mesh_check is not None
@@ -564,7 +928,7 @@ def run_comsol_job_dir(
         job_dir=job_dir,
         parameters=parameters,
         ports=ports,
-        outline=outline,
+        shapes=shapes,
         template_version=template_version,
         solver_version=install.version,
         mesh_level=eff_mesh,
@@ -577,7 +941,6 @@ def run_comsol_job_dir(
     solver_log = job_dir / "solver.log"
     java_file.write_text(java_src, encoding="utf-8")
 
-    # Strip sensitive env vars before invoking COMSOL
     safe_env = {
         k: v
         for k, v in os.environ.items()

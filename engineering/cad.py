@@ -1323,12 +1323,12 @@ def generate(design: Design, target: Path):
     all_ys: list[float] = []
     for shape in shapes:
         ext_pts = [(float(x), float(y)) for x, y in shape["exterior"]]
-        msp.add_lwpolyline(ext_pts, close=True, dxfattribs={"layer": "0"})
+        msp.add_lwpolyline(ext_pts, close=True, dxfattribs={"layer": "FLUID"})
         all_xs.extend(p[0] for p in ext_pts)
         all_ys.extend(p[1] for p in ext_pts)
         for hole in shape["holes"]:
             hole_pts = [(float(x), float(y)) for x, y in hole]
-            msp.add_lwpolyline(hole_pts, close=True, dxfattribs={"layer": "0"})
+            msp.add_lwpolyline(hole_pts, close=True, dxfattribs={"layer": "HOLES"})
 
     min_x, max_x = min(all_xs), max(all_xs)
     min_y, max_y = min(all_ys), max(all_ys)

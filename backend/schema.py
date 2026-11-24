@@ -457,9 +457,22 @@ class Simulation(Strict):
     density_kg_m3: float = Field(gt=0, le=25000, allow_inf_nan=False)
     dynamic_viscosity_pa_s: float = Field(gt=0, le=1000, allow_inf_nan=False)
     inlet_flow_ul_min: list[Annotated[float, Field(gt=0, le=100_000, allow_inf_nan=False)]] = Field(
-        min_length=1, max_length=2
+        min_length=1, max_length=16
     )
     outlet_pressure_pa: float = Field(ge=-1e7, le=1e7, allow_inf_nan=False)
+    inlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
+    outlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
+    mesh_level: int | None = Field(default=None, ge=1, le=9)
+    single_unit_only: bool | None = None
+
+    @model_validator(mode="after")
+    def check_port_flow_match(self):
+        if self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_flow_ul_min):
+            raise ValueError(
+                f"inlet_port_names count ({len(self.inlet_port_names)}) must match "
+                f"inlet_flow_ul_min count ({len(self.inlet_flow_ul_min)})"
+            )
+        return self
 
 
 class Design(Strict):
@@ -476,8 +489,6 @@ class Design(Strict):
         if self.chip_type == "blocks":
             if not g.elements:
                 raise ValueError("blocks design requires at least one element in geometry.elements")
-            if self.simulation is not None:
-                raise ValueError("blocks design currently supports CAD generation only (simulation must be null)")
             if g.segments is not None:
                 raise ValueError("blocks design uses geometry.elements rather than geometry.segments")
             node_ids: set[str] = set()
@@ -548,8 +559,6 @@ class Design(Strict):
         if self.chip_type == "modular":
             if not g.segments:
                 raise ValueError("modular design requires at least one segment")
-            if self.simulation is not None:
-                raise ValueError("modular design supports CAD generation only (simulation must be null)")
             if g.dispersed_inlet_port_diameter is not None:
                 raise ValueError("dispersed_inlet_port_diameter is only supported for T/Y junctions")
             first, last = g.segments[0], g.segments[-1]
