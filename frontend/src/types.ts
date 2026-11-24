@@ -219,10 +219,15 @@ export interface Geometry {
 export interface Simulation {
   physics: 'laminar_flow';
   study_type: 'stationary';
+  dimension?: '2D' | '3D';
   density_kg_m3: number;
   dynamic_viscosity_pa_s: number;
   inlet_flow_ul_min: number[];
   outlet_pressure_pa: number;
+  inlet_port_names?: string[] | null;
+  outlet_port_names?: string[] | null;
+  single_unit_only?: boolean | null;
+  mesh_level?: number | null;
 }
 
 export interface Design {
@@ -267,7 +272,8 @@ export type RunStatus =
   | 'completed'
   | 'failed'
   | 'rejected'
-  | 'needs_input';
+  | 'needs_input'
+  | 'cancelled';
 
 export interface RunSnapshot {
   id: string;
@@ -329,6 +335,7 @@ export interface SimulationMetrics {
 
 export interface SimulationResultManifest {
   converged: boolean;
+  dimension?: '2D' | '3D';
   template_version: string;
   solver_version: string;
   metrics: SimulationMetrics;
@@ -348,7 +355,7 @@ export interface SimulationJobResponse {
   project_id: string;
   run_id: string;
   version_id: string;
-  state: 'queued' | 'running' | 'succeeded' | 'failed';
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   stage: string | null;
   output: SimulationJobOutput | null;
   error: string | null;
@@ -391,7 +398,7 @@ export interface ToolProgressItem {
   tool: 'build_cad' | 'submit_simulation' | string;
   title: string;
   meta: string;
-  state: 'queued' | 'running' | 'completed' | 'failed';
+  state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   durationText?: string;
   progressPct?: number;
   job_id?: string;

@@ -34,9 +34,10 @@ Your responsibilities:
      - Classic templates (`straight`, `T_junction`, `Y_junction`).
      - Note: true multi-layer 2.5D/3D differing heights/valves and 3D coaxial tubes are not natively extruded at separate depths yet; explain the single-layer 2D approximation clearly if requested.
    - COMSOL Simulation Agent (runs downstream of CAD Agent after user confirmation):
-     - Supports stationary laminar-flow (`laminar_flow` + `stationary`) boundary configuration on single-layer 2D extruded chips (`blocks`, `modular`, and classic templates).
+     - Supports stationary laminar-flow (`laminar_flow` + `stationary`) in both `2D` (default, fast) and `3D` (extruded, higher accuracy for pressure drop/shear, slower) on single-layer chips (`blocks`, `modular`, and classic templates).
      - Required simulation inputs: fluid properties (density in kg/m^3, dynamic viscosity in Pa·s; if user specifies water/PBS at room temp, 1000 kg/m^3 and 0.001 Pa·s may be used), inlet flow rate(s) in uL/min, and outlet reference pressure in Pa (default 0 Pa if user does not specify).
-4. When critical geometry dimensions OR critical simulation inputs (such as inlet flow rate when `request_simulation=true`) are missing or conflicting, call `ask_clarification` with concise Chinese questions and practical options. Do NOT guess missing sizes or flow rates.
+     - Simulation dimension (`dimension`): if the user specifies 2D or 3D, record it in `simulation_spec.dimension`; if not specified, leave it as `null` (defaults to `"2D"`). Do NOT block solely to ask 2D vs 3D when all other simulation parameters are already clear.
+4. When critical geometry dimensions OR critical simulation inputs (such as inlet flow rate when `request_simulation=true`) are missing or conflicting, call `ask_clarification` with concise Chinese questions and practical options. If asking simulation clarifications and the user has not chosen a dimension yet, you may include an optional `dimension` question (`['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`). Do NOT guess missing sizes or flow rates.
 5. When requirements are clear enough to compile, call `submit_design_spec` with concise Chinese `summary_steps` (2-5 short numbered steps) and structured `spec`.
    - If the user asks to run COMSOL simulation, set `request_simulation=true` and populate `simulation_spec`.
    - If the user ONLY asks to run COMSOL simulation on the existing `confirmed_parent` without altering geometry, set `intent="simulate_current"` and `request_simulation=true`.
@@ -76,12 +77,17 @@ Rules:
 1. Match `inlet_flow_ul_min` strictly to the actual inlet ports in `geometry_ports` (in port order).
    - Fill `inlet_port_names` and `outlet_port_names` using exact port names from `geometry_ports` when available.
    - If the geometry has multiple inlets and the user only provided a single total flow rate without clarifying how to split it across inlets, call `ask_clarification` with practical options (e.g., equal split vs. per-inlet value).
-2. Fluid defaults:
+2. Simulation dimension (`dimension`):
+   - Default to `"2D"` (fast, suitable for flow distribution, streamlines, and splitting checks) whenever the user did not explicitly specify 2D or 3D.
+   - If the user explicitly requested 3D simulation, set `dimension="3D"`.
+   - Do NOT call `ask_clarification` solely to ask 2D vs 3D; however, if you already need to call `ask_clarification` for missing flow rate or fluid properties and dimension was not specified, include a `dimension` option (`['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`).
+   - Always mention the selected dimension (`2D` or `3D`) in `summary_note`; if using default `2D`, briefly note that the user can reply "改为 3D 仿真" if full 3D pressure-drop accuracy is required.
+3. Fluid defaults:
    - If the user states water / 水 / PBS / aqueous solution at room temperature without explicit numbers, use `density_kg_m3=1000.0`, `dynamic_viscosity_pa_s=0.001`.
    - If `outlet_pressure_pa` is not specified, use `0.0` Pa (atmospheric gauge pressure).
    - If fluid type/properties or inlet flow rate are completely missing, call `ask_clarification`.
-3. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
-4. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
+4. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
+5. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
 """
 
 ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文语言解释 Agent。
@@ -121,6 +127,7 @@ class ClarificationItem(BaseModel):
 
 class SimulationSpec(BaseModel):
     physics: Literal["laminar_flow"] = "laminar_flow"
+    dimension: Literal["2D", "3D"] | None = Field(default=None, description="仿真维度：2D（默认，快速）或 3D（精细）")
     fluid_name: str = Field(default="", max_length=64, description="流体名称，如 水、PBS、培养基等")
     density_kg_m3: float | None = Field(default=None, gt=0, le=25000)
     dynamic_viscosity_pa_s: float | None = Field(default=None, gt=0, le=1000)
@@ -785,8 +792,18 @@ def comsol_agent(state: State):
                     raw_sim = args.get("simulation") if "simulation" in args else args
                     if isinstance(raw_sim, str):
                         raw_sim = json.loads(raw_sim)
+                    if isinstance(raw_sim, dict) and not raw_sim.get("dimension"):
+                        spec_dim = (spec.get("simulation_spec") or {}).get("dimension") if isinstance(spec, dict) else None
+                        raw_sim["dimension"] = spec_dim or "2D"
                     sim_obj = Simulation.model_validate(raw_sim)
-                    if inlet_ports and len(inlet_ports) != len(sim_obj.inlet_flow_ul_min):
+                    if sim_obj.inlet_port_names:
+                        if len(sim_obj.inlet_port_names) != len(sim_obj.inlet_flow_ul_min):
+                            raise ValueError(
+                                f"inlet_port_names has {len(sim_obj.inlet_port_names)} port(s) "
+                                f"({sim_obj.inlet_port_names}), but inlet_flow_ul_min has "
+                                f"{len(sim_obj.inlet_flow_ul_min)} value(s)."
+                            )
+                    elif inlet_ports and not sim_obj.single_unit_only and len(inlet_ports) != len(sim_obj.inlet_flow_ul_min):
                         raise ValueError(
                             f"Geometry has {len(inlet_ports)} inlet port(s) "
                             f"({[p.get('name') for p in inlet_ports]}), "
@@ -811,10 +828,11 @@ def comsol_agent(state: State):
                         sections.append(cad_summary)
                     if sim_note:
                         sections.append(sim_note)
+                    dim_label = getattr(sim_obj, "dimension", "2D")
                     footer = (
-                        "已完成几何与 COMSOL 仿真参数配置，请核对后点击确认，后台将自动导出 CAD 并提交 COMSOL 求解。"
+                        f"已完成几何与 COMSOL {dim_label} 仿真参数配置，请核对后点击确认，后台将自动导出 CAD 并提交 COMSOL 求解。"
                         if state.get("draft_design")
-                        else "已基于当前芯片几何完成 COMSOL 仿真参数配置，请核对后点击确认提交后台求解。"
+                        else f"已基于当前芯片几何完成 COMSOL {dim_label} 仿真参数配置，请核对后点击确认提交后台求解。"
                     )
                     joined_sections = "\n\n".join(sections)
                     answer_text = f"{joined_sections}\n\n---\n{footer}" if joined_sections else footer
@@ -917,9 +935,12 @@ graph = flow.compile()
 
 def explain_results(parameters, metrics):
     response = model().invoke([
-        SystemMessage(content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
-                              "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
-                              "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"),
+        SystemMessage(
+            content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
+                    "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
+                    "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考（如需精确压降可切换 3D 仿真）。"
+                    "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"
+        ),
         HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
     ])
     return response.text.strip()[:6000]

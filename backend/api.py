@@ -22,7 +22,7 @@ from backend.compute_api import register_compute_routes
 from backend.model_api import register_routes
 from engineering.comsol_client import solver_capabilities
 
-TERMINAL = {"completed", "failed", "rejected", "needs_input"}
+TERMINAL = {"completed", "failed", "rejected", "needs_input", "cancelled"}
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
 _login_failures: dict[str, list[float]] = {}
@@ -253,6 +253,7 @@ def rename_project(project_id: ID, body: ProjectInput, identity: Owner):
         conn.execute("UPDATE projects SET name=? WHERE id=? AND owner=?", (body.name, project_id, identity))
         return dict(project(conn, project_id, identity))
 
+
 @app.delete("/api/projects/{project_id}")
 def delete_project(project_id: ID, identity: Owner):
     with db(write=True) as conn:
@@ -365,6 +366,39 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: ID, identity: Owner):
     with db() as conn:
+        return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def cancel_run(run_id: ID, identity: Owner):
+    with db(write=True) as conn:
+        row = scoped(conn, "runs", run_id, identity)
+        if row["status"] in TERMINAL:
+            return snapshot(conn, row)
+        job_row = conn.execute(
+            "SELECT * FROM jobs WHERE run_id=? AND state IN ('queued','running')",
+            (run_id,),
+        ).fetchone()
+        if job_row is not None:
+            conn.execute(
+                "UPDATE jobs SET state='cancelled',error='USER_CANCELLED',finished_at=? WHERE id=?",
+                (now(), job_row["id"]),
+            )
+            conn.execute(
+                "UPDATE compute_tasks SET status='cancelled',error='USER_CANCELLED',finished_at=? "
+                "WHERE job_id=? AND status IN ('queued','running')",
+                (now(), job_row["id"]),
+            )
+            event(
+                conn,
+                run_id,
+                "tool.progress",
+                tool=job_row["stage"] or "build_cad",
+                state="cancelled",
+                job_id=job_row["id"],
+                error="USER_CANCELLED",
+            )
+        set_run(conn, run_id, "cancelled", pending=None, error="USER_CANCELLED")
         return snapshot(conn, scoped(conn, "runs", run_id, identity))
 
 

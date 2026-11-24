@@ -225,6 +225,12 @@ export async function fetchRunSnapshot(runId: string): Promise<RunSnapshot> {
   return requestJson<RunSnapshot>(`/api/runs/${runId}`);
 }
 
+export async function cancelRun(runId: string): Promise<RunSnapshot> {
+  return requestJson<RunSnapshot>(`/api/runs/${runId}/cancel`, {
+    method: 'POST',
+  });
+}
+
 export async function submitDecision(
   runId: string,
   payload: {
@@ -269,7 +275,7 @@ export interface RunSSEHandlers {
   onToolProgress?: (
     data: {
       tool: string;
-      state: 'queued' | 'running' | 'completed' | 'failed';
+      state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
       job_id?: string;
       version_id?: string;
       error?: string;
@@ -285,7 +291,7 @@ export interface RunSSEHandlers {
   onConnectionError?: (err: unknown) => void;
 }
 
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'rejected', 'needs_input']);
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'rejected', 'needs_input', 'cancelled']);
 
 export function subscribeRunEvents(
   runId: string,
@@ -336,7 +342,7 @@ export function subscribeRunEvents(
         handlers.onToolProgress?.(
           payload as {
             tool: string;
-            state: 'queued' | 'running' | 'completed' | 'failed';
+            state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
             job_id?: string;
             version_id?: string;
             error?: string;
@@ -424,9 +430,6 @@ export function subscribeRunEvents(
           }
         }
 
-        // Stream closed before terminal SSE event; keep `cursor` at the last actually processed
-        // SSE event ID so reconnecting replays any unconsumed tool/artifact frames.
-        // Only advance cursor on HTTP 409 (handled above).
         if (!aborted && !terminalReached) {
           await new Promise((r) => setTimeout(r, 400));
           continue;

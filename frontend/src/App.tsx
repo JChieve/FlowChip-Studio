@@ -50,12 +50,14 @@ import {
   PreviewData,
   ProjectSummary,
   RunSnapshot,
+  Simulation,
   SimulationJobResponse,
   ToolProgressItem,
   VersionRecord,
 } from './types';
 import {
   ApiError,
+  cancelRun,
   checkHealth,
   computeClientPreview,
   createProject,
@@ -533,7 +535,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
             }
           : null,
       },
-      simulation: null,
+      simulation: design.simulation ?? null,
     };
   }
 
@@ -584,7 +586,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
         elements: null,
         pattern: null,
       },
-      simulation: null,
+      simulation: design.simulation ?? null,
     };
   }
 
@@ -675,6 +677,41 @@ function formatModularSegment(seg: ModularSegment): { name: string; detail: stri
   return { name: String(segType), detail: JSON.stringify(seg) };
 }
 
+function appendSimulationParamRows(rows: ParamRow[], s: Simulation | null, isAiProposal: boolean) {
+  if (s) {
+    const dim = s.dimension || '2D';
+    rows.push(
+      {
+        label: '仿真维度与类型',
+        value: `${dim} 单相层流 · 稳态`,
+        source: isAiProposal ? 'COMSOL Agent' : '手动设定',
+        isAi: isAiProposal,
+      },
+      {
+        label: '入口流量',
+        value: `${s.inlet_flow_ul_min.join(' / ')} μL/min`,
+        source: '设计参数',
+      },
+      {
+        label: '流体物性 (ρ / μ)',
+        value: `${s.density_kg_m3} kg/m³ · ${s.dynamic_viscosity_pa_s} Pa·s`,
+        source: '设计参数',
+      },
+      {
+        label: '出口参考压力',
+        value: `${s.outlet_pressure_pa} Pa`,
+        source: '边界条件',
+      }
+    );
+  } else {
+    rows.push({
+      label: '仿真类型',
+      value: '仅生成 CAD（不运行求解器）',
+      source: '用户选择',
+    });
+  }
+}
+
 function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   const g = design.geometry;
   const s = design.simulation;
@@ -720,11 +757,7 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
         isAi: isAiProposal,
       });
     });
-    rows.push({
-      label: '仿真类型',
-      value: '仅生成 CAD（通用积木结构）',
-      source: '系统限制',
-    });
+    appendSimulationParamRows(rows, s, isAiProposal);
     return rows;
   }
 
@@ -768,11 +801,7 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
         isAi: isAiProposal,
       });
     });
-    rows.push({
-      label: '仿真类型',
-      value: '仅生成 CAD（模块化结构）',
-      source: '系统限制',
-    });
+    appendSimulationParamRows(rows, s, isAiProposal);
     return rows;
   }
 
@@ -846,32 +875,7 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   if (g.branch_angle_deg != null) {
     rows.push({ label: '支路夹角', value: `${g.branch_angle_deg}°`, source: '设计参数' });
   }
-  if (s) {
-    rows.push(
-      {
-        label: '入口流量',
-        value: `${s.inlet_flow_ul_min.join(' / ')} μL/min`,
-        source: '设计参数',
-      },
-      {
-        label: '流体物性 (ρ / μ)',
-        value: `${s.density_kg_m3} kg/m³ · ${s.dynamic_viscosity_pa_s} Pa·s`,
-        source: '设计参数',
-      },
-      {
-        label: '仿真类型',
-        value: '单相层流 · 稳态',
-        source: isAiProposal ? 'AI 提议' : '手动设定',
-        isAi: isAiProposal,
-      }
-    );
-  } else {
-    rows.push({
-      label: '仿真类型',
-      value: '仅生成 CAD（不运行求解器）',
-      source: '用户选择',
-    });
-  }
+  appendSimulationParamRows(rows, s, isAiProposal);
   return rows;
 }
 
@@ -971,6 +975,7 @@ export const App: React.FC = () => {
     streamlines?: string;
   }>({});
   const [actionBusy, setActionBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [liveUserMessage, setLiveUserMessage] = useState<string>('');
   const [projectSwitching, setProjectSwitching] = useState(false);
   const projectSwitchSeqRef = useRef(0);
@@ -992,6 +997,7 @@ export const App: React.FC = () => {
   const clearWorkspace = useCallback(() => {
     projectSwitchSeqRef.current += 1;
     setProjectSwitching(false);
+    setCancelling(false);
     sseCleanupRef.current?.();
     setLiveRun(null);
     setLiveJob(null);
@@ -1161,7 +1167,7 @@ export const App: React.FC = () => {
         void syncJobAndProject(snapshot.job_id ?? null, snapshot.project_id ?? null);
       }
 
-      const terminal = new Set(['completed', 'failed', 'rejected', 'needs_input']);
+      const terminal = new Set(['completed', 'failed', 'rejected', 'needs_input', 'cancelled']);
       if (terminal.has(snapshot.status)) {
         return;
       }
@@ -1203,6 +1209,8 @@ export const App: React.FC = () => {
             const meta = `${ev.tool} → ${ev.job_id ? ev.job_id.slice(0, 8) : ''} · ${
               ev.state === 'completed'
                 ? '已完成'
+                : ev.state === 'cancelled'
+                ? '已停止'
                 : ev.state === 'failed'
                 ? ev.error || '失败'
                 : ev.state === 'running'
@@ -1263,6 +1271,38 @@ export const App: React.FC = () => {
     },
     [syncJobAndProject, refreshProjectsAndTitle, showToast]
   );
+
+  // Cancel the currently active agent or engineering run
+  const handleCancelRun = useCallback(async () => {
+    if (!liveRun || cancelling) return;
+    setCancelling(true);
+    try {
+      const snap = await cancelRun(liveRun.id);
+      sseCleanupRef.current?.();
+      setLiveRun(snap);
+      setProjectRuns((prev) =>
+        prev.map((r) => (r.id === snap.id ? { ...r, status: snap.status } : r))
+      );
+      setLiveTools((prev) =>
+        prev.map((t) =>
+          t.state === 'queued' || t.state === 'running'
+            ? {
+                ...t,
+                state: 'cancelled',
+                meta: `${t.tool}${t.job_id ? ` → ${t.job_id.slice(0, 8)}` : ''} · 已停止`,
+                error: 'USER_CANCELLED',
+              }
+            : t
+        )
+      );
+      void syncJobAndProject(snap.job_id, snap.project_id);
+      showToast('已停止当前任务');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '停止任务失败');
+    } finally {
+      setCancelling(false);
+    }
+  }, [liveRun, cancelling, syncJobAndProject, showToast]);
 
   // Probe backend health & capabilities on startup or token change
   const probeBackend = useCallback(async () => {
@@ -1526,7 +1566,10 @@ export const App: React.FC = () => {
         const snap = await startAgentRun(pid, {
           message: clean,
           thread_id:
-            isSameProject && liveRun && liveRun.project_id === pid && liveRun.status === 'needs_input'
+            isSameProject &&
+            liveRun &&
+            liveRun.project_id === pid &&
+            (liveRun.status === 'needs_input' || liveRun.status === 'cancelled')
               ? liveRun.thread_id
               : undefined,
           parent_version_id: isSameProject
@@ -1684,7 +1727,7 @@ export const App: React.FC = () => {
       return;
     }
     if (formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks') {
-      showToast('模块化/通用积木结构暂不支持 COMSOL 仿真，请使用直通道、T 型或 Y 型结构');
+      showToast('复杂模块化/积木结构请直接在左侧对话框输入流体与流量发起 COMSOL 仿真');
       return;
     }
     if (!capabilities?.solver_configured) {
@@ -1695,6 +1738,7 @@ export const App: React.FC = () => {
     const baseSim = formDesign.simulation || {
       physics: 'laminar_flow' as const,
       study_type: 'stationary' as const,
+      dimension: '2D' as const,
       density_kg_m3: 998,
       dynamic_viscosity_pa_s: 0.001,
       inlet_flow_ul_min: formDesign.chip_type === 'straight' ? [2] : [2, 4],
@@ -1710,6 +1754,7 @@ export const App: React.FC = () => {
       ...formDesign,
       simulation: {
         ...baseSim,
+        dimension: baseSim.dimension || '2D',
         inlet_flow_ul_min: normalizedFlows,
       },
     });
@@ -1717,7 +1762,8 @@ export const App: React.FC = () => {
     setView('workspace');
     setActiveTab('sim');
     setActionBusy(true);
-    const simLabel = `COMSOL 仿真：${designToSubmit.chip_type}`;
+    const simDim = designToSubmit.simulation?.dimension || '2D';
+    const simLabel = `COMSOL ${simDim} 仿真：${designToSubmit.chip_type}`;
     setLiveUserMessage(simLabel);
     try {
       const pid = await ensureBackendProject(`${designToSubmit.chip_type} COMSOL 仿真`);
@@ -1757,7 +1803,7 @@ export const App: React.FC = () => {
       if (capabilities.solver_mode === 'relay' && (capabilities.compute_nodes_online ?? 0) === 0) {
         showToast('仿真任务已提交排队，等待 COMSOL 算力机启动 Relay 后自动接单');
       } else {
-        showToast('已启动 CAD 构建与 COMSOL 仿真任务');
+        showToast(`已启动 CAD 构建与 COMSOL ${simDim} 仿真任务`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '启动 COMSOL 仿真失败');
@@ -2754,7 +2800,6 @@ export const App: React.FC = () => {
                 setFormDesign((prev) => ({
                   ...prev,
                   chip_type: 'blocks',
-                  simulation: null,
                   geometry: {
                     ...prev.geometry,
                     pattern: enabled
@@ -2885,6 +2930,8 @@ export const App: React.FC = () => {
         }
         case 'completed':
           return { index: 4, hasError: false };
+        case 'cancelled':
+          return { index: liveRun.version_id ? 2 : 0, hasError: false };
         case 'failed':
           return { index: liveRun.version_id ? 3 : 0, hasError: true };
       }
@@ -2913,7 +2960,9 @@ export const App: React.FC = () => {
     ? liveSimStatus === 'succeeded' && liveJob?.output?.result?.converged === true
     : false;
   const simStatusText = isLiveMode
-    ? liveSimStatus === 'not_requested'
+    ? liveRun?.status === 'cancelled'
+      ? '任务已手动停止'
+      : liveSimStatus === 'not_requested'
       ? '仅生成 CAD（未请求仿真）'
       : liveSimStatus === 'unavailable' || liveJob?.error === 'SOLVER_NOT_CONFIGURED'
       ? '求解器未配置 (SOLVER_NOT_CONFIGURED) · 不显示模拟数值'
@@ -3327,10 +3376,12 @@ export const App: React.FC = () => {
               liveUserMessage={liveUserMessage}
               formDesign={formDesign}
               actionBusy={actionBusy}
+              cancelling={cancelling}
               simConverged={Boolean(simConverged)}
               liveMetrics={liveMetrics}
               designToParamRows={designToParamRows}
               onSendPrompt={(text: string) => handleSendPrompt(text)}
+              onCancelRun={handleCancelRun}
               onLiveDecision={handleLiveDecision}
               onEditParams={() => {
                 setActiveTab('params');
@@ -3566,12 +3617,46 @@ export const App: React.FC = () => {
 
                       {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
                         <div className="sim-control-card text-[12.5px] text-[var(--text-2)] leading-relaxed">
-                          当前芯片类型为 <span className="mono">{formDesign.chip_type}</span>，暂仅支持 CAD 导出；
-                          请切换为直通道（<span className="mono">straight</span>）、T 型（<span className="mono">T_junction</span>）或 Y 型（<span className="mono">Y_junction</span>）以运行 COMSOL 3D 层流仿真。
+                          当前芯片类型为 <span className="mono">{formDesign.chip_type}</span>（多端口/复杂拓扑）。
+                          请直接在左侧对话框说明流体与各入口流量（默认采用 2D 快速仿真，也可指定 3D），由 COMSOL Agent 自动匹配真实端口并发起求解。
                         </div>
                       ) : (
                         <div className="sim-control-card">
                           <div className="sim-control-grid">
+                            <div className="sim-field">
+                              <span className="sim-field-label">仿真维度</span>
+                              <label className="input">
+                                <select
+                                  value={formDesign.simulation?.dimension || '2D'}
+                                  onChange={(e) => {
+                                    const dim = e.target.value as '2D' | '3D';
+                                    setFormDesign((prev) => {
+                                      const base = prev.simulation || {
+                                        physics: 'laminar_flow' as const,
+                                        study_type: 'stationary' as const,
+                                        dimension: '2D' as const,
+                                        density_kg_m3: 998,
+                                        dynamic_viscosity_pa_s: 0.001,
+                                        inlet_flow_ul_min:
+                                          prev.chip_type === 'straight' ? [2] : [2, 4],
+                                        outlet_pressure_pa: 0,
+                                      };
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          dimension: dim,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                >
+                                  <option value="2D">2D 快速仿真（默认）</option>
+                                  <option value="3D">3D 精细仿真</option>
+                                </select>
+                              </label>
+                            </div>
+
                             <div className="sim-field">
                               <span className="sim-field-label">流体介质</span>
                               <label className="input">
@@ -3585,6 +3670,7 @@ export const App: React.FC = () => {
                                       const base = prev.simulation || {
                                         physics: 'laminar_flow' as const,
                                         study_type: 'stationary' as const,
+                                        dimension: '2D' as const,
                                         density_kg_m3: 998,
                                         dynamic_viscosity_pa_s: 0.001,
                                         inlet_flow_ul_min:
@@ -3622,6 +3708,7 @@ export const App: React.FC = () => {
                                       const base = prev.simulation || {
                                         physics: 'laminar_flow' as const,
                                         study_type: 'stationary' as const,
+                                        dimension: '2D' as const,
                                         density_kg_m3: 998,
                                         dynamic_viscosity_pa_s: 0.001,
                                         inlet_flow_ul_min:
@@ -3660,6 +3747,7 @@ export const App: React.FC = () => {
                                         const base = prev.simulation || {
                                           physics: 'laminar_flow' as const,
                                           study_type: 'stationary' as const,
+                                          dimension: '2D' as const,
                                           density_kg_m3: 998,
                                           dynamic_viscosity_pa_s: 0.001,
                                           inlet_flow_ul_min: [2, 4],
@@ -3696,6 +3784,7 @@ export const App: React.FC = () => {
                                       const base = prev.simulation || {
                                         physics: 'laminar_flow' as const,
                                         study_type: 'stationary' as const,
+                                        dimension: '2D' as const,
                                         density_kg_m3: 998,
                                         dynamic_viscosity_pa_s: 0.001,
                                         inlet_flow_ul_min:
@@ -3720,7 +3809,7 @@ export const App: React.FC = () => {
                           <div className="sim-control-foot">
                             <span className="sim-control-hint">
                               {liveRun?.status === 'engineering'
-                                ? '正在执行 CAD 构建与 COMSOL 3D 层流求解…'
+                                ? `正在执行 CAD 构建与 COMSOL ${formDesign.simulation?.dimension || '2D'} 层流求解…`
                                 : capabilities?.solver_mode === 'relay' &&
                                   (capabilities.compute_nodes_online ?? 0) === 0
                                 ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
@@ -3986,6 +4075,7 @@ export const App: React.FC = () => {
                                       ? prev.simulation || {
                                           physics: 'laminar_flow',
                                           study_type: 'stationary',
+                                          dimension: '2D',
                                           density_kg_m3: 998,
                                           dynamic_viscosity_pa_s: 0.001,
                                           inlet_flow_ul_min:
@@ -4003,10 +4093,36 @@ export const App: React.FC = () => {
 
                         {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
                           <div className="subtle" style={{ fontSize: 12, padding: '6px 0' }}>
-                            模块化/通用积木结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
+                            {formDesign.simulation
+                              ? `已配置 COMSOL ${formDesign.simulation.dimension || '2D'} 层流仿真（流量 ${formDesign.simulation.inlet_flow_ul_min.join(' / ')} μL/min）；如需调整边界条件或切换 2D/3D，可直接在左侧对话框说明。`
+                              : '模块化/通用积木结构支持通过左侧对话框配置 COMSOL 2D/3D 层流仿真。'}
                           </div>
                         ) : formDesign.simulation ? (
                           <>
+                            <div className="field">
+                              <div className="field-label">
+                                仿真维度
+                                <span className="src-tag">默认 2D</span>
+                              </div>
+                              <label className="input">
+                                <select
+                                  value={formDesign.simulation.dimension || '2D'}
+                                  onChange={(e) => {
+                                    const dim = e.target.value as '2D' | '3D';
+                                    setFormDesign((prev) => ({
+                                      ...prev,
+                                      simulation: prev.simulation
+                                        ? { ...prev.simulation, dimension: dim }
+                                        : null,
+                                    }));
+                                  }}
+                                >
+                                  <option value="2D">2D 快速仿真（默认）</option>
+                                  <option value="3D">3D 精细仿真</option>
+                                </select>
+                              </label>
+                            </div>
+
                             <div className="field">
                               <div className="field-label">
                                 流体
@@ -4231,7 +4347,11 @@ export const App: React.FC = () => {
                                   <span>v{versionNumber} · {ver.parameters.chip_type}</span>
                                   {isLatest && <span className="badge badge-success">当前最新</span>}
                                   {isViewing && !isLatest && <span className="badge badge-info">正在查看</span>}
-                                  <span className="badge">{hasSim ? '含 COMSOL 仿真' : '仅 CAD'}</span>
+                                  <span className="badge">
+                                    {hasSim
+                                      ? `含 COMSOL ${ver.parameters.simulation?.dimension || '2D'} 仿真`
+                                      : '仅 CAD'}
+                                  </span>
                                 </div>
                                 <div className="tl-meta">
                                   {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
@@ -4731,6 +4851,7 @@ export const App: React.FC = () => {
                             ? prev.simulation || {
                                 physics: 'laminar_flow',
                                 study_type: 'stationary',
+                                dimension: '2D',
                                 density_kg_m3: 998,
                                 dynamic_viscosity_pa_s: 0.001,
                                 inlet_flow_ul_min: prev.chip_type === 'straight' ? [2] : [2, 4],
@@ -4740,11 +4861,11 @@ export const App: React.FC = () => {
                         }));
                       }}
                     />
-                    <span>同时提交 COMSOL 单相层流仿真（需后端已配置求解器）</span>
+                    <span>同时提交 COMSOL 2D 单相层流仿真（需后端已配置求解器）</span>
                   </label>
                 ) : (
                   <div className="subtle" style={{ fontSize: 12 }}>
-                    模块化/通用积木结构当前仅支持生成闭合 CAD（DXF / STEP），不支持 COMSOL 仿真。
+                    模块化/通用积木结构支持通过左侧对话框配置 COMSOL 2D/3D 层流仿真。
                   </div>
                 )}
               </div>
@@ -4774,29 +4895,29 @@ export const App: React.FC = () => {
 
       {/* ================= Modal: Structure Template Library ================= */}
       <TemplateLibraryModal
-     isOpen={showTemplateModal}
-     onOpenChange={setShowTemplateModal}
-     onSelectTemplate={(design) => void handleStartDesignRun(design)}
-     extraTemplates={[
-       {
-         name: '圆弧 / 曲线蛇形组合 (modular)',
-         tag: '模块化曲线',
-         desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
-         specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
-         ready: true,
-         design: DEFAULT_MODULAR_DESIGN,
-       },
-       {
-         name: '3 入口斜角鞘流聚焦 (modular)',
-         tag: '鞘流聚焦',
-         desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
-         specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
-         ready: true,
-         design: SHEATH_FLOW_MODULAR_DESIGN,
-       },
-       ...STANDARD_CHIP_TEMPLATES,
-     ]}
-   />
+        isOpen={showTemplateModal}
+        onOpenChange={setShowTemplateModal}
+        onSelectTemplate={(design) => void handleStartDesignRun(design)}
+        extraTemplates={[
+          {
+            name: '圆弧 / 曲线蛇形组合 (modular)',
+            tag: '模块化曲线',
+            desc: '支持自定义圆弧转角与弧长、曲线/直角蛇形与独立圆孔 · 闭合 DXF 导出',
+            specs: ['圆弧段', '曲线蛇形', '独立圆孔'],
+            ready: true,
+            design: DEFAULT_MODULAR_DESIGN,
+          },
+          {
+            name: '3 入口斜角鞘流聚焦 (modular)',
+            tag: '鞘流聚焦',
+            desc: '120° 上下斜侧路 + 独立入口/出口圆孔直径（Ø500/Ø600/Ø800 μm）',
+            specs: ['120° 斜侧路', 'Ø500/600/800 μm'],
+            ready: true,
+            design: SHEATH_FLOW_MODULAR_DESIGN,
+          },
+          ...STANDARD_CHIP_TEMPLATES,
+        ]}
+      />
 
       {toast && <div className="toast fade-in">{toast}</div>}
     </div>

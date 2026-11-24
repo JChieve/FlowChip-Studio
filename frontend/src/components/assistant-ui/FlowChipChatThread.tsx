@@ -17,9 +17,9 @@ import {
   Check,
   Copy,
   Cpu,
-  Pause,
   Sliders,
   Sparkles,
+  Square,
 } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -55,10 +55,12 @@ export interface FlowChipChatThreadProps {
   liveUserMessage: string;
   formDesign: Design;
   actionBusy: boolean;
+  cancelling?: boolean;
   simConverged: boolean;
   liveMetrics?: SimulationMetrics;
   designToParamRows: (design: Design, isAiProposal?: boolean) => ParamRow[];
   onSendPrompt: (promptText: string) => Promise<void> | void;
+  onCancelRun?: () => Promise<void> | void;
   onLiveDecision: (decision: 'approve' | 'reject') => void;
   onEditParams: () => void;
   onOpenManualDesign: () => void;
@@ -83,12 +85,14 @@ interface LiveExtrasContextValue {
   liveTools: ToolProgressItem[];
   formDesign: Design;
   actionBusy: boolean;
+  cancelling: boolean;
   isRunning: boolean;
   simConverged: boolean;
   liveMetrics?: SimulationMetrics;
   clarificationQuestions: ClarificationItem[] | null;
   designToParamRows: (design: Design, isAiProposal?: boolean) => ParamRow[];
   onSendPrompt: (promptText: string) => Promise<void> | void;
+  onCancelRun?: () => Promise<void> | void;
   onLiveDecision: (decision: 'approve' | 'reject') => void;
   onEditParams: () => void;
   onOpenManualDesign: () => void;
@@ -143,6 +147,9 @@ const LiveRunExtras: React.FC = () => {
     onEditParams,
   } = ctx;
 
+  const isCancelled =
+    liveRun.status === 'cancelled' || liveRun.error === 'USER_CANCELLED';
+
   return (
     <div className="mt-3 flex flex-col gap-3">
       {clarificationQuestions && (
@@ -163,13 +170,17 @@ const LiveRunExtras: React.FC = () => {
           status={
             liveRun.status === 'awaiting_confirmation'
               ? 'awaiting'
-              : liveRun.status === 'rejected'
+              : liveRun.status === 'rejected' || liveRun.status === 'cancelled'
               ? 'rejected'
               : 'confirmed'
           }
           rows={designToParamRows(liveRun.pending?.parameters || formDesign, false)}
           decidedText={
-            liveRun.status === 'rejected' ? '已拒绝该方案' : '已确认并进入工程队列'
+            liveRun.status === 'cancelled'
+              ? '任务已手动停止'
+              : liveRun.status === 'rejected'
+              ? '已拒绝该方案'
+              : '已确认并进入工程队列'
           }
           busy={actionBusy}
           onApprove={() => onLiveDecision('approve')}
@@ -180,7 +191,7 @@ const LiveRunExtras: React.FC = () => {
 
       <ToolCallList items={liveTools} />
 
-      {liveRun.error && (
+      {liveRun.error && !isCancelled && (
         <Banner
           status="error"
           container="card"
@@ -336,13 +347,18 @@ const ThreadComposer: React.FC = () => {
   if (!ctx) return null;
 
   const {
+    liveRun,
     isRunning,
+    cancelling,
+    onCancelRun,
     onOpenManualDesign,
     modelConfigs,
     selectedModelConfigId,
     onSelectModelConfig,
     onOpenModelSettings,
   } = ctx;
+
+  const canStop = Boolean(onCancelRun && liveRun && !cancelling);
 
   return (
     <ComposerPrimitive.Root className="mx-auto w-full max-w-[var(--chat-max)] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-md)] transition-colors focus-within:border-[var(--accent)]">
@@ -393,12 +409,15 @@ const ThreadComposer: React.FC = () => {
           {isRunning ? (
             <button
               type="button"
-              disabled
-              aria-label="模型正在生成中"
-              className="flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-3)] opacity-75"
-              title="模型正在生成中，请稍候…"
+              disabled={!canStop}
+              onClick={() => {
+                if (canStop) void onCancelRun?.();
+              }}
+              aria-label={cancelling ? '正在停止任务' : '停止当前任务'}
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-0 bg-[var(--primary)] text-[var(--text-inverse)] transition-opacity hover:bg-[var(--primary-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              title={cancelling ? '正在停止…' : '停止当前任务'}
             >
-              <Pause className="h-4 w-4" />
+              <Square className="h-3.5 w-3.5 fill-current" />
             </button>
           ) : (
             <ComposerPrimitive.Send asChild>
@@ -426,10 +445,12 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
     liveUserMessage,
     formDesign,
     actionBusy,
+    cancelling = false,
     simConverged,
     liveMetrics,
     designToParamRows,
     onSendPrompt,
+    onCancelRun,
     onLiveDecision,
     onEditParams,
     onOpenManualDesign,
@@ -465,6 +486,14 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
             createdAt,
             status: { type: 'complete', reason: 'stop' },
           });
+        } else if (r.status === 'cancelled') {
+          list.push({
+            id: `run-${r.id}-assistant`,
+            role: 'assistant',
+            text: '已停止当前任务。',
+            createdAt,
+            status: { type: 'complete', reason: 'stop' },
+          });
         }
       }
 
@@ -477,6 +506,8 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
         liveRun.answer ||
         (liveRun.status === 'queued' || liveRun.status === 'parsing'
           ? '正在解析设计需求并校验拓扑约束…'
+          : liveRun.status === 'cancelled'
+          ? '已停止当前任务，可在下方继续修改需求或重新发送。'
           : liveRun.status === 'rejected'
           ? '该参数方案已被拒绝，可在下方重新描述需求。'
           : liveRun.pending
@@ -548,6 +579,11 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
     messages,
     convertMessage,
     onNew,
+    onCancel: async () => {
+      if (onCancelRun) {
+        await onCancelRun();
+      }
+    },
   });
 
   const extrasValue = useMemo<LiveExtrasContextValue>(
@@ -557,12 +593,14 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       liveTools,
       formDesign,
       actionBusy,
+      cancelling,
       isRunning,
       simConverged,
       liveMetrics,
       clarificationQuestions,
       designToParamRows,
       onSendPrompt,
+      onCancelRun,
       onLiveDecision,
       onEditParams,
       onOpenManualDesign,
@@ -577,12 +615,14 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       liveTools,
       formDesign,
       actionBusy,
+      cancelling,
       isRunning,
       simConverged,
       liveMetrics,
       clarificationQuestions,
       designToParamRows,
       onSendPrompt,
+      onCancelRun,
       onLiveDecision,
       onEditParams,
       onOpenManualDesign,

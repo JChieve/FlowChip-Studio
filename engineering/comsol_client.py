@@ -202,6 +202,9 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
     inputs = _read_job_inputs(directory)
     task_id = uid()
     with db(write=True) as conn:
+        job_row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if job_row is not None and job_row["state"] == "cancelled":
+            raise RuntimeError("USER_CANCELLED")
         conn.execute(
             """INSERT INTO compute_tasks(id, job_id, status, template_version, payload, created_at)
                VALUES(?, ?, 'queued', ?, ?, ?)""",
@@ -215,8 +218,17 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
                 "SELECT status, result, error FROM compute_tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
+            job_row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
             raise RuntimeError("Compute relay task disappeared")
+        if row["status"] == "cancelled" or (job_row is not None and job_row["state"] == "cancelled"):
+            with db(write=True) as conn:
+                conn.execute(
+                    "UPDATE compute_tasks SET status='cancelled', error='USER_CANCELLED', finished_at=? "
+                    "WHERE id=? AND status IN ('queued','running')",
+                    (now(), task_id),
+                )
+            raise RuntimeError("USER_CANCELLED")
         if row["status"] == "succeeded":
             result = json.loads(row["result"])
             return validate_solver_result(result, template_version)
@@ -252,6 +264,6 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
         try:
             return asyncio.run(_call_local_mcp(directory, template_version, timeout))
         except TimeoutError as exc:
-            raise subprocess.TimeoutExpired(cmd="comsol_mcp", timeout=timeout) from exc
+            raise subprocess.TimeoutExpired(cmd=url if mode == "mcp_http" else "comsol_mcp", timeout=timeout) from exc
 
     raise RuntimeError("SOLVER_NOT_CONFIGURED")

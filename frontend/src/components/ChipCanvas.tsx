@@ -168,6 +168,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const isModular = chipTypeStr === 'modular';
   const isBlocks = chipTypeStr === 'blocks';
   const isCustomLayout = isModular || isBlocks;
+  const simDimension = design.simulation?.dimension || '3D';
 
   const g = design.geometry;
   const cw = g.continuous_channel_width || 100;
@@ -408,7 +409,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         const dotOffset = 7.5;
         const textStartOffset = 13.5;
 
-        // 优先使用真实渲染字宽，放不下时自动小幅缩字号自适应
         const measuredW = measuredWidths[port.name];
         const baseEstW = estimateTextWidth(label, 11);
         const rightRoom = 594 - (px + rPx + 10);
@@ -456,7 +456,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
             let score = tier * 24 + (Math.abs(deg) / 180) * 26;
 
-            // 出口胶囊左缘必须留在圆孔右侧外侧，绝不往左拽压住圆孔
             if (isOutlet && lx - hw < px + rPx + 6) {
               score += 6000;
             }
@@ -514,7 +513,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           }
         }
 
-        // 出口允许靠右贴近安全边，但绝不向左拽回压圆孔
         const minAllowedX = isOutlet ? px + rPx + hw + 6 : hw + 10;
         const maxAllowedX = 596 - hw;
         const finalX =
@@ -908,6 +906,38 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     );
   };
 
+  if (mode === 'simulation' && !simConverged) {
+    return (
+      <div
+        className="canvas canvas-sim"
+        style={{
+          minHeight: 148,
+          height: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'center',
+          gap: 8,
+          padding: '16px 18px',
+        }}
+      >
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="badge badge-warning">
+            <span className="dot"></span>
+            {simStatusText || '尚未完成求解验证'}
+          </span>
+          <span className="mono text-[11.5px] text-[var(--text-3)]">
+            {simDimension} · {versionLabel}
+          </span>
+        </div>
+        <div className="text-[12.5px] leading-relaxed text-[var(--text-2)]">
+          {simStatusText?.includes('SOLVER_TIMEOUT')
+            ? '求解超时：请确认本地 COMSOL 算力机 Relay 在线；如结构较复杂，建议优先使用 2D 模式或调低网格精度后重试。'
+            : '当前无已收敛的云图结果；可在下方调整参数并点击「启动 COMSOL 仿真」，或直接在左侧对话提出仿真需求。'}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`canvas ${mode === 'simulation' ? 'canvas-sim' : ''} ${panMode ? 'panning' : ''}`}
@@ -929,22 +959,17 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </>
         ) : (
           <>
-            {simConverged ? (
-              <span className="badge badge-success">
-                <span className="dot"></span>已收敛
-              </span>
-            ) : (
-              <span className="badge badge-warning">
-                <span className="dot"></span>
-                {simStatusText || '未收敛 / 待验证'}
-              </span>
-            )}
+            <span className="badge badge-success">
+              <span className="dot"></span>已收敛
+            </span>
             <span className="badge">
               {simField === 'velocity'
-                ? `速度幅值 · z = ${Math.round(h / 2)} μm`
+                ? simDimension === '2D'
+                  ? '速度幅值 · 2D 平面'
+                  : `速度幅值 · z = ${Math.round(h / 2)} μm`
                 : simField === 'pressure'
-                ? '压力分布 (Pa)'
-                : '流线分布'}
+                ? `压力分布 (Pa) · ${simDimension}`
+                : `流线分布 · ${simDimension}`}
             </span>
             {onChangeSimField && (
               <div style={{ display: 'inline-flex', gap: 4 }}>
@@ -982,7 +1007,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             inset: 0,
             display: 'grid',
             placeItems: 'center',
-            padding: 32,
+            padding: '20px 24px',
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})`,
           }}
         >
@@ -1019,7 +1044,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           ) : (
             <g>
               <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
-                {simConverged ? '仿真图片尚未加载' : simStatusText || '尚未运行仿真'}
+                仿真图片尚未加载
               </text>
             </g>
           )}

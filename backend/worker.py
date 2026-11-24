@@ -32,10 +32,33 @@ RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solut
            "streamlines.png": "image/png"}
 
 
+class _TaskCancelled(Exception):
+    """Internal control-flow signal when user cancels an active run or job."""
+
+
+def _is_cancelled_conn(conn, run_id: str, job_id: str | None = None) -> bool:
+    r = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+    if r is None or r["status"] == "cancelled":
+        return True
+    if job_id is not None:
+        j = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if j is None or j["state"] == "cancelled":
+            return True
+    return False
+
+
+def _is_cancelled(run_id: str, job_id: str | None = None) -> bool:
+    with db() as conn:
+        return _is_cancelled_conn(conn, run_id, job_id)
+
+
 def process_round(row):
     run_id = row["id"]
     try:
         with db() as conn:
+            if _is_cancelled_conn(conn, run_id):
+                LOG.info("Agent round %s cancelled before start", run_id)
+                return
             proj = conn.execute("SELECT name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
             parent = (
                 conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
@@ -57,6 +80,9 @@ def process_round(row):
             output = agent.graph.invoke({
                 "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
             })
+            if _is_cancelled(run_id):
+                LOG.info("Agent round %s cancelled after graph; skipping post-processing", run_id)
+                return
             if need_title:
                 try:
                     new_title = agent.summarize_title(row["message"], output.get("answer", ""))
@@ -73,6 +99,9 @@ def process_round(row):
                             run_id, type(val_exc).__name__, str(val_exc)[:500])
                 answer_text = agent._constraint_reply(agent._format_constraint_hint(val_exc))
         with db(write=True) as conn:
+            if _is_cancelled_conn(conn, run_id):
+                LOG.info("Agent round %s cancelled before commit; discarding output", run_id)
+                return
             if new_title:
                 conn.execute("UPDATE projects SET name=? WHERE id=?", (new_title, row["project_id"]))
             event(conn, run_id, "assistant.message", text=answer_text)
@@ -81,14 +110,17 @@ def process_round(row):
             set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
                     answer=answer_text, pending=encode(pending) if pending else None)
     except Exception as exc:
-            LOG.exception("Agent round %s crashed before error_code mapping", run_id)
-            code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
-                "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
-            } else llm.error_code(exc)
-            LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
-            with db(write=True) as conn:
-                set_run(conn, run_id, "failed", error=code)
-                event(conn, run_id, "run.error", code=code)
+        LOG.exception("Agent round %s crashed before error_code mapping", run_id)
+        code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
+            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
+        } else llm.error_code(exc)
+        LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
+        with db(write=True) as conn:
+            if _is_cancelled_conn(conn, run_id):
+                LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
+                return
+            set_run(conn, run_id, "failed", error=code)
+            event(conn, run_id, "run.error", code=code)
 
 
 async def mcp_build(job_id):
@@ -157,12 +189,16 @@ def process_job(job):
     output = {"geometry_id": None, "simulation_status": "not_requested"}
     try:
         with db() as conn:
+            if _is_cancelled_conn(conn, run_id, job_id):
+                raise _TaskCancelled()
             parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
                                                  (job["version_id"],)).fetchone()[0])
         asyncio.run(mcp_build(job_id))
         items = inspect_artifacts(directory, CAD | freecad_artifacts())
         output["geometry_id"] = job_id
         with db(write=True) as conn:
+            if _is_cancelled_conn(conn, run_id, job_id):
+                raise _TaskCancelled()
             register(conn, job, items)
             event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
             conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
@@ -173,12 +209,16 @@ def process_job(job):
                 raise RuntimeError("SOLVER_NOT_CONFIGURED")
             template = effective_template_version()
             with db(write=True) as conn:
+                if _is_cancelled_conn(conn, run_id, job_id):
+                    raise _TaskCancelled()
                 conn.execute("UPDATE jobs SET stage=?,template_version=? WHERE id=?", (stage, template, job_id))
                 event(conn, run_id, "tool.progress", tool=stage, state="running", job_id=job_id)
             if solver_mode == "executable":
                 result = solve(directory, template)
             else:
                 result = solve_with_comsol(job_id, directory, template)
+            if _is_cancelled(run_id, job_id):
+                raise _TaskCancelled()
             items = inspect_artifacts(directory, RESULTS)
             output.update(simulation_status="succeeded", result=result)
             try:
@@ -191,6 +231,8 @@ def process_job(job):
             except Exception as exc:
                 LOG.warning("Analysis for %s unavailable (%s)", job_id, type(exc).__name__)
             with db(write=True) as conn:
+                if _is_cancelled_conn(conn, run_id, job_id):
+                    raise _TaskCancelled()
                 register(conn, job, items)
                 conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
                              (now(), encode(output), job_id))
@@ -198,9 +240,13 @@ def process_job(job):
                 set_run(conn, run_id, "completed")
         else:
             with db(write=True) as conn:
+                if _is_cancelled_conn(conn, run_id, job_id):
+                    raise _TaskCancelled()
                 conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
                              (now(), encode(output), job_id))
                 set_run(conn, run_id, "completed")
+    except _TaskCancelled:
+        LOG.info("Job %s (run %s) cancelled; stopping execution", job_id, run_id)
     except Exception as exc:
         code = ("CAD_FAILED" if stage == "build_cad" else
                 "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
@@ -209,6 +255,9 @@ def process_job(job):
         if stage != "build_cad":
             output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"
         with db(write=True) as conn:
+            if _is_cancelled_conn(conn, run_id, job_id):
+                LOG.info("Job %s cancelled; suppressing failure %s", job_id, code)
+                return
             conn.execute("UPDATE jobs SET state='failed',stage=?,error=?,output=?,finished_at=? WHERE id=?",
                          (stage, code, encode(output), now(), job_id))
             event(conn, run_id, "tool.progress", tool=stage, state="failed", job_id=job_id, error=code)
@@ -226,7 +275,47 @@ def run_model_config(run_id):
         return llm.selected_config(conn, owner["owner"]) if owner else None
 
 
-def tick(mode="all"):
+def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id: str | None = None):
+    proc = subprocess.Popen([sys.executable, "-m", "backend.worker", flag, resource_id])
+    try:
+        while proc.poll() is None:
+            if _is_cancelled(run_id, job_id):
+                LOG.info("Terminating cancelled task %s=%s (pid=%s)", flag, resource_id, proc.pid)
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                return
+            time.sleep(0.3)
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+        raise
+
+    if proc.returncode != 0:
+        LOG.warning("Subprocess %s=%s exited abnormally (code=%s)", flag, resource_id, proc.returncode)
+        with db(write=True) as conn:
+            if _is_cancelled_conn(conn, run_id, job_id):
+                return
+            if job_id is not None:
+                cur = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+                if cur and cur["state"] == "running":
+                    conn.execute(
+                        "UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
+                        (now(), job_id),
+                    )
+                    set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
+                    event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
+            else:
+                cur = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                if cur and cur["status"] == "parsing":
+                    set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
+                    event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
+
+
+def tick(mode="all", *, use_subprocess: bool = False):
     if mode not in MODES:
         raise ValueError(f"Unsupported worker mode: {mode}")
     with db(write=True) as conn:
@@ -244,9 +333,15 @@ def tick(mode="all"):
         else:
             return False
     if job:
-        process_job(job)
+        if use_subprocess:
+            _run_cancellable_subprocess("--exec-job", job["id"], job["run_id"], job["id"])
+        else:
+            process_job(job)
     else:
-        process_round(row)
+        if use_subprocess:
+            _run_cancellable_subprocess("--exec-run", row["id"], row["id"])
+        else:
+            process_round(row)
     return True
 
 
@@ -281,14 +376,27 @@ def run_worker(mode="all"):
         recover(mode)
         LOG.info("Worker started in mode=%s", mode)
         while True:
-            if not tick(mode):
+            if not tick(mode, use_subprocess=True):
                 time.sleep(.5)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=MODES, default="all")
+    parser.add_argument("--exec-run", dest="exec_run", default=None)
+    parser.add_argument("--exec-job", dest="exec_job", default=None)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    init()
-    run_worker(args.mode)
+    if args.exec_run:
+        with db() as conn:
+            row = conn.execute("SELECT * FROM runs WHERE id=?", (args.exec_run,)).fetchone()
+        if row:
+            process_round(row)
+    elif args.exec_job:
+        with db() as conn:
+            job = conn.execute("SELECT * FROM jobs WHERE id=?", (args.exec_job,)).fetchone()
+        if job:
+            process_job(job)
+    else:
+        init()
+        run_worker(args.mode)

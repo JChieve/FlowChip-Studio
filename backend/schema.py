@@ -462,6 +462,7 @@ class Simulation(Strict):
     outlet_pressure_pa: float = Field(ge=-1e7, le=1e7, allow_inf_nan=False)
     inlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
     outlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
+    dimension: Literal["2D", "3D"] = "2D"
     mesh_level: int | None = Field(default=None, ge=1, le=9)
     single_unit_only: bool | None = None
 

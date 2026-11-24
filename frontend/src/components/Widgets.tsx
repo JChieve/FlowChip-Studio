@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Download,
   Cpu,
+  Square,
 } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -199,6 +200,7 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
         const isRunning = item.state === 'running' || item.state === 'queued';
         const isOk = item.state === 'completed';
         const isFail = item.state === 'failed';
+        const isCancelled = item.state === 'cancelled';
         return (
           <Card key={item.id} padding={0} className="tool fade-in overflow-hidden">
             <div className="tool-head">
@@ -227,6 +229,13 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
                       : '运行中'}
                   </span>
                 </span>
+              )}
+              {isCancelled && (
+                <Badge
+                  variant="neutral"
+                  icon={<Square className="h-2.5 w-2.5 fill-current" />}
+                  label="已停止"
+                />
               )}
               {isFail && (
                 <Badge
@@ -257,7 +266,7 @@ export const ToolCallList: React.FC<{ items: ToolProgressItem[] }> = ({ items })
 export const ParamTableCard: React.FC<{
   title?: string;
   versionBadge?: string;
-  status: 'awaiting' | 'confirmed' | 'rejected';
+  status: 'awaiting' | 'confirmed' | 'rejected' | 'cancelled';
   rows: ParamRow[];
   decidedText?: string;
   onApprove?: () => void;
@@ -275,6 +284,9 @@ export const ParamTableCard: React.FC<{
   onEditParams,
   busy = false,
 }) => {
+  const isStopped =
+    status === 'cancelled' || (status === 'rejected' && Boolean(decidedText?.includes('停止')));
+
   return (
     <Card padding={0} elevation="low" className="card overflow-hidden">
       <div className="card-head">
@@ -290,7 +302,11 @@ export const ParamTableCard: React.FC<{
         {status === 'awaiting' && (
           <Badge variant="warning" label={`待确认 · ${versionBadge}`} />
         )}
-        {status === 'rejected' && <Badge variant="neutral" label="已拒绝" />}
+        {isStopped ? (
+          <Badge variant="neutral" label="已停止" />
+        ) : (
+          status === 'rejected' && <Badge variant="neutral" label="已拒绝" />
+        )}
       </div>
       <table className="ptable">
         <tbody>
@@ -342,7 +358,7 @@ export const ParamTableCard: React.FC<{
           </div>
         ) : (
           <span className="decided">
-            <Check className="icon icon-sm" />
+            {isStopped ? <Square className="icon icon-sm" /> : <Check className="icon icon-sm" />}
             {decidedText || '已确认'}
           </span>
         )}
