@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import re
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -949,11 +950,12 @@ def explain_results(parameters, metrics):
 def summarize_title(message: str, answer: str = "") -> str:
     response = model().invoke([
         SystemMessage(
-            content="你是微流控芯片设计助手。请根据用户的设计需求，提炼一个简短准确的中文项目标题"
-                    "（6到14个字，例如“10μm细胞挤压微流控通道”、“T型液滴生成芯片”）。"
-                    "只输出标题文本本身，不要引号、句号或任何多余解释。"
+            content="你是微流控芯片设计助手。请根据用户的芯片构型或核心用途，提炼简短准确的中文项目名称"
+                    "（6到14个字，例如“T型液滴生成芯片”、“双入口混合芯片”、“挤压碰撞分流芯片”）。"
+                    "只输出芯片或项目短名，不要拼接“仿真”“待确认”“运行”“设计”等流程状态词，不要引号、句号或多余解释。"
         ),
         HumanMessage(content=encode({"request": message[:1000], "assistant_reply": answer[:500]})),
     ])
     title = response.text.strip().strip('"\'“”《》。，、：: ')
-    return title[:24] if title else ""
+    title = re.sub(r"(仿真|待确认|运行中|已确认|提交|设计)$", "", title).strip()
+    return title[:18] if title else ""

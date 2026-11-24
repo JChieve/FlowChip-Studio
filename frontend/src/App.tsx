@@ -1030,7 +1030,7 @@ export const App: React.FC = () => {
         minute: '2-digit',
         second: '2-digit',
       });
-      const created = await createProject(`新建设计 ${timeLabel}`);
+      const created = await createProject(`新建芯片 ${timeLabel}`);
       activeProjectIdRef.current = created.id;
       clearWorkspace();
       setProjects((prev) => [created, ...prev]);
@@ -1461,7 +1461,7 @@ export const App: React.FC = () => {
     if (!forceNew && activeProjectId && projects.some((p) => p.id === activeProjectId)) {
       return activeProjectId;
     }
-    const name = preferredName?.slice(0, 60) || '微流控芯片设计项目';
+    const name = preferredName?.slice(0, 60) || '微流控芯片项目';
     const created = await createProject(name);
     activeProjectIdRef.current = created.id;
     setProjects((prev) => [created, ...prev]);
@@ -1557,7 +1557,7 @@ export const App: React.FC = () => {
           clearWorkspace();
         }
         setLiveUserMessage(clean);
-        const pid = await ensureBackendProject('未命名芯片设计', forceNewProject);
+        const pid = await ensureBackendProject('微流控芯片', forceNewProject);
         const isSameProject = !forceNewProject && activeProjectId === pid;
         setLiveTools([]);
         setLiveArtifacts([]);
@@ -1616,7 +1616,7 @@ export const App: React.FC = () => {
       const manualLabel = `参数化建模：${designToSubmit.chip_type}`;
       setLiveUserMessage(manualLabel);
       try {
-        const pid = await ensureBackendProject(`${designToSubmit.chip_type} 参数化设计`);
+        const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
         activeProjectIdRef.current = pid;
         setLiveTools([]);
         setLiveArtifacts([]);
@@ -1766,7 +1766,7 @@ export const App: React.FC = () => {
     const simLabel = `COMSOL ${simDim} 仿真：${designToSubmit.chip_type}`;
     setLiveUserMessage(simLabel);
     try {
-      const pid = await ensureBackendProject(`${designToSubmit.chip_type} COMSOL 仿真`);
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
       activeProjectIdRef.current = pid;
       setLiveTools([]);
       setLiveArtifacts([]);
@@ -1854,7 +1854,7 @@ export const App: React.FC = () => {
     const rollbackLabel = `回退至 v${versionNumber}（${designToSubmit.chip_type}）`;
     setLiveUserMessage(rollbackLabel);
     try {
-      const pid = await ensureBackendProject(`${designToSubmit.chip_type} 版本回退`);
+      const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
       activeProjectIdRef.current = pid;
       setLiveTools([]);
       setLiveArtifacts([]);
@@ -3549,7 +3549,7 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* 2. 仿真结果 Tab */}
+                {/* 2. 仿真结果 Tab：云图 -> 关键指标 -> 仿真控制 */}
                 {activeTab === 'sim' && (
                   <div className="pane scroll">
                     {projectSwitching ? (
@@ -3561,18 +3561,58 @@ export const App: React.FC = () => {
                         </div>
                       </div>
                     ) : (
-                    <ChipCanvas
-                      mode="simulation"
-                      design={formDesign}
-                      previewData={activePreviewData}
-                      versionLabel={versionLabel}
-                      simConverged={simConverged}
-                      simStatusText={simStatusText}
-                      simField={simField}
-                      onChangeSimField={setSimField}
-                      simImageUrls={simImageUrls}
-                    />
+                      <ChipCanvas
+                        mode="simulation"
+                        design={formDesign}
+                        previewData={activePreviewData}
+                        versionLabel={versionLabel}
+                        simConverged={simConverged}
+                        simStatusText={simStatusText}
+                        simField={simField}
+                        onChangeSimField={setSimField}
+                        simImageUrls={simImageUrls}
+                      />
                     )}
+
+                    {/* 关键指标前置 */}
+                    <div className="pane-section">
+                      <div className="pane-section-title">
+                        <span>关键指标</span>
+                        <span className="mono subtle">
+                          {liveJob?.id ? `任务 ${liveJob.id.slice(0, 8)}` : '暂无任务'}
+                        </span>
+                      </div>
+                      {simConverged ? (
+                        <div className="metrics">
+                          <div className="metric">
+                            <div className="im-k">最大流速</div>
+                            <div className="im-v">
+                              {displayMaxVelMmS}
+                              <small>mm/s</small>
+                            </div>
+                          </div>
+                          <div className="metric">
+                            <div className="im-k">压降</div>
+                            <div className="im-v">
+                              {displayPressureDropPa}
+                              <small>Pa</small>
+                            </div>
+                          </div>
+                          <div className="metric">
+                            <div className="im-k">流量守恒误差</div>
+                            <div className="im-v">
+                              {displayMassErrPct}
+                              <small>%</small>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <Card variant="muted" padding={3} className="rounded-xl text-[13px] text-[var(--text-2)]">
+                          {simStatusText ||
+                            '当前作业未执行或未完成 COMSOL 实际求解验证，严格遵循需求 5.2 不展示未验证的模拟数值。'}
+                        </Card>
+                      )}
+                    </div>
 
                     {/* COMSOL 仿真控制台 */}
                     <div className="pane-section">
@@ -3832,45 +3872,6 @@ export const App: React.FC = () => {
                             />
                           </div>
                         </div>
-                      )}
-                    </div>
-
-                    <div className="pane-section">
-                      <div className="pane-section-title">
-                        <span>关键指标</span>
-                        <span className="mono subtle">
-                          {liveJob?.id ? `job_${liveJob.id.slice(0, 8)}` : '暂无任务'}
-                        </span>
-                      </div>
-                      {simConverged ? (
-                        <div className="metrics">
-                          <div className="metric">
-                            <div className="im-k">最大流速</div>
-                            <div className="im-v">
-                              {displayMaxVelMmS}
-                              <small>mm/s</small>
-                            </div>
-                          </div>
-                          <div className="metric">
-                            <div className="im-k">压降</div>
-                            <div className="im-v">
-                              {displayPressureDropPa}
-                              <small>Pa</small>
-                            </div>
-                          </div>
-                          <div className="metric">
-                            <div className="im-k">流量守恒误差</div>
-                            <div className="im-v">
-                              {displayMassErrPct}
-                              <small>%</small>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <Card variant="muted" padding={3} className="rounded-xl text-[13px] text-[var(--text-2)]">
-                          {simStatusText ||
-                            '当前作业未执行或未完成 COMSOL 实际求解验证，严格遵循需求 5.2 不展示未验证的模拟数值。'}
-                        </Card>
                       )}
                     </div>
                   </div>
