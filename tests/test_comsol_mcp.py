@@ -75,14 +75,14 @@ def test_generate_java_source_straight_and_t_junction(tmp_path):
         job_dir=tmp_path,
         parameters=SIM_DESIGN,
         ports=ports,
-        outline=[(p[0], p[1]) for p in outline],
+        shapes=[{"exterior": [(p[0], p[1]) for p in outline], "holes": []}],
         template_version=DEFAULT_TEMPLATE_VERSION,
         solver_version="COMSOL Multiphysics 6.4.0.293",
     )
     assert "public class FlowChipSim" in src
     assert 'model.component("comp1").physics().create("spf", "LaminarFlow", "geom1")' in src
     assert "sel_inlet_1" in src
-    assert "sel_outlet" in src
+    assert "sel_outlet_1" in src or "sel_outlet" in src
     assert "velocity.png" in src
     assert "pressure.png" in src
     assert "streamlines.png" in src
