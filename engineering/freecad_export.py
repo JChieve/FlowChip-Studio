@@ -17,6 +17,31 @@ def _signed_area(pts: list[tuple[float, float]]) -> float:
     return 0.5 * area2
 
 
+def _simplify_collinear(
+    pts: list[tuple[float, float]], tol_um: float = 0.002
+) -> list[tuple[float, float]]:
+    if len(pts) <= 3:
+        return pts
+    result: list[tuple[float, float]] = []
+    n = len(pts)
+    for i in range(n):
+        prev_pt = result[-1] if result else pts[(i - 1) % n]
+        curr_pt = pts[i]
+        next_pt = pts[(i + 1) % n]
+        vx, vy = next_pt[0] - prev_pt[0], next_pt[1] - prev_pt[1]
+        seg_len2 = vx * vx + vy * vy
+        if seg_len2 <= 1e-18:
+            continue
+        wx, wy = curr_pt[0] - prev_pt[0], curr_pt[1] - prev_pt[1]
+        dot = wx * vx + wy * vy
+        if 0.0 < dot < seg_len2:
+            cross = abs(wx * vy - wy * vx)
+            if cross <= tol_um * math.sqrt(seg_len2):
+                continue
+        result.append(curr_pt)
+    return result if len(result) >= 3 else pts
+
+
 def _clean_ring(
     points: list[list[float]], min_edge_um: float = 0.01, ccw: bool = True
 ) -> list[tuple[float, float]]:
@@ -31,6 +56,7 @@ def _clean_ring(
         and math.hypot(cleaned[0][0] - cleaned[-1][0], cleaned[0][1] - cleaned[-1][1]) < min_edge_um
     ):
         cleaned.pop()
+    cleaned = _simplify_collinear(cleaned)
     if len(cleaned) < 3:
         raise ValueError("Ring has fewer than 3 distinct vertices for FreeCAD extrusion")
     area = _signed_area(cleaned)
@@ -127,13 +153,15 @@ def export(directory: Path):
         raise ValueError("FreeCAD did not produce a valid multi-domain flow compound")
 
     doc = app.newDocument("FlowChip")
-    obj = doc.addObject("Part::Feature", "FlowDomain")
-    obj.Label = "Channel fluid domain"
-    obj.Shape = shape
-    doc.recompute()
-    doc.saveAs(str(directory / "geometry.FCStd"))
-    shape.exportStep(str(directory / "geometry.step"))
-    app.closeDocument(doc.Name)
+    try:
+        obj = doc.addObject("Part::Feature", "FlowDomain")
+        obj.Label = "Channel fluid domain"
+        obj.Shape = shape
+        doc.recompute()
+        doc.saveAs(str(directory / "geometry.FCStd"))
+        shape.exportStep(str(directory / "geometry.step"))
+    finally:
+        app.closeDocument(doc.Name)
 
 
 if __name__ == "__main__":

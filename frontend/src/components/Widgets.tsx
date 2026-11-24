@@ -39,7 +39,7 @@ export const LogoMark: React.FC<{ className?: string }> = ({ className }) => (
 const STAGES = ['需求解析', '参数确认', 'CAD 绘图', 'COMSOL 仿真', '分析优化'];
 
 export const PipelineStepper: React.FC<{
-  activeStageIndex: number; // 0..4
+  activeStageIndex: number; // 0..4, 5 means all stages completed
   hasError?: boolean;
 }> = ({ activeStageIndex, hasError = false }) => {
   return (
@@ -351,6 +351,7 @@ export const ParamTableCard: React.FC<{
                 variant="primary"
                 size="sm"
                 isLoading={busy}
+                isDisabled={busy}
                 label="确认并生成"
                 onClick={onApprove}
               />
@@ -372,14 +373,17 @@ export const FileRow: React.FC<{
   artifact: ArtifactItem & { desc?: string; extLabel?: string; category?: 'cad' | 'sim' | 'doc' };
   onDownload: (artifact: ArtifactItem) => void;
 }> = ({ artifact, onDownload }) => {
-  const ext =
-    artifact.extLabel ||
-    (artifact.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+  const rawExt = (artifact.name.split('.').pop() || 'FILE').toUpperCase();
+  const ext = artifact.extLabel || rawExt.slice(0, 4);
   const category =
     artifact.category ||
-    (ext === 'DXF' || ext === 'DWG' || ext === 'STEP'
+    (rawExt === 'DXF' ||
+    rawExt === 'DWG' ||
+    rawExt === 'STEP' ||
+    rawExt === 'STP' ||
+    rawExt === 'FCSTD'
       ? 'cad'
-      : ext === 'MPH' || ext === 'CSV' || ext === 'PNG'
+      : rawExt === 'MPH' || rawExt === 'CSV' || rawExt === 'PNG'
       ? 'sim'
       : 'doc');
   const sizeStr = artifact.size

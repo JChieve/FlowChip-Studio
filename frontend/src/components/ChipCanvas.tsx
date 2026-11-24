@@ -135,6 +135,30 @@ function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[
   return [];
 }
 
+function splitPatternSuffix(name: string): { base: string; patternSuffix: string } {
+  const match = name.match(/(_c\d+_r\d+|_c\d+|_r\d+)$/);
+  if (!match) return { base: name, patternSuffix: '' };
+  return {
+    base: name.slice(0, -match[1].length),
+    patternSuffix: match[1],
+  };
+}
+
+function isOutletPort(name: string): boolean {
+  const { base } = splitPatternSuffix(name);
+  return /^(?:w_)?(?:outlet|output|out|waste|collect|drain)(?:$|[_-]|\d)/i.test(base);
+}
+
+function extractGenericPortToken(base: string, role: 'inlet' | 'outlet'): string | null {
+  const re =
+    role === 'inlet'
+      ? /^(?:w_)?(?:inlet|input|in)(?:$|[_-](.+)|(\d+))$/i
+      : /^(?:w_)?(?:outlet|output|out)(?:$|[_-](.+)|(\d+))$/i;
+  const match = base.match(re);
+  if (!match) return null;
+  return match[1] ?? match[2] ?? '';
+}
+
 export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   mode,
   design,
@@ -168,7 +192,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const isModular = chipTypeStr === 'modular';
   const isBlocks = chipTypeStr === 'blocks';
   const isCustomLayout = isModular || isBlocks;
-  const simDimension = design.simulation?.dimension || '3D';
+  const simDimension = design.simulation?.dimension || '2D';
 
   const g = design.geometry;
   const cw = g.continuous_channel_width || 100;
@@ -183,6 +207,15 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   const serverShapes = normalizePreviewShapes(previewData);
   const hasServerShapes = serverShapes.length > 0;
+  const allPreviewPorts = previewData?.ports ?? [];
+  const hasZeroBasedInlet = allPreviewPorts.some((p) => {
+    const { base } = splitPatternSuffix(p.name);
+    return extractGenericPortToken(base, 'inlet') === '0';
+  });
+  const hasZeroBasedOutlet = allPreviewPorts.some((p) => {
+    const { base } = splitPatternSuffix(p.name);
+    return extractGenericPortToken(base, 'outlet') === '0';
+  });
 
   useLayoutEffect(() => {
     const next: Record<string, number> = {};
@@ -257,24 +290,44 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   };
 
   const getPortLabel = (name: string) => {
-    if (name === 'inlet_1') {
-      return design.chip_type === 'T_junction' ? '入口 A · 连续相' : '入口 1';
+    const { base, patternSuffix } = splitPatternSuffix(name);
+    const suffixTag = patternSuffix ? ` ${patternSuffix.slice(1)}` : '';
+
+    if (base === 'inlet_1' && design.chip_type === 'T_junction') {
+      return `入口 A · 连续相${suffixTag}`;
     }
-    if (name === 'inlet_2') {
-      return design.chip_type === 'T_junction' ? '入口 B · 分散相' : '入口 2';
+    if (base === 'inlet_2' && design.chip_type === 'T_junction') {
+      return `入口 B · 分散相${suffixTag}`;
     }
-    if (name.startsWith('inlet_')) {
-      return `入口 ${name.slice('inlet_'.length)}`;
+
+    const inToken = extractGenericPortToken(base, 'inlet');
+    if (inToken !== null) {
+      if (inToken === '') return `入口${suffixTag}`;
+      if (/^\d+$/.test(inToken)) {
+        const num = Number(inToken) + (hasZeroBasedInlet ? 1 : 0);
+        return `入口 ${num}${suffixTag}`;
+      }
+      if (/^[a-z]$/i.test(inToken)) {
+        const num = inToken.toLowerCase().charCodeAt(0) - 96;
+        return `入口 ${num}${suffixTag}`;
+      }
+      return `入口 ${inToken}${suffixTag}`;
     }
-    if (name.startsWith('inlet')) {
-      return '入口';
+
+    const outToken = extractGenericPortToken(base, 'outlet');
+    if (outToken !== null) {
+      if (outToken === '') return `出口${suffixTag}`;
+      if (/^\d+$/.test(outToken)) {
+        const num = Number(outToken) + (hasZeroBasedOutlet ? 1 : 0);
+        return `出口 ${num}${suffixTag}`;
+      }
+      if (/^[a-z]$/i.test(outToken)) {
+        const num = outToken.toLowerCase().charCodeAt(0) - 96;
+        return `出口 ${num}${suffixTag}`;
+      }
+      return `出口 ${outToken}${suffixTag}`;
     }
-    if (name === 'outlet') {
-      return '出口';
-    }
-    if (name.startsWith('outlet_')) {
-      return `出口 ${name.slice('outlet_'.length)}`;
-    }
+
     return name;
   };
 
@@ -405,7 +458,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         const label = port.port_diameter_um
           ? `${baseLabel} Ø${port.port_diameter_um}`
           : baseLabel;
-        const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+        const isOutlet = isOutletPort(port.name);
         const dotOffset = 7.5;
         const textStartOffset = 13.5;
 
@@ -726,7 +779,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               const tip = port.port_diameter_um
                 ? `${baseLabel} · Ø${port.port_diameter_um} μm`
                 : baseLabel;
-              const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+              const isOutlet = isOutletPort(port.name);
               const accent = isOutlet ? 'var(--warning)' : 'var(--accent)';
               return (
                 <circle

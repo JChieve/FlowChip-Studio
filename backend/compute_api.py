@@ -86,7 +86,13 @@ def register_compute_routes(app: FastAPI) -> None:
         ts = now()
         with db(write=True) as conn:
             row = conn.execute(
-                "SELECT * FROM compute_tasks WHERE status='queued' ORDER BY created_at LIMIT 1"
+                """SELECT ct.* FROM compute_tasks ct
+                   LEFT JOIN jobs j ON j.id = ct.job_id
+                   LEFT JOIN runs r ON r.id = j.run_id
+                   WHERE ct.status='queued'
+                     AND (j.state IS NULL OR j.state NOT IN ('cancelled', 'failed', 'succeeded'))
+                     AND (r.status IS NULL OR r.status NOT IN ('cancelled', 'failed', 'rejected'))
+                   ORDER BY ct.created_at LIMIT 1""",
             ).fetchone()
             if row is None:
                 return Response(status_code=204)
@@ -116,7 +122,11 @@ def register_compute_routes(app: FastAPI) -> None:
         if row["worker_node"] != body.node_id:
             raise HTTPException(403, "Task is owned by a different compute node")
 
-        job_dir = (root() / "jobs" / row["job_id"]).resolve()
+        jobs_root = (root() / "jobs").resolve()
+        job_dir = (jobs_root / row["job_id"]).resolve()
+        if not job_dir.is_relative_to(jobs_root):
+            raise HTTPException(400, "Invalid job directory")
+
         if body.status == "succeeded":
             if not body.result:
                 raise HTTPException(422, "Missing result payload for succeeded task")

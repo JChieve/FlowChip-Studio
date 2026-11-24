@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +73,6 @@ def solver_capabilities(conn=None) -> dict[str, Any]:
 
 
 def _filter_online_nodes(rows) -> list[dict[str, Any]]:
-    from datetime import datetime, timezone
-
     cutoff = datetime.now(timezone.utc).timestamp() - RELAY_HEARTBEAT_TTL_SECONDS
     online: list[dict[str, Any]] = []
     for row in rows:
@@ -230,7 +229,14 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
                 )
             raise RuntimeError("USER_CANCELLED")
         if row["status"] == "succeeded":
-            result = json.loads(row["result"])
+            raw_result = json.loads(row["result"])
+            if isinstance(raw_result, dict) and isinstance(raw_result.get("result"), dict):
+                artifacts_b64 = raw_result.get("artifacts_b64") or {}
+                if isinstance(artifacts_b64, dict) and artifacts_b64:
+                    write_artifacts_b64(directory, artifacts_b64)
+                result = raw_result["result"]
+            else:
+                result = raw_result
             return validate_solver_result(result, template_version)
         if row["status"] == "failed":
             raise RuntimeError(row["error"] or "Remote COMSOL compute failed")
@@ -247,7 +253,7 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
 def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> dict[str, Any]:
     """Dispatch simulation to the configured COMSOL MCP or Remote Compute Relay backend."""
     mode = active_solver_mode()
-    timeout = int(os.getenv("FLOWCHIP_SOLVER_TIMEOUT", "1800"))
+    timeout = int((os.getenv("FLOWCHIP_SOLVER_TIMEOUT") or "").strip() or "1800")
 
     if mode == "mcp_http":
         url = os.environ["FLOWCHIP_COMSOL_MCP_URL"].strip()
@@ -264,6 +270,6 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
         try:
             return asyncio.run(_call_local_mcp(directory, template_version, timeout))
         except TimeoutError as exc:
-            raise subprocess.TimeoutExpired(cmd=url if mode == "mcp_http" else "comsol_mcp", timeout=timeout) from exc
+            raise subprocess.TimeoutExpired(cmd="comsol_mcp", timeout=timeout) from exc
 
     raise RuntimeError("SOLVER_NOT_CONFIGURED")

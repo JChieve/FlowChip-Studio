@@ -52,6 +52,28 @@ def _is_cancelled(run_id: str, job_id: str | None = None) -> bool:
         return _is_cancelled_conn(conn, run_id, job_id)
 
 
+def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Exception) -> str | None:
+    """Best-effort explanation via Agent so outer crashes don't only return a raw code."""
+    detail = f"{type(exc).__name__}: {str(exc)[:400]}".strip(": ")
+    try:
+        with llm.use_config(run_model_config(run_id), run_id):
+            res = agent.error_feedback({
+                "message": message,
+                "spec": None,
+                "error_info": {
+                    "kind": "llm_error",
+                    "stage": "任务执行",
+                    "code": code,
+                    "detail": detail,
+                },
+            })
+        text = (res or {}).get("answer", "") if isinstance(res, dict) else ""
+        return text.strip()[:6000] or None
+    except Exception as fb_exc:
+        LOG.warning("Outer error explanation for %s skipped (%s)", run_id, type(fb_exc).__name__)
+        return None
+
+
 def process_round(row):
     run_id = row["id"]
     try:
@@ -74,7 +96,14 @@ def process_round(row):
                    ORDER BY created_at DESC LIMIT 12""",
                 (row["project_id"], run_id, row["created_at"]),
             )][::-1]
-        need_title = bool(proj and (proj["name"].startswith("新建设计") or proj["name"].startswith("未命名")))
+        need_title = bool(
+            proj
+            and (
+                proj["name"].startswith("新建芯片")
+                or proj["name"].startswith("新建设计")
+                or proj["name"].startswith("未命名")
+            )
+        )
         new_title = ""
         with llm.use_config(run_model_config(run_id), row["thread_id"]):
             output = agent.graph.invoke({
@@ -115,23 +144,30 @@ def process_round(row):
             "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
         } else llm.error_code(exc)
         LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
+        explanation = _explain_outer_round_error(run_id, row["message"], code, exc)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
                 return
-            set_run(conn, run_id, "failed", error=code)
+            if explanation:
+                event(conn, run_id, "assistant.message", text=explanation)
+            set_run(conn, run_id, "failed", answer=explanation, error=code)
             event(conn, run_id, "run.error", code=code)
 
 
 async def mcp_build(job_id):
     server = StdioServerParameters(command=sys.executable, args=["-m", "engineering.server"],
                                    env={**os.environ, "FLOWCHIP_DATA": str(root())})
-    async with asyncio.timeout(60):
+    cad_timeout = max(30, int(os.getenv("FLOWCHIP_CAD_TIMEOUT", "180")))
+    async with asyncio.timeout(cad_timeout):
         async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool("build_cad", {"job_id": job_id})
             if result.isError or not result.structuredContent or result.structuredContent.get("geometry_id") != job_id:
-                raise RuntimeError("CAD_FAILED")
+                err_text = " ".join(
+                    getattr(item, "text", "") for item in (result.content or []) if getattr(item, "text", "")
+                ).strip()
+                raise RuntimeError(f"CAD_FAILED: {err_text}" if err_text else "CAD_FAILED")
 
 
 def inspect_artifacts(directory, files):
@@ -148,16 +184,35 @@ def inspect_artifacts(directory, files):
 
 def register(conn, job, items):
     for artifact_id, key, name, mime, size, digest in items:
-        conn.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)",
-                     (artifact_id, job["project_id"], job["id"], key, name, mime, size, digest))
+        existing = conn.execute(
+            "SELECT id FROM artifacts WHERE job_id=? AND name=?",
+            (job["id"], name),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE artifacts SET id=?, project_id=?, storage_key=?, media_type=?, size=?, sha256=? WHERE id=?",
+                (artifact_id, job["project_id"], key, mime, size, digest, existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?)",
+                (artifact_id, job["project_id"], job["id"], key, name, mime, size, digest),
+            )
         event(conn, job["run_id"], "artifact.ready", id=artifact_id, name=name, media_type=mime, job_id=job["id"])
+
+
+def _has_complete_cad_files(directory: Path, expected_cad: dict[str, str]) -> bool:
+    for name in expected_cad:
+        p = directory / name
+        if p.is_symlink() or not p.is_file() or p.stat().st_size <= 0:
+            return False
+    return True
 
 
 def solve(directory, version):
     executable = Path(os.environ["FLOWCHIP_SOLVER_EXECUTABLE"])
     if not executable.is_absolute() or not executable.is_file():
         raise ValueError("Solver runner must be a local executable with an absolute path")
-    # The installed runner is trusted infrastructure. Model keys and user tokens are not forwarded.
     env = {k: v for k, v in os.environ.items() if not k.startswith("FLOWCHIP_") and
            k not in {"DASHSCOPE_API_KEY", "OPENAI_API_KEY"}}
     with (directory / "solver.log").open("wb") as log:
@@ -185,7 +240,8 @@ def solve(directory, version):
 def process_job(job):
     run_id, job_id = job["run_id"], job["id"]
     directory = root() / "jobs" / job_id
-    stage = "build_cad"
+    expected_cad = CAD | freecad_artifacts()
+    stage = "submit_simulation" if job["stage"] == "submit_simulation" else "build_cad"
     output = {"geometry_id": None, "simulation_status": "not_requested"}
     try:
         with db() as conn:
@@ -193,16 +249,38 @@ def process_job(job):
                 raise _TaskCancelled()
             parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
                                                  (job["version_id"],)).fetchone()[0])
-        asyncio.run(mcp_build(job_id))
-        items = inspect_artifacts(directory, CAD | freecad_artifacts())
-        output["geometry_id"] = job_id
-        with db(write=True) as conn:
-            if _is_cancelled_conn(conn, run_id, job_id):
-                raise _TaskCancelled()
-            register(conn, job, items)
-            event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
-            conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
-        if parameters["simulation"]:
+        sim_spec = parameters.get("simulation")
+        reused_cad = (
+            bool(sim_spec)
+            and job["stage"] == "submit_simulation"
+            and _has_complete_cad_files(directory, expected_cad)
+        )
+        stage = "submit_simulation" if reused_cad else "build_cad"
+        if reused_cad:
+            items = inspect_artifacts(directory, expected_cad)
+            output["geometry_id"] = job_id
+            with db(write=True) as conn:
+                if _is_cancelled_conn(conn, run_id, job_id):
+                    raise _TaskCancelled()
+                register(conn, job, items)
+                conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
+        else:
+            stage = "build_cad"
+            if job["stage"] != "build_cad":
+                with db(write=True) as conn:
+                    if _is_cancelled_conn(conn, run_id, job_id):
+                        raise _TaskCancelled()
+                    conn.execute("UPDATE jobs SET stage='build_cad' WHERE id=?", (job_id,))
+            asyncio.run(mcp_build(job_id))
+            items = inspect_artifacts(directory, expected_cad)
+            output["geometry_id"] = job_id
+            with db(write=True) as conn:
+                if _is_cancelled_conn(conn, run_id, job_id):
+                    raise _TaskCancelled()
+                register(conn, job, items)
+                event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
+                conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
+        if sim_spec:
             stage = "submit_simulation"
             solver_mode = active_solver_mode()
             if not solver_mode:
@@ -251,7 +329,7 @@ def process_job(job):
         code = ("CAD_FAILED" if stage == "build_cad" else
                 "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
                 "SOLVER_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "SOLVER_FAILED")
-        LOG.warning("Job %s: %s (%s)", job_id, code, type(exc).__name__)
+        LOG.warning("Job %s: %s (%s: %s)", job_id, code, type(exc).__name__, str(exc)[:500])
         if stage != "build_cad":
             output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"
         with db(write=True) as conn:
@@ -324,8 +402,9 @@ def tick(mode="all", *, use_subprocess: bool = False):
         row = (conn.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
                if mode in ("all", "runs") else None)
         if job and (not row or job["created_at"] <= row["created_at"]):
+            start_tool = job["stage"] if job["stage"] == "submit_simulation" else "build_cad"
             conn.execute("UPDATE jobs SET state='running',started_at=? WHERE id=?", (now(), job["id"]))
-            event(conn, job["run_id"], "tool.progress", tool="build_cad", state="running", job_id=job["id"])
+            event(conn, job["run_id"], "tool.progress", tool=start_tool, state="running", job_id=job["id"])
             row = None
         elif row:
             set_run(conn, row["id"], "parsing")
@@ -355,7 +434,6 @@ def recover(mode="all"):
                 event(conn, run_id, "run.error", code="WORKER_INTERRUPTED")
         if mode in ("all", "jobs"):
             for job in conn.execute("SELECT * FROM jobs WHERE state='running'").fetchall():
-                # Do not replay an interrupted external solver or publish unverified outputs.
                 conn.execute("UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
                              (now(), job["id"]))
                 conn.execute(

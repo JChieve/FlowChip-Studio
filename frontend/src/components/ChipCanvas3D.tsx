@@ -59,6 +59,20 @@ function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[
   return [];
 }
 
+function splitPatternSuffix(name: string): { base: string; patternSuffix: string } {
+  const match = name.match(/(_c\d+_r\d+|_c\d+|_r\d+)$/);
+  if (!match) return { base: name, patternSuffix: '' };
+  return {
+    base: name.slice(0, -match[1].length),
+    patternSuffix: match[1],
+  };
+}
+
+function isOutletPort(name: string): boolean {
+  const { base } = splitPatternSuffix(name);
+  return /^(?:w_)?(?:outlet|output|out|waste|collect|drain)(?:$|[_-]|\d)/i.test(base);
+}
+
 export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
   design,
   previewData,
@@ -112,7 +126,9 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+    (roomEnv as unknown as { dispose?: () => void }).dispose?.();
     scene.environment = envTex;
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 100);
@@ -144,13 +160,19 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     accentPoint.position.set(0, 2.8, 0);
     scene.add(accentPoint);
 
-    const grid = new THREE.GridHelper(14, 28, 0x1e3a5f, 0x0f2238);
-    grid.position.y = -0.02;
-    scene.add(grid);
-
     const geometries: THREE.BufferGeometry[] = [];
     const materials: THREE.Material[] = [];
     const pulseRings: THREE.Mesh[] = [];
+
+    const grid = new THREE.GridHelper(14, 28, 0x1e3a5f, 0x0f2238);
+    grid.position.y = -0.02;
+    scene.add(grid);
+    geometries.push(grid.geometry);
+    if (Array.isArray(grid.material)) {
+      materials.push(...grid.material);
+    } else {
+      materials.push(grid.material);
+    }
 
     const serverShapes = normalizePreviewShapes(previewData);
 
@@ -406,7 +428,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
 
         const colStartY = hasRealReservoir ? glassBaseH + chHeight : glassBaseH;
         const colHeight = Math.max(0.04, glassBaseH + portHeight - colStartY);
-        const isOutlet = port.name === 'outlet' || port.name.startsWith('outlet_');
+        const isOutlet = isOutletPort(port.name);
         const colMat = isOutlet ? outletColMat : inletColMat;
         const ringMat = isOutlet ? outletRingMat : inletRingMat;
 

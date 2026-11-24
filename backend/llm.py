@@ -46,7 +46,10 @@ class ModelConfig(Strict):
     def validate_provider(self):
         if self.provider not in PROVIDERS:
             raise ValueError("Unsupported provider")
-        self.base_url = (self.base_url or PROVIDERS[self.provider][2] or "").rstrip("/")
+        base = (self.base_url or PROVIDERS[self.provider][2] or "").strip().rstrip("/")
+        if PROVIDERS[self.provider][1] == "anthropic" and base.endswith("/v1"):
+            base = base[:-3].rstrip("/")
+        self.base_url = base
         parsed = urlsplit(self.base_url)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or
                 parsed.username or parsed.password or parsed.query or parsed.fragment):
@@ -88,14 +91,16 @@ def public_config(row):
 
 
 def environment_config():
-    provider = os.getenv("FLOWCHIP_LLM_PROVIDER", "qwen").strip() or "qwen"
-    key = os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY")
+    provider = (os.getenv("FLOWCHIP_LLM_PROVIDER") or "").strip() or "qwen"
+    key = (os.getenv("FLOWCHIP_LLM_KEY") or os.getenv("DASHSCOPE_API_KEY") or "").strip()
     if not key and provider != "ollama":
         return None
+    model_name = (os.getenv("FLOWCHIP_LLM_MODEL") or "").strip() or "qwen-plus"
+    base_url = (os.getenv("FLOWCHIP_LLM_BASE_URL") or "").strip() or None
     return ModelConfig(
         name="Environment", provider=provider,
-        model=os.getenv("FLOWCHIP_LLM_MODEL", "qwen-plus"), api_key=key or "",
-        base_url=os.getenv("FLOWCHIP_LLM_BASE_URL"),
+        model=model_name, api_key=key,
+        base_url=base_url,
     ).private_dict()
 
 
@@ -155,9 +160,12 @@ def create_model(config=None):
     config = config or active_config.get() or environment_config()
     if not config:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
+    provider_info = PROVIDERS.get(config["provider"])
+    if not provider_info:
+        raise RuntimeError("MODEL_NOT_CONFIGURED")
     options = {key: config[key] for key in ("model", "base_url", "timeout", "max_retries", "max_tokens")}
-    min_timeout = float(os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT", "180"))
-    min_max_tokens = int(os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", "4096"))
+    min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
+    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "4096")
     options["timeout"] = max(float(options.get("timeout") or 0), min_timeout)
     options["max_tokens"] = max(int(options.get("max_tokens") or 0), min_max_tokens)
     options["api_key"] = config["api_key"] or "ollama"
@@ -166,7 +174,7 @@ def create_model(config=None):
     headers = provider_headers(config)
     if headers:
         options["default_headers"] = headers
-    if PROVIDERS[config["provider"]][1] == "anthropic":
+    if provider_info[1] == "anthropic":
         from langchain_anthropic import ChatAnthropic
         return ChatAnthropic(**options)
     return ChatOpenAI(**options)

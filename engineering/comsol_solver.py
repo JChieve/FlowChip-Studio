@@ -463,11 +463,11 @@ def _port_stub_spec_3d(port: dict[str, Any], channel_height: float) -> dict[str,
         width_est = float(port.get("area_um2", 0.0)) / max(channel_height, 1e-9)
         r_stub = max(2.0, 0.40 * width_est)
 
-    h_stub = max(5.0, min(channel_height, 0.5 * r_stub))
+    h_stub = max(channel_height * 0.5, min(channel_height * 2.0, 0.5 * r_stub))
     overlap = min(1.0, 0.1 * channel_height, 0.25 * h_stub)
     z0 = channel_height - overlap
     h_total = h_stub + overlap
-    z_top = channel_height + h_stub
+    z_top = z0 + h_total
 
     eps_xy = max(0.5, 0.05 * r_stub)
     eps_z = max(0.5, min(2.0, 0.15 * h_stub))
@@ -760,7 +760,7 @@ def _generate_java_2d(
     model.result().numerical().create("av_p_out_{idx}", "AvLine");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
-    model.result().numerical().create("q_out_{idx}", "IntLine");
+    model.result().numerical("av_p_out_{idx}").create("q_out_{idx}", "IntLine");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("q_out_{idx}").set("expr", new String[]{{"(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
 
@@ -826,6 +826,7 @@ public class FlowChipSim {{
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
     model.component("comp1").selection("sel_all_inlets").set("entitydim", 1);
+    model.component("comp1").selection("sel_all_inlets").set("inputdim", 1);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
@@ -1032,7 +1033,7 @@ def _generate_java_3d(
     model.result().numerical().create("av_p_out_{idx}", "AvSurface");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
-    model.result().numerical().create("q_out_{idx}", "IntSurface");
+    model.result().numerical("av_p_out_{idx}").create("q_out_{idx}", "IntSurface");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("q_out_{idx}").set("expr", new String[]{{"u*nx+v*ny+w*nz"}});""")
 
@@ -1106,6 +1107,7 @@ public class FlowChipSim {{
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
     model.component("comp1").selection("sel_all_inlets").set("entitydim", 2);
+    model.component("comp1").selection("sel_all_inlets").set("inputdim", 2);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
@@ -1167,9 +1169,7 @@ public class FlowChipSim {{
     model.result("pg_pres").feature("slc1").set("quickplane", "xy");
     model.result("pg_pres").feature("slc1").set("quickzmethod", "coord");
     model.result("pg_pres").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
-    model.result("pg_pres").run();
-
-    model.result().export().create("img_pres", "Image3D");
+    model.result().export("img_pres", "Image3D");
     model.result().export("img_pres").set("plotgroup", "pg_pres");
     model.result().export("img_pres").set("imagetype", "png");
     model.result().export("img_pres").set("width", 1200);
@@ -1365,7 +1365,8 @@ def run_comsol_job_dir(
         combined_log = "\n".join(log_chunks)
         parsed = _extract_result_from_log(combined_log)
         if parsed is None:
-            raise RuntimeError("COMSOL finished without emitting FLOWCHIP_RESULT_JSON")
+            tail = "\n".join(combined_log.splitlines()[-20:])
+            raise RuntimeError(f"COMSOL finished without emitting FLOWCHIP_RESULT_JSON:\n{tail}")
         _write_result_and_csv(job_dir, parsed)
 
     result = json.loads(result_path.read_text("utf-8"))

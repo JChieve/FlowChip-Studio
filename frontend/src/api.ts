@@ -212,9 +212,11 @@ export async function startAgentRun(
 export async function startDesignRun(
   projectId: string,
   design: Design,
-  idempotencyKey?: string
+  idempotencyKey?: string,
+  parentVersionId?: string | null
 ): Promise<RunSnapshot> {
-  return requestJson<RunSnapshot>(`/api/projects/${projectId}/design-runs`, {
+  const query = parentVersionId ? `?parent_version_id=${encodeURIComponent(parentVersionId)}` : '';
+  return requestJson<RunSnapshot>(`/api/projects/${projectId}/design-runs${query}`, {
     method: 'POST',
     body: design,
     idempotencyKey,
@@ -257,7 +259,16 @@ export async function fetchArtifactBlob(artifactId: string): Promise<Blob> {
     headers: buildHeaders(),
   });
   if (!res.ok) {
-    throw new ApiError(res.status, `无法下载文件 (${res.status})`);
+    let detail = `无法下载文件 (${res.status})`;
+    try {
+      const errBody = await res.json();
+      if (typeof errBody?.detail === 'string' && errBody.detail) {
+        detail = `${errBody.detail} (${res.status})`;
+      }
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, detail);
   }
   return res.blob();
 }
@@ -431,6 +442,19 @@ export function subscribeRunEvents(
         }
 
         if (!aborted && !terminalReached) {
+          try {
+            const snap = await fetchRunSnapshot(runId);
+            if (snap.last_event_id > cursor) {
+              cursor = snap.last_event_id;
+              handlers.onSnapshotRefresh?.(snap);
+            }
+            if (TERMINAL_STATUSES.has(snap.status)) {
+              terminalReached = true;
+              return;
+            }
+          } catch {
+            // ignore transient snapshot poll failure and retry SSE
+          }
           await new Promise((r) => setTimeout(r, 400));
           continue;
         }
@@ -453,10 +477,6 @@ export function subscribeRunEvents(
   };
 }
 
-/**
- * Computes a closed 2D outline polygon and port metadata in micrometers (um)
- * matching engineering/cad.py so previews render immediately even offline.
- */
 export function computeClientPreview(design: Design): PreviewData {
   const g = design.geometry;
   const cw = g.continuous_channel_width || 100;
@@ -521,7 +541,6 @@ export function computeClientPreview(design: Design): PreviewData {
     return { unit: 'um', outline: pts, ports };
   }
 
-  // Y_junction: two inlets at +-30 deg from -X axis
   const cos30 = 0.866025403784;
   const sin30 = 0.5;
   const p1x = -cos30 * cl;

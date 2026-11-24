@@ -15,12 +15,30 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _json_default(value):
+    if isinstance(value, BaseException):
+        return f"{type(value).__name__}: {value}"
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True)
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        default=_json_default,
+    )
 
 
 def root():
-    return Path(os.getenv("FLOWCHIP_DATA", ".flowchip")).resolve()
+    raw = (os.getenv("FLOWCHIP_DATA") or "").strip() or ".flowchip"
+    return Path(raw).resolve()
 
 
 @contextmanager
@@ -29,7 +47,9 @@ def db(write=False):
     conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield conn
         conn.commit()
@@ -45,6 +65,7 @@ def init():
     conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS projects (
           id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL

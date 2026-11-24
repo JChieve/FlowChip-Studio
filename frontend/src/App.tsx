@@ -25,7 +25,6 @@ import {
   SquarePen,
   Trash2,
   KeyRound,
-  Check,
   X,
   Cpu,
   MessageSquare,
@@ -95,6 +94,15 @@ import {
 } from './components/Widgets';
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
 
+type ExtendedSimulation = Simulation & {
+  inlet_port_names?: string[] | null;
+  outlet_port_names?: string[] | null;
+  single_unit_only?: boolean | null;
+};
+
+const BLOCKS_INLET_RE = /^(?:w_)?(?:inlet|input|in|feed|sample|sheath)(?:$|[_-]|\d)/i;
+const BLOCKS_OUTLET_RE = /^(?:w_)?(?:outlet|output|out|waste|collect|drain)(?:$|[_-]|\d)/i;
+
 const isCadArtifact = (name: string): boolean => /\.(dxf|step|stp|fcstd)$/i.test(name);
 
 const isComsolArtifact = (name: string): boolean => {
@@ -121,6 +129,12 @@ const formatArtifactLabel = (name: string): string => {
   };
   return map[name.toLowerCase()] || name;
 };
+
+const formatVerBadge = (versionId?: string | null): string =>
+  versionId ? `ver·${versionId.slice(0, 6)}` : '待确认';
+
+const formatInletFlowLabel = (idx: number): string =>
+  idx < 26 ? `入口 ${String.fromCharCode(65 + idx)} 流量` : `入口 ${idx + 1} 流量`;
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
 
@@ -294,26 +308,105 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function countBlocksPorts(design: Design): number {
+function extractBlocksUnitPortNames(design: Design): string[] {
   const els = design.geometry.elements || [];
-  let unitPorts = 0;
+  const names: string[] = [];
   for (const el of els) {
     if (el.kind === 'well' && el.is_port) {
-      unitPorts += 1;
+      names.push(el.id);
     } else if (el.kind === 'node' && (el.is_port || el.port_diameter != null)) {
-      unitPorts += 1;
+      names.push(el.id);
     } else if (el.kind === 'linear_array' && el.template.kind === 'well' && el.template.is_port) {
-      unitPorts += (el.count_x ?? 1) * (el.count_y ?? 1);
+      const cx = el.count_x ?? 1;
+      const cy = el.count_y ?? 1;
+      for (let ix = 0; ix < cx; ix++) {
+        for (let iy = 0; iy < cy; iy++) {
+          names.push(`${el.prefix}_${ix}_${iy}`);
+        }
+      }
     }
   }
+  return names;
+}
+
+function resolveBlocksPortPlan(design: Design): {
+  unitPorts: string[];
+  inletNames: string[];
+  outletNames: string[];
+  inletCount: number;
+  outletCount: number;
+  hasPattern: boolean;
+} {
+  const unitPorts = extractBlocksUnitPortNames(design);
+  const pat = design.geometry.pattern;
+  const hasPattern = Boolean(pat && ((pat.count_x ?? 1) > 1 || (pat.count_y ?? 1) > 1));
+
+  const matchedOutlets = unitPorts.filter((name) => BLOCKS_OUTLET_RE.test(name));
+  const matchedInlets = unitPorts.filter(
+    (name) => BLOCKS_INLET_RE.test(name) && !BLOCKS_OUTLET_RE.test(name)
+  );
+
+  if (matchedInlets.length > 0 && matchedOutlets.length > 0) {
+    return {
+      unitPorts,
+      inletNames: matchedInlets,
+      outletNames: matchedOutlets,
+      inletCount: matchedInlets.length,
+      outletCount: matchedOutlets.length,
+      hasPattern,
+    };
+  }
+  if (matchedOutlets.length > 0) {
+    const restInlets = unitPorts.filter((name) => !matchedOutlets.includes(name));
+    return {
+      unitPorts,
+      inletNames: restInlets,
+      outletNames: matchedOutlets,
+      inletCount: Math.max(1, restInlets.length),
+      outletCount: matchedOutlets.length,
+      hasPattern,
+    };
+  }
+  if (matchedInlets.length > 0) {
+    const restOutlets = unitPorts.filter((name) => !matchedInlets.includes(name));
+    return {
+      unitPorts,
+      inletNames: matchedInlets,
+      outletNames: restOutlets,
+      inletCount: matchedInlets.length,
+      outletCount: restOutlets.length,
+      hasPattern,
+    };
+  }
+
+  return {
+    unitPorts,
+    inletNames: [],
+    outletNames: [],
+    inletCount: Math.max(1, unitPorts.length > 1 ? unitPorts.length - 1 : unitPorts.length),
+    outletCount: unitPorts.length > 1 ? 1 : 0,
+    hasPattern,
+  };
+}
+
+function countBlocksPorts(design: Design): number {
+  const unitCount = extractBlocksUnitPortNames(design).length;
   const pat = design.geometry.pattern;
   const repeat = pat ? (pat.count_x ?? 1) * (pat.count_y ?? 1) : 1;
-  return unitPorts * repeat;
+  return unitCount * repeat;
 }
 
 function countDesignPorts(design: Design): { inlets: number; outlets: number } {
   if (design.chip_type === 'blocks') {
-    return { inlets: countBlocksPorts(design), outlets: 0 };
+    const simExt = design.simulation as ExtendedSimulation | null;
+    const plan = resolveBlocksPortPlan(design);
+    if (simExt?.inlet_port_names?.length) {
+      return {
+        inlets: simExt.inlet_port_names.length,
+        outlets: simExt.outlet_port_names?.length ?? plan.outletCount,
+      };
+    }
+    return { inlets: plan.inletCount, outlets: plan.outletCount };
   }
   if (design.chip_type === 'straight') {
     return { inlets: 1, outlets: 1 };
@@ -499,6 +592,77 @@ function cleanSegmentForSchema(seg: ModularSegment): ModularSegment {
   };
 }
 
+function sanitizeSimulationForDesign(design: Design): Simulation | null {
+  const rawSim = design.simulation as ExtendedSimulation | null;
+  if (!rawSim) return null;
+
+  const baseSim: ExtendedSimulation = {
+    physics: 'laminar_flow',
+    study_type: 'stationary',
+    dimension: rawSim.dimension || '2D',
+    density_kg_m3: finiteOr(rawSim.density_kg_m3, 998),
+    dynamic_viscosity_pa_s: finiteOr(rawSim.dynamic_viscosity_pa_s, 0.001),
+    inlet_flow_ul_min: rawSim.inlet_flow_ul_min || [2],
+    outlet_pressure_pa: finiteOr(rawSim.outlet_pressure_pa, 0),
+    ...(rawSim.mesh_level != null ? { mesh_level: rawSim.mesh_level } : {}),
+  };
+
+  if (design.chip_type === 'blocks') {
+    const plan = resolveBlocksPortPlan(design);
+    const unitPortSet = new Set(plan.unitPorts);
+    const validExistingInlets =
+      rawSim.inlet_port_names &&
+      rawSim.inlet_port_names.length > 0 &&
+      rawSim.inlet_port_names.length <= 16 &&
+      rawSim.inlet_port_names.every((n) => unitPortSet.has(n));
+    const validExistingOutlets =
+      rawSim.outlet_port_names &&
+      rawSim.outlet_port_names.length > 0 &&
+      rawSim.outlet_port_names.length <= 16 &&
+      rawSim.outlet_port_names.every((n) => unitPortSet.has(n));
+
+    let inletNames: string[] | undefined;
+    let outletNames: string[] | undefined;
+
+    if (validExistingInlets) {
+      inletNames = rawSim.inlet_port_names!;
+      if (validExistingOutlets) {
+        outletNames = rawSim.outlet_port_names!;
+      } else if (!plan.hasPattern && plan.outletNames.length > 0 && plan.outletNames.length <= 16) {
+        outletNames = plan.outletNames;
+      }
+    } else if (
+      !plan.hasPattern &&
+      plan.inletNames.length > 0 &&
+      plan.inletNames.length <= 16 &&
+      plan.outletNames.length > 0 &&
+      plan.outletNames.length <= 16
+    ) {
+      inletNames = plan.inletNames;
+      outletNames = plan.outletNames;
+    }
+
+    const expectedInlets = Math.max(1, Math.min(16, inletNames?.length ?? plan.inletCount));
+    baseSim.inlet_flow_ul_min = Array.from({ length: expectedInlets }, (_, idx) => {
+      const val = rawSim.inlet_flow_ul_min?.[idx];
+      return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : idx === 0 ? 2 : 4;
+    });
+    if (inletNames) baseSim.inlet_port_names = inletNames;
+    if (outletNames) baseSim.outlet_port_names = outletNames;
+    if (plan.hasPattern) {
+      baseSim.single_unit_only = rawSim.single_unit_only ?? true;
+    }
+    return baseSim;
+  }
+
+  const expectedInlets = Math.max(1, Math.min(16, countDesignPorts(design).inlets));
+  baseSim.inlet_flow_ul_min = Array.from({ length: expectedInlets }, (_, idx) => {
+    const val = rawSim.inlet_flow_ul_min?.[idx];
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : idx === 0 ? 2 : 4;
+  });
+  return baseSim;
+}
+
 function sanitizeDesignForSubmit(design: Design): Design {
   if (design.chip_type === 'blocks') {
     const elements =
@@ -508,7 +672,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
     const rawPat = design.geometry.pattern;
     const hasPattern =
       Boolean(rawPat) && ((rawPat?.count_x ?? 1) > 1 || (rawPat?.count_y ?? 1) > 1);
-    return {
+    const normalized: Design = {
       chip_type: 'blocks',
       geometry: {
         unit: 'um',
@@ -536,6 +700,10 @@ function sanitizeDesignForSubmit(design: Design): Design {
           : null,
       },
       simulation: design.simulation ?? null,
+    };
+    return {
+      ...normalized,
+      simulation: sanitizeSimulationForDesign(normalized),
     };
   }
 
@@ -566,7 +734,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
       )
     );
 
-    return {
+    const normalized: Design = {
       chip_type: 'modular',
       geometry: {
         unit: 'um',
@@ -588,10 +756,14 @@ function sanitizeDesignForSubmit(design: Design): Design {
       },
       simulation: design.simulation ?? null,
     };
+    return {
+      ...normalized,
+      simulation: sanitizeSimulationForDesign(normalized),
+    };
   }
 
   const isStraight = design.chip_type === 'straight';
-  return {
+  const normalized: Design = {
     ...design,
     geometry: {
       ...design.geometry,
@@ -618,6 +790,10 @@ function sanitizeDesignForSubmit(design: Design): Design {
       elements: null,
       pattern: null,
     },
+  };
+  return {
+    ...normalized,
+    simulation: sanitizeSimulationForDesign(normalized),
   };
 }
 
@@ -682,9 +858,9 @@ function appendSimulationParamRows(rows: ParamRow[], s: Simulation | null, isAiP
     const dim = s.dimension || '2D';
     rows.push(
       {
-        label: '仿真维度与类型',
-        value: `${dim} 单相层流 · 稳态`,
-        source: isAiProposal ? 'COMSOL Agent' : '手动设定',
+        label: '是否运行仿真',
+        value: `启用（COMSOL ${dim} 单相层流 · 稳态）`,
+        source: isAiProposal ? 'COMSOL Agent' : '已配置',
         isAi: isAiProposal,
       },
       {
@@ -705,9 +881,10 @@ function appendSimulationParamRows(rows: ParamRow[], s: Simulation | null, isAiP
     );
   } else {
     rows.push({
-      label: '仿真类型',
-      value: '仅生成 CAD（不运行求解器）',
-      source: '用户选择',
+      label: '是否运行仿真',
+      value: '否（仅生成 CAD 几何，不运行求解器）',
+      source: '当前配置',
+      isMissingOrDefault: true,
     });
   }
 }
@@ -880,7 +1057,6 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
 }
 
 export const App: React.FC = () => {
-  // Theme state: follows system by default, persisted in localStorage
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('fc-theme');
     if (saved === 'light' || saved === 'dark') return saved;
@@ -893,7 +1069,6 @@ export const App: React.FC = () => {
     localStorage.setItem('fc-theme', theme);
   }, [theme]);
 
-  // Layout & View states
   const [view, setView] = useState<'home' | 'workspace' | 'models'>(() =>
     window.location.hash === '#workspace'
       ? 'workspace'
@@ -910,7 +1085,6 @@ export const App: React.FC = () => {
   const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
   const [simField, setSimField] = useState<'velocity' | 'pressure' | 'streamlines'>('velocity');
 
-  // Toast message
   const [toast, setToast] = useState<string | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -919,7 +1093,6 @@ export const App: React.FC = () => {
     }, 3200);
   }, []);
 
-  // Backend Connection & Capabilities state
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken());
   const [loginCodeInput, setLoginCodeInput] = useState<string>('');
   const [loginCodeEnabled, setLoginCodeEnabled] = useState<boolean | null>(null);
@@ -944,17 +1117,16 @@ export const App: React.FC = () => {
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [downloadMenuOpen]);
+
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showTemplateModal, setShowTemplateModal] = useState(false);
 
-  // Universal LLM API Config state
   const [modelProviders, setModelProviders] = useState<ModelProviderInfo[]>([]);
   const [modelConfigs, setModelConfigs] = useState<ModelConfigPublic[]>([]);
   const [modelConfigsLoading, setModelConfigsLoading] = useState(false);
   const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
 
-  // Live backend project / run / job / version state
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
     localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY)
@@ -987,12 +1159,18 @@ export const App: React.FC = () => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
 
-  // Composer input (Home view)
   const [homeInput, setHomeInput] = useState('');
-
-  // Editable Design Parameters in "参数" tab & Manual Design modal
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
+  const changedFieldsRef = useRef<Set<string>>(changedFields);
+  useEffect(() => {
+    changedFieldsRef.current = changedFields;
+  }, [changedFields]);
+
+  const liveRunStatusRef = useRef<RunSnapshot['status'] | undefined>(liveRun?.status);
+  useEffect(() => {
+    liveRunStatusRef.current = liveRun?.status;
+  }, [liveRun?.status]);
 
   const clearWorkspace = useCallback(() => {
     projectSwitchSeqRef.current += 1;
@@ -1007,13 +1185,13 @@ export const App: React.FC = () => {
     setSimImageUrls({});
     setProjectVersions([]);
     setProjectRuns([]);
+    setSelectedVersionId(null);
     setLiveUserMessage('');
     setFormDesign(DEFAULT_DESIGN);
     setChangedFields(new Set());
     localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
   }, []);
 
-  // Immediately create a new backend project and switch into a clean workspace
   const startNewDesign = useCallback(async () => {
     if (actionBusy) return;
     if (!apiHealthy || !getAuthToken()) {
@@ -1048,7 +1226,6 @@ export const App: React.FC = () => {
     }
   }, [actionBusy, apiHealthy, clearWorkspace, showToast]);
 
-  // Keyboard shortcut: Ctrl/Cmd + K -> Create new design project immediately
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1060,7 +1237,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [startNewDesign]);
 
-  // Load authenticated image blobs and preview.json when artifacts arrive
   const loadSimImages = useCallback(
     async (arts: ArtifactItem[], expectedProjectId?: string | null) => {
       const previewArt = arts.find((a) => a.name === 'preview.json');
@@ -1098,7 +1274,6 @@ export const App: React.FC = () => {
     []
   );
 
-  // Refresh project list and active title
   const refreshProjectsAndTitle = useCallback(async (targetProjectId?: string | null) => {
     try {
       const projs = await fetchProjects();
@@ -1114,7 +1289,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Refresh job details and project versions
   const syncJobAndProject = useCallback(
     async (jobId: string | null, projectId: string | null, refreshProject = true) => {
       if (jobId) {
@@ -1140,7 +1314,11 @@ export const App: React.FC = () => {
           if (activeProjectIdRef.current !== projectId) return;
           setProjectVersions(vers);
           setProjectRuns(runsList);
-          if (vers.length > 0) {
+          if (
+            vers.length > 0 &&
+            liveRunStatusRef.current !== 'awaiting_confirmation' &&
+            changedFieldsRef.current.size === 0
+          ) {
             setFormDesign(vers[0].parameters);
           }
         } catch {
@@ -1151,7 +1329,6 @@ export const App: React.FC = () => {
     [loadSimImages, refreshProjectsAndTitle]
   );
 
-  // Connect SSE to a live run
   const attachRunSSE = useCallback(
     (snapshot: RunSnapshot) => {
       if (snapshot.project_id !== activeProjectIdRef.current) {
@@ -1160,8 +1337,12 @@ export const App: React.FC = () => {
       sseCleanupRef.current?.();
       setLiveRun(snapshot);
       localStorage.setItem(ACTIVE_RUN_STORAGE_KEY, snapshot.id);
+      if (snapshot.version_id) {
+        setSelectedVersionId(null);
+      }
       if (snapshot.pending?.parameters) {
         setFormDesign(snapshot.pending.parameters);
+        setChangedFields(new Set());
       }
       if (snapshot.project_id) {
         void syncJobAndProject(snapshot.job_id ?? null, snapshot.project_id ?? null);
@@ -1183,6 +1364,9 @@ export const App: React.FC = () => {
             void fetchRunSnapshot(snapshot.id).then((fresh) => {
               if (fresh.project_id !== activeProjectIdRef.current) return;
               setLiveRun(fresh);
+              if (fresh.version_id) {
+                setSelectedVersionId(null);
+              }
               void syncJobAndProject(fresh.job_id, fresh.project_id);
             });
           }
@@ -1198,6 +1382,7 @@ export const App: React.FC = () => {
           );
           if (pending?.parameters) {
             setFormDesign(pending.parameters);
+            setChangedFields(new Set());
           }
           void refreshProjectsAndTitle(snapshot.project_id);
         },
@@ -1263,6 +1448,9 @@ export const App: React.FC = () => {
         onSnapshotRefresh: (fresh) => {
           if (fresh.project_id !== activeProjectIdRef.current) return;
           setLiveRun(fresh);
+          if (fresh.version_id) {
+            setSelectedVersionId(null);
+          }
           void syncJobAndProject(fresh.job_id, fresh.project_id);
         },
       });
@@ -1272,7 +1460,6 @@ export const App: React.FC = () => {
     [syncJobAndProject, refreshProjectsAndTitle, showToast]
   );
 
-  // Cancel the currently active agent or engineering run
   const handleCancelRun = useCallback(async () => {
     if (!liveRun || cancelling) return;
     setCancelling(true);
@@ -1304,7 +1491,6 @@ export const App: React.FC = () => {
     }
   }, [liveRun, cancelling, syncJobAndProject, showToast]);
 
-  // Probe backend health & capabilities on startup or token change
   const probeBackend = useCallback(async () => {
     try {
       await checkHealth();
@@ -1344,7 +1530,6 @@ export const App: React.FC = () => {
       if (providersList.length > 0) setModelProviders(providersList);
       setModelConfigs(configsList);
 
-      // Restore active project and active run across page refresh
       const savedRunId = localStorage.getItem(ACTIVE_RUN_STORAGE_KEY);
       if (savedRunId) {
         try {
@@ -1453,7 +1638,6 @@ export const App: React.FC = () => {
     };
   }, [probeBackend]);
 
-  // Ensure a backend project exists before starting a run
   const ensureBackendProject = async (
     preferredName?: string,
     forceNew = false
@@ -1471,7 +1655,6 @@ export const App: React.FC = () => {
     return created.id;
   };
 
-  // Switch to a cloud project cleanly with loading state & stale-response guard
   const handleSelectProject = async (proj: ProjectSummary) => {
     clearWorkspace();
     const seq = projectSwitchSeqRef.current;
@@ -1515,7 +1698,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Delete a backend project
   const handleDeleteProject = async (proj: ProjectSummary) => {
     if (!window.confirm(`确定要删除项目「${proj.name}」吗？相关设计与产物记录将被永久移除。`)) {
       return;
@@ -1537,7 +1719,9 @@ export const App: React.FC = () => {
     }
   };
 
-  // Start a natural language Agent run
+  const currentContextVersionId =
+    selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
+
   const handleSendPrompt = async (promptText: string, forceNewProject = false) => {
     const clean = promptText.trim();
     if (!clean) return;
@@ -1573,7 +1757,7 @@ export const App: React.FC = () => {
               ? liveRun.thread_id
               : undefined,
           parent_version_id: isSameProject
-            ? liveRun?.version_id || projectVersions[0]?.id || undefined
+            ? currentContextVersionId || undefined
             : undefined,
           model_config_id: selectedModelConfigId || undefined,
         });
@@ -1583,6 +1767,7 @@ export const App: React.FC = () => {
             message: clean,
             answer: snap.answer,
             status: snap.status,
+            version_id: snap.version_id,
             created_at: snap.created_at,
           },
           ...prev.filter((r) => r.id !== snap.id),
@@ -1605,7 +1790,6 @@ export const App: React.FC = () => {
     showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
-  // Start a manual structured Design run
   const handleStartDesignRun = async (rawDesign: Design) => {
     const designToSubmit = sanitizeDesignForSubmit(rawDesign);
     setView('workspace');
@@ -1617,21 +1801,25 @@ export const App: React.FC = () => {
       setLiveUserMessage(manualLabel);
       try {
         const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
+        const parentRef = activeProjectId === pid ? currentContextVersionId : null;
         activeProjectIdRef.current = pid;
         setLiveTools([]);
         setLiveArtifacts([]);
         setLiveJob(null);
         setServerPreview(null);
         setLiveRun(null);
+        setSelectedVersionId(null);
         setFormDesign(designToSubmit);
+        setChangedFields(new Set());
         setSimImageUrls({});
-        const snap = await startDesignRun(pid, designToSubmit);
+        const snap = await startDesignRun(pid, designToSubmit, undefined, parentRef);
         setProjectRuns((prev) => [
           {
             id: snap.id,
             message: manualLabel,
             answer: snap.answer,
             status: snap.status,
+            version_id: snap.version_id,
             created_at: snap.created_at,
           },
           ...prev.filter((r) => r.id !== snap.id),
@@ -1650,7 +1838,6 @@ export const App: React.FC = () => {
     showToast('请先输入登录码或配置访问令牌连接后端');
   };
 
-  // Approve or reject a pending backend run decision
   const handleLiveDecision = async (
     decision: 'approve' | 'reject',
     overrideDesign?: Design
@@ -1683,6 +1870,7 @@ export const App: React.FC = () => {
       );
       if (decision === 'approve') {
         setServerPreview(null);
+        setChangedFields(new Set());
       }
       attachRunSSE(snap);
       showToast(decision === 'approve' ? '已批准并启动 CAD / 仿真工程任务' : '已拒绝该参数方案');
@@ -1719,15 +1907,43 @@ export const App: React.FC = () => {
     }
   }, [showToast]);
 
-  // One-click start COMSOL simulation for the current design
+  const buildDefaultSimForDesign = (target: Design): Simulation => {
+    const inlets = Math.max(1, Math.min(16, countDesignPorts(target).inlets));
+    const sim: ExtendedSimulation = {
+      physics: 'laminar_flow',
+      study_type: 'stationary',
+      dimension: '2D',
+      density_kg_m3: 998,
+      dynamic_viscosity_pa_s: 0.001,
+      inlet_flow_ul_min: Array.from({ length: inlets }, (_, idx) => (idx === 0 ? 2 : 4)),
+      outlet_pressure_pa: 0,
+    };
+    if (target.chip_type === 'blocks') {
+      const plan = resolveBlocksPortPlan(target);
+      if (
+        !plan.hasPattern &&
+        plan.inletNames.length > 0 &&
+        plan.inletNames.length <= 16 &&
+        plan.outletNames.length > 0 &&
+        plan.outletNames.length <= 16
+      ) {
+        sim.inlet_port_names = plan.inletNames;
+        sim.outlet_port_names = plan.outletNames;
+        sim.inlet_flow_ul_min = Array.from({ length: plan.inletNames.length }, (_, idx) =>
+          idx === 0 ? 2 : 4
+        );
+      }
+      if (plan.hasPattern) {
+        sim.single_unit_only = true;
+      }
+    }
+    return sim;
+  };
+
   const handleStartSimulation = async () => {
     if (!apiHealthy || !getAuthToken()) {
       setShowAuthModal(true);
       showToast('请先输入登录码或配置访问令牌连接后端');
-      return;
-    }
-    if (formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks') {
-      showToast('复杂模块化/积木结构请直接在左侧对话框输入流体与流量发起 COMSOL 仿真');
       return;
     }
     if (!capabilities?.solver_configured) {
@@ -1735,28 +1951,10 @@ export const App: React.FC = () => {
       return;
     }
 
-    const baseSim = formDesign.simulation || {
-      physics: 'laminar_flow' as const,
-      study_type: 'stationary' as const,
-      dimension: '2D' as const,
-      density_kg_m3: 998,
-      dynamic_viscosity_pa_s: 0.001,
-      inlet_flow_ul_min: formDesign.chip_type === 'straight' ? [2] : [2, 4],
-      outlet_pressure_pa: 0,
-    };
-    const expectedInlets = formDesign.chip_type === 'straight' ? 1 : 2;
-    const normalizedFlows =
-      expectedInlets === 1
-        ? [baseSim.inlet_flow_ul_min?.[0] || 2]
-        : [baseSim.inlet_flow_ul_min?.[0] || 2, baseSim.inlet_flow_ul_min?.[1] || 4];
-
+    const baseSim = formDesign.simulation || buildDefaultSimForDesign(formDesign);
     const designToSubmit = sanitizeDesignForSubmit({
       ...formDesign,
-      simulation: {
-        ...baseSim,
-        dimension: baseSim.dimension || '2D',
-        inlet_flow_ul_min: normalizedFlows,
-      },
+      simulation: baseSim,
     });
 
     setView('workspace');
@@ -1767,16 +1965,16 @@ export const App: React.FC = () => {
     setLiveUserMessage(simLabel);
     try {
       const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
+      const parentRef = activeProjectId === pid ? currentContextVersionId : null;
       activeProjectIdRef.current = pid;
       setLiveTools([]);
-      setLiveArtifacts([]);
       setLiveJob(null);
-      setServerPreview(null);
-      setLiveRun(null);
+      setSelectedVersionId(null);
       setFormDesign(designToSubmit);
+      setChangedFields(new Set());
       setSimImageUrls({});
 
-      const snap = await startDesignRun(pid, designToSubmit);
+      const snap = await startDesignRun(pid, designToSubmit, undefined, parentRef);
       let activeSnap = snap;
       if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
         activeSnap = await submitDecision(
@@ -1795,6 +1993,7 @@ export const App: React.FC = () => {
           message: simLabel,
           answer: activeSnap.answer,
           status: activeSnap.status,
+          version_id: activeSnap.version_id,
           created_at: activeSnap.created_at,
         },
         ...prev.filter((r) => r.id !== activeSnap.id),
@@ -1803,7 +2002,7 @@ export const App: React.FC = () => {
       if (capabilities.solver_mode === 'relay' && (capabilities.compute_nodes_online ?? 0) === 0) {
         showToast('仿真任务已提交排队，等待 COMSOL 算力机启动 Relay 后自动接单');
       } else {
-        showToast(`已启动 CAD 构建与 COMSOL ${simDim} 仿真任务`);
+        showToast(`已提交 COMSOL ${simDim} 仿真任务（若已有相同几何将复用 CAD 产物）`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '启动 COMSOL 仿真失败');
@@ -1812,10 +2011,10 @@ export const App: React.FC = () => {
     }
   };
 
-  // Switch preview/files/simulation view to a specific historical version
   const handleInspectVersion = async (ver: VersionRecord, versionNumber: number) => {
     setSelectedVersionId(ver.id);
     setFormDesign(ver.parameters);
+    setChangedFields(new Set());
     setServerPreview(null);
     setSimImageUrls({});
     const matchedRun = projectRuns.find((r) => r.version_id === ver.id);
@@ -1838,10 +2037,9 @@ export const App: React.FC = () => {
       }
     }
     setActiveTab('preview');
-    showToast(`已切换查看 v${versionNumber} (${ver.id.slice(0, 8)})`);
+    showToast(`已切换查看 v${versionNumber} (${formatVerBadge(ver.id)})`);
   };
 
-  // Roll back to a historical version by creating and approving a new design run with its parameters
   const handleRollbackVersion = async (ver: VersionRecord, versionNumber: number) => {
     if (!apiHealthy || !getAuthToken()) {
       setShowAuthModal(true);
@@ -1855,6 +2053,7 @@ export const App: React.FC = () => {
     setLiveUserMessage(rollbackLabel);
     try {
       const pid = await ensureBackendProject(`${designToSubmit.chip_type} 芯片`);
+      const parentRef = activeProjectId === pid ? ver.id : null;
       activeProjectIdRef.current = pid;
       setLiveTools([]);
       setLiveArtifacts([]);
@@ -1862,10 +2061,11 @@ export const App: React.FC = () => {
       setServerPreview(null);
       setLiveRun(null);
       setFormDesign(designToSubmit);
+      setChangedFields(new Set());
       setSimImageUrls({});
       setSelectedVersionId(null);
 
-      const snap = await startDesignRun(pid, designToSubmit);
+      const snap = await startDesignRun(pid, designToSubmit, undefined, parentRef);
       let activeSnap = snap;
       if (snap.status === 'awaiting_confirmation' && snap.pending?.decision_id) {
         activeSnap = await submitDecision(
@@ -1917,7 +2117,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Download only artifacts registered by the backend
   const handleDownloadArtifact = async (art: ArtifactItem) => {
     try {
       const blob = await fetchArtifactBlob(art.id);
@@ -1932,79 +2131,124 @@ export const App: React.FC = () => {
     }
   };
 
-  // Switch chip_type cleanly across both params tab and manual modal
   const handleChipTypeChange = (ct: ChipType) => {
     if (ct === 'blocks') {
-      setFormDesign((prev) => ({
-        ...DEFAULT_BLOCKS_DESIGN,
-        geometry: {
-          ...DEFAULT_BLOCKS_DESIGN.geometry,
-          channel_height: prev.geometry.channel_height || 200,
-          elements:
-            prev.geometry.elements && prev.geometry.elements.length > 0
-              ? prev.geometry.elements
-              : DEFAULT_BLOCKS_DESIGN.geometry.elements,
-          pattern: prev.geometry.pattern ?? null,
-        },
-      }));
+      setFormDesign((prev) => {
+        const nextDesign: Design = {
+          ...DEFAULT_BLOCKS_DESIGN,
+          geometry: {
+            ...DEFAULT_BLOCKS_DESIGN.geometry,
+            channel_height: prev.geometry.channel_height || 200,
+            elements:
+              prev.geometry.elements && prev.geometry.elements.length > 0
+                ? prev.geometry.elements
+                : DEFAULT_BLOCKS_DESIGN.geometry.elements,
+            pattern: prev.geometry.pattern ?? null,
+          },
+          simulation: prev.simulation
+            ? {
+                physics: 'laminar_flow',
+                study_type: 'stationary',
+                dimension: prev.simulation.dimension || '2D',
+                density_kg_m3: prev.simulation.density_kg_m3,
+                dynamic_viscosity_pa_s: prev.simulation.dynamic_viscosity_pa_s,
+                inlet_flow_ul_min: prev.simulation.inlet_flow_ul_min,
+                outlet_pressure_pa: prev.simulation.outlet_pressure_pa,
+                ...(prev.simulation.mesh_level != null ? { mesh_level: prev.simulation.mesh_level } : {}),
+              }
+            : null,
+        };
+        return {
+          ...nextDesign,
+          simulation: sanitizeSimulationForDesign(nextDesign),
+        };
+      });
       return;
     }
     if (ct === 'modular') {
-      setFormDesign((prev) => ({
-        ...DEFAULT_MODULAR_DESIGN,
+      setFormDesign((prev) => {
+        const nextDesign: Design = {
+          ...DEFAULT_MODULAR_DESIGN,
+          geometry: {
+            ...DEFAULT_MODULAR_DESIGN.geometry,
+            channel_height: prev.geometry.channel_height || 50,
+            inlet_port_diameter:
+              prev.geometry.inlet_port_diameter ?? DEFAULT_MODULAR_DESIGN.geometry.inlet_port_diameter,
+            outlet_port_diameter:
+              prev.geometry.outlet_port_diameter ?? DEFAULT_MODULAR_DESIGN.geometry.outlet_port_diameter,
+            segments:
+              prev.geometry.segments && prev.geometry.segments.length > 0
+                ? prev.geometry.segments
+                : DEFAULT_MODULAR_DESIGN.geometry.segments,
+            elements: null,
+            pattern: null,
+          },
+          simulation: prev.simulation
+            ? {
+                physics: 'laminar_flow',
+                study_type: 'stationary',
+                dimension: prev.simulation.dimension || '2D',
+                density_kg_m3: prev.simulation.density_kg_m3,
+                dynamic_viscosity_pa_s: prev.simulation.dynamic_viscosity_pa_s,
+                inlet_flow_ul_min: prev.simulation.inlet_flow_ul_min,
+                outlet_pressure_pa: prev.simulation.outlet_pressure_pa,
+              }
+            : null,
+        };
+        return {
+          ...nextDesign,
+          simulation: sanitizeSimulationForDesign(nextDesign),
+        };
+      });
+      return;
+    }
+    setFormDesign((prev) => {
+      const nextDesign: Design = {
+        ...prev,
+        chip_type: ct,
         geometry: {
-          ...DEFAULT_MODULAR_DESIGN.geometry,
-          channel_height: prev.geometry.channel_height || 50,
-          inlet_port_diameter:
-            prev.geometry.inlet_port_diameter ?? DEFAULT_MODULAR_DESIGN.geometry.inlet_port_diameter,
-          outlet_port_diameter:
-            prev.geometry.outlet_port_diameter ?? DEFAULT_MODULAR_DESIGN.geometry.outlet_port_diameter,
-          segments:
-            prev.geometry.segments && prev.geometry.segments.length > 0
-              ? prev.geometry.segments
-              : DEFAULT_MODULAR_DESIGN.geometry.segments,
+          ...prev.geometry,
+          continuous_channel_width: prev.geometry.continuous_channel_width || 100,
+          continuous_channel_length: prev.geometry.continuous_channel_length || 1000,
+          outlet_width:
+            ct === 'straight'
+              ? prev.geometry.continuous_channel_width || 100
+              : prev.geometry.outlet_width || 150,
+          outlet_length: prev.geometry.outlet_length || 1000,
+          dispersed_channel_width:
+            ct === 'straight' ? null : prev.geometry.dispersed_channel_width || 100,
+          dispersed_channel_length:
+            ct === 'straight' ? null : prev.geometry.dispersed_channel_length || 800,
+          dispersed_inlet_port_diameter:
+            ct === 'straight' ? null : prev.geometry.dispersed_inlet_port_diameter ?? null,
+          branch_angle_deg: ct === 'T_junction' ? prev.geometry.branch_angle_deg ?? null : null,
+          segments: null,
           elements: null,
           pattern: null,
         },
-      }));
-      return;
-    }
-    setFormDesign((prev) => ({
-      ...prev,
-      chip_type: ct,
-      geometry: {
-        ...prev.geometry,
-        continuous_channel_width: prev.geometry.continuous_channel_width || 100,
-        continuous_channel_length: prev.geometry.continuous_channel_length || 1000,
-        outlet_width:
-          ct === 'straight'
-            ? prev.geometry.continuous_channel_width || 100
-            : prev.geometry.outlet_width || 150,
-        outlet_length: prev.geometry.outlet_length || 1000,
-        dispersed_channel_width:
-          ct === 'straight' ? null : prev.geometry.dispersed_channel_width || 100,
-        dispersed_channel_length:
-          ct === 'straight' ? null : prev.geometry.dispersed_channel_length || 800,
-        dispersed_inlet_port_diameter:
-          ct === 'straight' ? null : prev.geometry.dispersed_inlet_port_diameter ?? null,
-        branch_angle_deg: ct === 'T_junction' ? prev.geometry.branch_angle_deg ?? null : null,
-        segments: null,
-        elements: null,
-        pattern: null,
-      },
-      simulation: prev.simulation
-        ? {
-            ...prev.simulation,
-            inlet_flow_ul_min:
-              ct === 'straight'
-                ? [prev.simulation.inlet_flow_ul_min[0] || 2]
-                : [
-                    prev.simulation.inlet_flow_ul_min[0] || 2,
-                    prev.simulation.inlet_flow_ul_min[1] || 4,
-                  ],
-          }
-        : null,
-    }));
+        simulation: prev.simulation
+          ? {
+              physics: 'laminar_flow',
+              study_type: 'stationary',
+              dimension: prev.simulation.dimension || '2D',
+              density_kg_m3: prev.simulation.density_kg_m3,
+              dynamic_viscosity_pa_s: prev.simulation.dynamic_viscosity_pa_s,
+              inlet_flow_ul_min:
+                ct === 'straight'
+                  ? [prev.simulation.inlet_flow_ul_min[0] || 2]
+                  : [
+                      prev.simulation.inlet_flow_ul_min[0] || 2,
+                      prev.simulation.inlet_flow_ul_min[1] || 4,
+                    ],
+              outlet_pressure_pa: prev.simulation.outlet_pressure_pa,
+            }
+          : null,
+      };
+      return {
+        ...nextDesign,
+        simulation: sanitizeSimulationForDesign(nextDesign),
+      };
+    });
   };
 
   const updateModularSegments = (updater: (prev: ModularSegment[]) => ModularSegment[]) => {
@@ -2016,7 +2260,6 @@ export const App: React.FC = () => {
       return {
         ...prev,
         chip_type: 'modular',
-        simulation: null,
         geometry: {
           ...prev.geometry,
           segments: updater(current),
@@ -2911,7 +3154,6 @@ export const App: React.FC = () => {
     );
   };
 
-  // Compute PipelineStepper stage (0..4)
   const computePipelineStage = (): { index: number; hasError: boolean } => {
     if (liveRun) {
       switch (liveRun.status) {
@@ -2929,7 +3171,7 @@ export const App: React.FC = () => {
           return { index: isSimStage ? 3 : 2, hasError: false };
         }
         case 'completed':
-          return { index: 4, hasError: false };
+          return { index: 5, hasError: false };
         case 'cancelled':
           return { index: liveRun.version_id ? 2 : 0, hasError: false };
         case 'failed':
@@ -2941,11 +3183,10 @@ export const App: React.FC = () => {
 
   const pipelineState = computePipelineStage();
 
-  // Active preview data (only render after user confirmation)
   const hasServerPreview = Boolean(serverPreview);
   const previewDesign: Design =
-    liveRun?.status === 'awaiting_confirmation' && projectVersions.length > 0
-      ? projectVersions[0].parameters
+    liveRun?.status === 'awaiting_confirmation'
+      ? liveRun.pending?.parameters || formDesign
       : formDesign;
   const activePreviewData: PreviewData =
     serverPreview ||
@@ -2953,23 +3194,36 @@ export const App: React.FC = () => {
       ? liveRun?.pending?.preview || { unit: 'um', outline: [], outlines: [], ports: [] }
       : computeClientPreview(previewDesign));
 
-  // Determine simulation convergence state strictly per Design Spec 5.2 & Contract Rule 5
   const isLiveMode = Boolean(liveRun);
   const liveSimStatus = liveJob?.output?.simulation_status;
+  const liveRunVersion = liveRun?.version_id
+    ? projectVersions.find((v) => v.id === liveRun.version_id)
+    : undefined;
+  const activeRunDesign = liveRun?.pending?.parameters || liveRunVersion?.parameters || null;
+  const isSimStageActive =
+    liveJob?.stage === 'submit_simulation' ||
+    liveTools.some((t) => t.tool === 'submit_simulation');
+  const hasActiveRunSim =
+    isSimStageActive ||
+    (liveSimStatus != null && liveSimStatus !== 'not_requested') ||
+    Boolean(activeRunDesign?.simulation);
+  const isEngineeringBusy = actionBusy || liveRun?.status === 'engineering';
   const simConverged = isLiveMode
     ? liveSimStatus === 'succeeded' && liveJob?.output?.result?.converged === true
     : false;
   const simStatusText = isLiveMode
     ? liveRun?.status === 'cancelled'
       ? '任务已手动停止'
-      : liveSimStatus === 'not_requested'
-      ? '仅生成 CAD（未请求仿真）'
+      : liveSimStatus === 'not_requested' || (!hasActiveRunSim && liveRun?.status === 'completed')
+      ? '仅生成 CAD（未启用仿真）'
       : liveSimStatus === 'unavailable' || liveJob?.error === 'SOLVER_NOT_CONFIGURED'
       ? '求解器未配置 (SOLVER_NOT_CONFIGURED) · 不显示模拟数值'
       : liveSimStatus === 'failed'
       ? `求解失败 (${liveJob?.error || 'SOLVER_FAILED'})`
       : liveRun?.status === 'engineering'
-      ? '工程任务运行中…'
+      ? isSimStageActive
+        ? '仿真运行中…'
+        : '正在生成 CAD 几何…'
       : '尚未完成求解验证'
     : '尚未运行仿真';
 
@@ -2978,11 +3232,12 @@ export const App: React.FC = () => {
   const displayPressureDropPa = liveMetrics ? Number(liveMetrics.pressure_drop_pa.toFixed(1)) : 0;
   const displayMassErrPct = liveMetrics ? Number((liveMetrics.mass_balance_error_fraction * 100).toFixed(3)) : 0;
   const hasDesign = Boolean(liveRun?.version_id || projectVersions.length || serverPreview);
-  const versionLabel = liveRun?.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认';
+  const activeVersionId = selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
+  const versionLabel = formatVerBadge(activeVersionId);
   const cadArtifacts = liveArtifacts.filter((art) => isCadArtifact(art.name));
   const comsolArtifacts = liveArtifacts.filter((art) => isComsolArtifact(art.name));
   const filteredArtifacts = [...cadArtifacts, ...comsolArtifacts];
-  const activeVersionId = selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || null;
+  const formInletCount = Math.max(1, Math.min(16, countDesignPorts(formDesign).inlets));
 
   return (
     <Theme theme={neutralTheme} mode={theme}>
@@ -2993,7 +3248,6 @@ export const App: React.FC = () => {
           onClick={() => setMobileSidebarOpen(false)}
         />
       )}
-      {/* ================= Sidebar ================= */}
       <aside className={`sidebar ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
         <div className="sidebar-top">
           <div className="brand">
@@ -3169,7 +3423,6 @@ export const App: React.FC = () => {
         </div>
       </aside>
 
-      {/* ================= Main ================= */}
       <main className="main">
         <header className={`topbar ${view === 'workspace' ? 'bordered' : ''}`}>
           <button
@@ -3198,12 +3451,8 @@ export const App: React.FC = () => {
               <span className="sep crumbs-prefix">/</span>
               <strong>{activeProjectName}</strong>
               <Badge
-                variant={liveRun?.version_id ? 'info' : 'neutral'}
-                label={
-                  liveRun?.version_id
-                    ? `ver_${liveRun.version_id.slice(0, 6)}`
-                    : '尚未生成版本'
-                }
+                variant={activeVersionId ? 'info' : 'neutral'}
+                label={activeVersionId ? formatVerBadge(activeVersionId) : '尚未生成版本'}
                 className="crumbs-ver ml-1.5"
               />
             </div>
@@ -3243,7 +3492,6 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {/* ================= Home / Empty State ================= */}
         {view === 'home' ? (
           <section className="home">
             <div className="home-inner fade-in">
@@ -3337,7 +3585,6 @@ export const App: React.FC = () => {
             onShowToast={showToast}
           />
         ) : (
-          /* ================= Workspace (Chat + Artifact Panel) ================= */
           <>
             <div className="mobile-pane-bar">
               <button
@@ -3367,10 +3614,10 @@ export const App: React.FC = () => {
                 panelFullscreen ? 'panel-fullscreen' : ''
               } mobile-show-${mobilePane}`}
             >
-            {/* ---------- Chat Column (Assistant UI) ---------- */}
             <FlowChipChatThread
               projectRuns={projectRuns}
               liveRun={liveRun}
+              liveRunDesign={activeRunDesign}
               liveJob={liveJob}
               liveTools={liveTools}
               liveUserMessage={liveUserMessage}
@@ -3394,7 +3641,6 @@ export const App: React.FC = () => {
               onOpenModelSettings={() => setView('models')}
             />
 
-            {/* ---------- Artifact Panel ---------- */}
             <aside className="panel">
               <div className="panel-head">
                 <TabList
@@ -3497,7 +3743,6 @@ export const App: React.FC = () => {
               </div>
 
               <div className="panel-body">
-                {/* 1. 芯片预览 Tab (2D / 3D) */}
                 {activeTab === 'preview' && (
                   <div className="pane">
                     {projectSwitching ? (
@@ -3549,7 +3794,6 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* 2. 仿真结果 Tab：云图 -> 关键指标 -> 仿真控制 */}
                 {activeTab === 'sim' && (
                   <div className="pane scroll">
                     {projectSwitching ? (
@@ -3563,7 +3807,7 @@ export const App: React.FC = () => {
                     ) : (
                       <ChipCanvas
                         mode="simulation"
-                        design={formDesign}
+                        design={activeRunDesign || formDesign}
                         previewData={activePreviewData}
                         versionLabel={versionLabel}
                         simConverged={simConverged}
@@ -3574,10 +3818,9 @@ export const App: React.FC = () => {
                       />
                     )}
 
-                    {/* 关键指标前置 */}
                     <div className="pane-section">
                       <div className="pane-section-title">
-                        <span>关键指标</span>
+                        <span>关键指标 · {versionLabel}</span>
                         <span className="mono subtle">
                           {liveJob?.id ? `任务 ${liveJob.id.slice(0, 8)}` : '暂无任务'}
                         </span>
@@ -3614,7 +3857,6 @@ export const App: React.FC = () => {
                       )}
                     </div>
 
-                    {/* COMSOL 仿真控制台 */}
                     <div className="pane-section">
                       <div className="pane-section-title">
                         <span className="inline-flex items-center gap-1.5">
@@ -3655,114 +3897,85 @@ export const App: React.FC = () => {
                         </div>
                       </div>
 
-                      {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
-                        <div className="sim-control-card text-[12.5px] text-[var(--text-2)] leading-relaxed">
-                          当前芯片类型为 <span className="mono">{formDesign.chip_type}</span>（多端口/复杂拓扑）。
-                          请直接在左侧对话框说明流体与各入口流量（默认采用 2D 快速仿真，也可指定 3D），由 COMSOL Agent 自动匹配真实端口并发起求解。
-                        </div>
-                      ) : (
-                        <div className="sim-control-card">
-                          <div className="sim-control-grid">
-                            <div className="sim-field">
-                              <span className="sim-field-label">仿真维度</span>
-                              <label className="input">
-                                <select
-                                  value={formDesign.simulation?.dimension || '2D'}
-                                  onChange={(e) => {
-                                    const dim = e.target.value as '2D' | '3D';
-                                    setFormDesign((prev) => {
-                                      const base = prev.simulation || {
-                                        physics: 'laminar_flow' as const,
-                                        study_type: 'stationary' as const,
-                                        dimension: '2D' as const,
-                                        density_kg_m3: 998,
-                                        dynamic_viscosity_pa_s: 0.001,
-                                        inlet_flow_ul_min:
-                                          prev.chip_type === 'straight' ? [2] : [2, 4],
-                                        outlet_pressure_pa: 0,
-                                      };
-                                      return {
-                                        ...prev,
-                                        simulation: {
-                                          ...base,
-                                          dimension: dim,
-                                        },
-                                      };
-                                    });
-                                  }}
-                                >
-                                  <option value="2D">2D 快速仿真（默认）</option>
-                                  <option value="3D">3D 精细仿真</option>
-                                </select>
-                              </label>
-                            </div>
+                      <div className="sim-control-card">
+                        <div className="sim-control-grid">
+                          <div className="sim-field">
+                            <span className="sim-field-label">仿真维度</span>
+                            <label className="input">
+                              <select
+                                value={formDesign.simulation?.dimension || '2D'}
+                                onChange={(e) => {
+                                  const dim = e.target.value as '2D' | '3D';
+                                  setFormDesign((prev) => ({
+                                    ...prev,
+                                    simulation: {
+                                      ...(prev.simulation || buildDefaultSimForDesign(prev)),
+                                      dimension: dim,
+                                    },
+                                  }));
+                                }}
+                              >
+                                <option value="2D">2D 快速仿真（默认）</option>
+                                <option value="3D">3D 精细仿真</option>
+                              </select>
+                            </label>
+                          </div>
 
-                            <div className="sim-field">
-                              <span className="sim-field-label">流体介质</span>
-                              <label className="input">
-                                <select
-                                  value={
-                                    formDesign.simulation?.density_kg_m3 === 840 ? 'oil' : 'water'
-                                  }
-                                  onChange={(e) => {
-                                    const isOil = e.target.value === 'oil';
-                                    setFormDesign((prev) => {
-                                      const base = prev.simulation || {
-                                        physics: 'laminar_flow' as const,
-                                        study_type: 'stationary' as const,
-                                        dimension: '2D' as const,
-                                        density_kg_m3: 998,
-                                        dynamic_viscosity_pa_s: 0.001,
-                                        inlet_flow_ul_min:
-                                          prev.chip_type === 'straight' ? [2] : [2, 4],
-                                        outlet_pressure_pa: 0,
-                                      };
-                                      return {
-                                        ...prev,
-                                        simulation: {
-                                          ...base,
-                                          density_kg_m3: isOil ? 840 : 998,
-                                          dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
-                                        },
-                                      };
-                                    });
-                                  }}
-                                >
-                                  <option value="water">水 (Water · 20 °C)</option>
-                                  <option value="oil">矿物油 (Mineral Oil)</option>
-                                </select>
-                              </label>
-                            </div>
+                          <div className="sim-field">
+                            <span className="sim-field-label">流体介质</span>
+                            <label className="input">
+                              <select
+                                value={
+                                  formDesign.simulation?.density_kg_m3 === 840 ? 'oil' : 'water'
+                                }
+                                onChange={(e) => {
+                                  const isOil = e.target.value === 'oil';
+                                  setFormDesign((prev) => ({
+                                    ...prev,
+                                    simulation: {
+                                      ...(prev.simulation || buildDefaultSimForDesign(prev)),
+                                      density_kg_m3: isOil ? 840 : 998,
+                                      dynamic_viscosity_pa_s: isOil ? 0.024 : 0.001,
+                                    },
+                                  }));
+                                }}
+                              >
+                                <option value="water">水 (Water · 20 °C)</option>
+                                <option value="oil">矿物油 (Mineral Oil)</option>
+                              </select>
+                            </label>
+                          </div>
 
-                            <div className="sim-field">
-                              <span className="sim-field-label">入口 A 流量</span>
+                          {Array.from({ length: formInletCount }, (_, idx) => (
+                            <div className="sim-field" key={`sim-inlet-${idx}`}>
+                              <span className="sim-field-label">{formatInletFlowLabel(idx)}</span>
                               <label className="input">
                                 <input
                                   type="number"
                                   min={0.01}
                                   step={0.5}
-                                  value={formDesign.simulation?.inlet_flow_ul_min?.[0] ?? 2}
+                                  value={
+                                    formDesign.simulation?.inlet_flow_ul_min?.[idx] ??
+                                    (idx === 0 ? 2 : 4)
+                                  }
                                   onChange={(e) => {
-                                    const v = Number(e.target.value) || 2;
+                                    const v = Number(e.target.value) || (idx === 0 ? 2 : 4);
                                     setFormDesign((prev) => {
-                                      const base = prev.simulation || {
-                                        physics: 'laminar_flow' as const,
-                                        study_type: 'stationary' as const,
-                                        dimension: '2D' as const,
-                                        density_kg_m3: 998,
-                                        dynamic_viscosity_pa_s: 0.001,
-                                        inlet_flow_ul_min:
-                                          prev.chip_type === 'straight' ? [2] : [2, 4],
-                                        outlet_pressure_pa: 0,
-                                      };
+                                      const base = prev.simulation || buildDefaultSimForDesign(prev);
+                                      const targetCount = Math.max(
+                                        1,
+                                        Math.min(16, countDesignPorts(prev).inlets)
+                                      );
+                                      const nextFlows = Array.from({ length: targetCount }, (_, i) =>
+                                        i === idx
+                                          ? v
+                                          : base.inlet_flow_ul_min?.[i] ?? (i === 0 ? 2 : 4)
+                                      );
                                       return {
                                         ...prev,
                                         simulation: {
                                           ...base,
-                                          inlet_flow_ul_min:
-                                            prev.chip_type === 'straight'
-                                              ? [v]
-                                              : [v, base.inlet_flow_ul_min[1] ?? 4],
+                                          inlet_flow_ul_min: nextFlows,
                                         },
                                       };
                                     });
@@ -3771,119 +3984,79 @@ export const App: React.FC = () => {
                                 <span className="unit">μL/min</span>
                               </label>
                             </div>
+                          ))}
 
-                            {formDesign.chip_type !== 'straight' && (
-                              <div className="sim-field">
-                                <span className="sim-field-label">入口 B 流量</span>
-                                <label className="input">
-                                  <input
-                                    type="number"
-                                    min={0.01}
-                                    step={0.5}
-                                    value={formDesign.simulation?.inlet_flow_ul_min?.[1] ?? 4}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value) || 4;
-                                      setFormDesign((prev) => {
-                                        const base = prev.simulation || {
-                                          physics: 'laminar_flow' as const,
-                                          study_type: 'stationary' as const,
-                                          dimension: '2D' as const,
-                                          density_kg_m3: 998,
-                                          dynamic_viscosity_pa_s: 0.001,
-                                          inlet_flow_ul_min: [2, 4],
-                                          outlet_pressure_pa: 0,
-                                        };
-                                        return {
-                                          ...prev,
-                                          simulation: {
-                                            ...base,
-                                            inlet_flow_ul_min: [
-                                              base.inlet_flow_ul_min[0] ?? 2,
-                                              v,
-                                            ],
-                                          },
-                                        };
-                                      });
-                                    }}
-                                  />
-                                  <span className="unit">μL/min</span>
-                                </label>
-                              </div>
-                            )}
-
-                            <div className="sim-field">
-                              <span className="sim-field-label">出口压力</span>
-                              <label className="input">
-                                <input
-                                  type="number"
-                                  step={10}
-                                  value={formDesign.simulation?.outlet_pressure_pa ?? 0}
-                                  onChange={(e) => {
-                                    const v = Number(e.target.value) || 0;
-                                    setFormDesign((prev) => {
-                                      const base = prev.simulation || {
-                                        physics: 'laminar_flow' as const,
-                                        study_type: 'stationary' as const,
-                                        dimension: '2D' as const,
-                                        density_kg_m3: 998,
-                                        dynamic_viscosity_pa_s: 0.001,
-                                        inlet_flow_ul_min:
-                                          prev.chip_type === 'straight' ? [2] : [2, 4],
-                                        outlet_pressure_pa: 0,
-                                      };
-                                      return {
-                                        ...prev,
-                                        simulation: {
-                                          ...base,
-                                          outlet_pressure_pa: v,
-                                        },
-                                      };
-                                    });
-                                  }}
-                                />
-                                <span className="unit">Pa</span>
-                              </label>
-                            </div>
-                          </div>
-
-                          <div className="sim-control-foot">
-                            <span className="sim-control-hint">
-                              {liveRun?.status === 'engineering'
-                                ? `正在执行 CAD 构建与 COMSOL ${formDesign.simulation?.dimension || '2D'} 层流求解…`
-                                : capabilities?.solver_mode === 'relay' &&
-                                  (capabilities.compute_nodes_online ?? 0) === 0
-                                ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
-                                : '将基于当前几何参数自动构建 CAD 并调用 COMSOL 求解。'}
-                            </span>
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              icon={<Play className="h-3.5 w-3.5" />}
-                              isLoading={actionBusy || liveRun?.status === 'engineering'}
-                              isDisabled={!capabilities?.solver_configured}
-                              label={
-                                liveRun?.status === 'engineering'
-                                  ? '仿真运行中…'
-                                  : simConverged
-                                  ? '重新运行 COMSOL 仿真'
-                                  : '启动 COMSOL 仿真'
-                              }
-                              onClick={() => void handleStartSimulation()}
-                            />
+                          <div className="sim-field">
+                            <span className="sim-field-label">出口压力</span>
+                            <label className="input">
+                              <input
+                                type="number"
+                                step={10}
+                                value={formDesign.simulation?.outlet_pressure_pa ?? 0}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value) || 0;
+                                  setFormDesign((prev) => ({
+                                    ...prev,
+                                    simulation: {
+                                      ...(prev.simulation || buildDefaultSimForDesign(prev)),
+                                      outlet_pressure_pa: v,
+                                    },
+                                  }));
+                                }}
+                              />
+                              <span className="unit">Pa</span>
+                            </label>
                           </div>
                         </div>
-                      )}
+
+                        <div className="sim-control-foot">
+                          <span className="sim-control-hint">
+                            {liveRun?.status === 'engineering'
+                              ? isSimStageActive
+                                ? `正在执行 ${versionLabel} 对应的 COMSOL ${
+                                    activeRunDesign?.simulation?.dimension ||
+                                    formDesign.simulation?.dimension ||
+                                    '2D'
+                                  } 层流求解…`
+                                : `正在执行 ${versionLabel} 的 CAD 几何生成…`
+                              : !formDesign.simulation
+                              ? `当前配置为「仅生成 CAD（否）」；点击右侧按钮将启用并提交 COMSOL 2D 仿真。`
+                              : capabilities?.solver_mode === 'relay' &&
+                                (capabilities.compute_nodes_online ?? 0) === 0
+                              ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
+                              : `参考版本 ${versionLabel}：若几何未变更将复用已有 CAD 产物，修改几何则会重新生成 CAD。`}
+                          </span>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            icon={<Play className="h-3.5 w-3.5" />}
+                            isLoading={isEngineeringBusy}
+                            isDisabled={!capabilities?.solver_configured || isEngineeringBusy}
+                            label={
+                              liveRun?.status === 'engineering'
+                                ? isSimStageActive
+                                  ? '仿真运行中…'
+                                  : '生成 CAD 中…'
+                                : actionBusy
+                                ? '提交中…'
+                                : simConverged
+                                ? '重新运行 COMSOL 仿真'
+                                : '启动 COMSOL 仿真'
+                            }
+                            onClick={() => void handleStartSimulation()}
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}
 
-                {/* 3. 参数 Tab */}
                 {activeTab === 'params' && (
                   <div className="pane scroll">
                     <div className="form">
                       <div>
                         <div className="form-group-title">
-                          <span>几何拓扑与尺寸</span>
+                          <span>几何拓扑与尺寸 · {versionLabel}</span>
                           <span className="mono">{formDesign.chip_type}</span>
                         </div>
 
@@ -4053,52 +4226,35 @@ export const App: React.FC = () => {
                       <div>
                         <div className="form-group-title">
                           <span>流体与边界</span>
-                          {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' && (
-                            <label
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                cursor: 'pointer',
-                                fontSize: 12,
-                                fontWeight: 500,
-                                color: 'var(--text-2)',
+                          <label
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              cursor: 'pointer',
+                              fontSize: 12,
+                              fontWeight: 500,
+                              color: 'var(--text-2)',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(formDesign.simulation)}
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  simulation: enabled
+                                    ? prev.simulation || buildDefaultSimForDesign(prev)
+                                    : null,
+                                }));
                               }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={Boolean(formDesign.simulation)}
-                                onChange={(e) => {
-                                  const enabled = e.target.checked;
-                                  setFormDesign((prev) => ({
-                                    ...prev,
-                                    simulation: enabled
-                                      ? prev.simulation || {
-                                          physics: 'laminar_flow',
-                                          study_type: 'stationary',
-                                          dimension: '2D',
-                                          density_kg_m3: 998,
-                                          dynamic_viscosity_pa_s: 0.001,
-                                          inlet_flow_ul_min:
-                                            prev.chip_type === 'straight' ? [2] : [2, 4],
-                                          outlet_pressure_pa: 0,
-                                        }
-                                      : null,
-                                  }));
-                                }}
-                              />
-                              启用 COMSOL 仿真
-                            </label>
-                          )}
+                            />
+                            启用 COMSOL 仿真
+                          </label>
                         </div>
 
-                        {formDesign.chip_type === 'modular' || formDesign.chip_type === 'blocks' ? (
-                          <div className="subtle" style={{ fontSize: 12, padding: '6px 0' }}>
-                            {formDesign.simulation
-                              ? `已配置 COMSOL ${formDesign.simulation.dimension || '2D'} 层流仿真（流量 ${formDesign.simulation.inlet_flow_ul_min.join(' / ')} μL/min）；如需调整边界条件或切换 2D/3D，可直接在左侧对话框说明。`
-                              : '模块化/通用积木结构支持通过左侧对话框配置 COMSOL 2D/3D 层流仿真。'}
-                          </div>
-                        ) : formDesign.simulation ? (
+                        {formDesign.simulation ? (
                           <>
                             <div className="field">
                               <div className="field-label">
@@ -4154,65 +4310,47 @@ export const App: React.FC = () => {
                               </label>
                             </div>
 
-                            <div className="field">
-                              <div className="field-label">
-                                入口 A 流量
-                                <span className="src-tag">推荐默认值</span>
-                              </div>
-                              <label className="input">
-                                <input
-                                  type="number"
-                                  value={formDesign.simulation.inlet_flow_ul_min?.[0] ?? 2}
-                                  onChange={(e) => {
-                                    const v = Number(e.target.value) || 2;
-                                    setFormDesign((prev) => ({
-                                      ...prev,
-                                      simulation: prev.simulation
-                                        ? {
-                                            ...prev.simulation,
-                                            inlet_flow_ul_min:
-                                              prev.chip_type === 'straight'
-                                                ? [v]
-                                                : [v, prev.simulation.inlet_flow_ul_min[1] ?? 4],
-                                          }
-                                        : null,
-                                    }));
-                                  }}
-                                />
-                                <span className="unit">μL/min</span>
-                              </label>
-                            </div>
-
-                            {formDesign.chip_type !== 'straight' && (
-                              <div className="field">
+                            {Array.from({ length: formInletCount }, (_, idx) => (
+                              <div className="field" key={`param-inlet-${idx}`}>
                                 <div className="field-label">
-                                  入口 B 流量
+                                  {formatInletFlowLabel(idx)}
                                   <span className="src-tag">推荐默认值</span>
                                 </div>
                                 <label className="input">
                                   <input
                                     type="number"
-                                    value={formDesign.simulation.inlet_flow_ul_min?.[1] ?? 4}
+                                    value={
+                                      formDesign.simulation?.inlet_flow_ul_min?.[idx] ??
+                                      (idx === 0 ? 2 : 4)
+                                    }
                                     onChange={(e) => {
-                                      const v = Number(e.target.value) || 4;
-                                      setFormDesign((prev) => ({
-                                        ...prev,
-                                        simulation: prev.simulation
-                                          ? {
-                                              ...prev.simulation,
-                                              inlet_flow_ul_min: [
-                                                prev.simulation.inlet_flow_ul_min[0] ?? 2,
-                                                v,
-                                              ],
-                                            }
-                                          : null,
-                                      }));
+                                      const v = Number(e.target.value) || (idx === 0 ? 2 : 4);
+                                      setFormDesign((prev) => {
+                                        if (!prev.simulation) return prev;
+                                        const targetCount = Math.max(
+                                          1,
+                                          Math.min(16, countDesignPorts(prev).inlets)
+                                        );
+                                        const nextFlows = Array.from({ length: targetCount }, (_, i) =>
+                                          i === idx
+                                            ? v
+                                            : prev.simulation?.inlet_flow_ul_min?.[i] ??
+                                              (i === 0 ? 2 : 4)
+                                        );
+                                        return {
+                                          ...prev,
+                                          simulation: {
+                                            ...prev.simulation,
+                                            inlet_flow_ul_min: nextFlows,
+                                          },
+                                        };
+                                      });
                                     }}
                                   />
                                   <span className="unit">μL/min</span>
                                 </label>
                               </div>
-                            )}
+                            ))}
 
                             <div className="field">
                               <div className="field-label">
@@ -4280,7 +4418,6 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* 4. 文件 Tab */}
                 {activeTab === 'files' && (
                   <div className="pane scroll">
                     <div className="files">
@@ -4326,7 +4463,6 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* 5. 版本 Tab */}
                 {activeTab === 'versions' && (
                   <div className="pane scroll">
                     <div className="timeline">
@@ -4355,7 +4491,7 @@ export const App: React.FC = () => {
                                   </span>
                                 </div>
                                 <div className="tl-meta">
-                                  {new Date(ver.created_at).toLocaleString()} · ID: {ver.id.slice(0, 8)}
+                                  {new Date(ver.created_at).toLocaleString()} · {formatVerBadge(ver.id)}
                                 </div>
                                 <div className="tl-chips">
                                   {ver.parameters.chip_type === 'blocks' ? (
@@ -4438,7 +4574,6 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* ================= Modal: Login Code & Backend Capabilities ================= */}
       <AuthCapabilitiesModal
         isOpen={showAuthModal}
         onOpenChange={setShowAuthModal}
@@ -4483,7 +4618,6 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* ================= Modal: Manual Design Run ================= */}
       <Dialog
         isOpen={showManualModal}
         onOpenChange={setShowManualModal}
@@ -4866,7 +5000,7 @@ export const App: React.FC = () => {
                   </label>
                 ) : (
                   <div className="subtle" style={{ fontSize: 12 }}>
-                    模块化/通用积木结构支持通过左侧对话框配置 COMSOL 2D/3D 层流仿真。
+                    模块化/通用积木结构支持通过左侧对话框或「参数」面板配置 COMSOL 2D/3D 层流仿真。
                   </div>
                 )}
               </div>
@@ -4894,7 +5028,6 @@ export const App: React.FC = () => {
         />
       </Dialog>
 
-      {/* ================= Modal: Structure Template Library ================= */}
       <TemplateLibraryModal
         isOpen={showTemplateModal}
         onOpenChange={setShowTemplateModal}

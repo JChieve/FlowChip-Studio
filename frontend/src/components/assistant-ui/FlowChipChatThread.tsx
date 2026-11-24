@@ -44,12 +44,14 @@ export interface ProjectRunSummary {
   message: string;
   answer: string | null;
   status: string;
+  version_id?: string | null;
   created_at: string;
 }
 
 export interface FlowChipChatThreadProps {
   projectRuns: ProjectRunSummary[];
   liveRun: RunSnapshot | null;
+  liveRunDesign?: Design | null;
   liveJob: SimulationJobResponse | null;
   liveTools: ToolProgressItem[];
   liveUserMessage: string;
@@ -81,6 +83,7 @@ interface FlowChipMessage {
 
 interface LiveExtrasContextValue {
   liveRun: RunSnapshot | null;
+  liveRunDesign: Design | null;
   liveJob: SimulationJobResponse | null;
   liveTools: ToolProgressItem[];
   formDesign: Design;
@@ -103,6 +106,9 @@ interface LiveExtrasContextValue {
 }
 
 const LiveExtrasContext = createContext<LiveExtrasContextValue | null>(null);
+
+const formatVerBadge = (versionId?: string | null): string =>
+  versionId ? `ver·${versionId.slice(0, 6)}` : '待确认';
 
 const convertMessage = (msg: FlowChipMessage): ThreadMessageLike => ({
   id: msg.id,
@@ -133,6 +139,7 @@ const LiveRunExtras: React.FC = () => {
 
   const {
     liveRun,
+    liveRunDesign,
     liveJob,
     liveTools,
     formDesign,
@@ -149,6 +156,7 @@ const LiveRunExtras: React.FC = () => {
 
   const isCancelled =
     liveRun.status === 'cancelled' || liveRun.error === 'USER_CANCELLED';
+  const cardDesign = liveRun.pending?.parameters || liveRunDesign || formDesign;
 
   return (
     <div className="mt-3 flex flex-col gap-3">
@@ -164,9 +172,7 @@ const LiveRunExtras: React.FC = () => {
       {(liveRun.pending || liveRun.version_id) && (
         <ParamTableCard
           title="结构参数表"
-          versionBadge={
-            liveRun.version_id ? `ver_${liveRun.version_id.slice(0, 6)}` : '待确认'
-          }
+          versionBadge={formatVerBadge(liveRun.version_id)}
           status={
             liveRun.status === 'awaiting_confirmation'
               ? 'awaiting'
@@ -174,7 +180,7 @@ const LiveRunExtras: React.FC = () => {
               ? 'rejected'
               : 'confirmed'
           }
-          rows={designToParamRows(liveRun.pending?.parameters || formDesign, false)}
+          rows={designToParamRows(cardDesign, false)}
           decidedText={
             liveRun.status === 'cancelled'
               ? '任务已手动停止'
@@ -198,7 +204,7 @@ const LiveRunExtras: React.FC = () => {
           title={`运行状态：${liveRun.error}`}
           description={
             liveRun.error === 'SOLVER_NOT_CONFIGURED'
-              ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 MCP 生成的 CAD (geometry.dxf) 已就绪并可在右侧“文件”面板下载。'
+              ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 CAD 几何文件已就绪并可在右侧“文件”面板下载。'
               : '请检查参数约束或稍后重试。'
           }
         />
@@ -358,7 +364,13 @@ const ThreadComposer: React.FC = () => {
     onOpenModelSettings,
   } = ctx;
 
-  const canStop = Boolean(onCancelRun && liveRun && !cancelling);
+  const isLiveRunCancellable = Boolean(
+    liveRun &&
+      (liveRun.status === 'queued' ||
+        liveRun.status === 'parsing' ||
+        liveRun.status === 'engineering')
+  );
+  const canStop = Boolean(onCancelRun && isLiveRunCancellable && !cancelling);
 
   return (
     <ComposerPrimitive.Root className="mx-auto w-full max-w-[var(--chat-max)] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-md)] transition-colors focus-within:border-[var(--accent)]">
@@ -440,6 +452,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
   const {
     projectRuns,
     liveRun,
+    liveRunDesign = null,
     liveJob,
     liveTools,
     liveUserMessage,
@@ -465,37 +478,32 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
     let questions: ClarificationItem[] | null = null;
 
     if (liveRun) {
+      type TimelineEntry =
+        | { kind: 'history'; run: ProjectRunSummary; ts: number; order: number }
+        | { kind: 'live'; ts: number; order: number };
+
       const history = projectRuns
         .filter((r) => r.id !== liveRun.id)
         .slice(0, 5)
         .reverse();
 
-      for (const r of history) {
-        const createdAt = r.created_at ? new Date(r.created_at) : undefined;
-        list.push({
-          id: `run-${r.id}-user`,
-          role: 'user',
-          text: r.message,
-          createdAt,
-        });
-        if (r.answer) {
-          list.push({
-            id: `run-${r.id}-assistant`,
-            role: 'assistant',
-            text: parseClarification(r.answer).cleanText,
-            createdAt,
-            status: { type: 'complete', reason: 'stop' },
-          });
-        } else if (r.status === 'cancelled') {
-          list.push({
-            id: `run-${r.id}-assistant`,
-            role: 'assistant',
-            text: '已停止当前任务。',
-            createdAt,
-            status: { type: 'complete', reason: 'stop' },
-          });
-        }
-      }
+      const entries: TimelineEntry[] = history.map((run, idx) => ({
+        kind: 'history',
+        run,
+        ts: run.created_at ? Date.parse(run.created_at) : Number.NaN,
+        order: idx,
+      }));
+      entries.push({
+        kind: 'live',
+        ts: liveRun.created_at ? Date.parse(liveRun.created_at) : Number.NaN,
+        order: entries.length,
+      });
+      entries.sort((a, b) => {
+        const aValid = Number.isFinite(a.ts);
+        const bValid = Number.isFinite(b.ts);
+        if (aValid && bValid && a.ts !== b.ts) return a.ts - b.ts;
+        return a.order - b.order;
+      });
 
       const activeUserText =
         projectRuns.find((r) => r.id === liveRun.id)?.message ||
@@ -522,21 +530,51 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
         liveRun.status === 'parsing' ||
         liveRun.status === 'engineering';
 
-      const liveCreatedAt = liveRun.created_at ? new Date(liveRun.created_at) : undefined;
-      list.push({
-        id: `live-${liveRun.id}-user`,
-        role: 'user',
-        text: activeUserText,
-        createdAt: liveCreatedAt,
-      });
-      list.push({
-        id: `live-${liveRun.id}-assistant`,
-        role: 'assistant',
-        text: parsed.cleanText,
-        isLive: true,
-        createdAt: liveCreatedAt,
-        status: running ? { type: 'running' } : { type: 'complete', reason: 'stop' },
-      });
+      for (const entry of entries) {
+        if (entry.kind === 'history') {
+          const r = entry.run;
+          const createdAt = r.created_at ? new Date(r.created_at) : undefined;
+          list.push({
+            id: `run-${r.id}-user`,
+            role: 'user',
+            text: r.message,
+            createdAt,
+          });
+          if (r.answer) {
+            list.push({
+              id: `run-${r.id}-assistant`,
+              role: 'assistant',
+              text: parseClarification(r.answer).cleanText,
+              createdAt,
+              status: { type: 'complete', reason: 'stop' },
+            });
+          } else if (r.status === 'cancelled') {
+            list.push({
+              id: `run-${r.id}-assistant`,
+              role: 'assistant',
+              text: '已停止当前任务。',
+              createdAt,
+              status: { type: 'complete', reason: 'stop' },
+            });
+          }
+        } else {
+          const liveCreatedAt = liveRun.created_at ? new Date(liveRun.created_at) : undefined;
+          list.push({
+            id: `live-${liveRun.id}-user`,
+            role: 'user',
+            text: activeUserText,
+            createdAt: liveCreatedAt,
+          });
+          list.push({
+            id: `live-${liveRun.id}-assistant`,
+            role: 'assistant',
+            text: parsed.cleanText,
+            isLive: true,
+            createdAt: liveCreatedAt,
+            status: running ? { type: 'running' } : { type: 'complete', reason: 'stop' },
+          });
+        }
+      }
 
       return {
         messages: list,
@@ -589,6 +627,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
   const extrasValue = useMemo<LiveExtrasContextValue>(
     () => ({
       liveRun,
+      liveRunDesign,
       liveJob,
       liveTools,
       formDesign,
@@ -611,6 +650,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
     }),
     [
       liveRun,
+      liveRunDesign,
       liveJob,
       liveTools,
       formDesign,

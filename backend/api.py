@@ -26,6 +26,12 @@ TERMINAL = {"completed", "failed", "rejected", "needs_input", "cancelled"}
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
 _login_failures: dict[str, list[float]] = {}
+_CAD_FILES = {
+    "geometry.dxf": "application/dxf",
+    "parameters.json": "application/json",
+    "ports.json": "application/json",
+    "preview.json": "application/json",
+}
 
 
 def login_codes() -> dict[str, str]:
@@ -97,10 +103,18 @@ if origins:
 def owner(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
     if not auth or not auth.credentials:
         raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
-    tokens = json.loads(os.getenv("FLOWCHIP_TOKENS", "{}"))
+    raw_tokens = os.getenv("FLOWCHIP_TOKENS", "").strip()
+    try:
+        tokens = json.loads(raw_tokens) if raw_tokens else {}
+    except json.JSONDecodeError:
+        tokens = {}
+    if not isinstance(tokens, dict):
+        tokens = {}
     provided_bytes = hashlib.sha256(auth.credentials.encode()).digest()
     for identity, token in tokens.items():
-        if len(token) >= 24 and secrets.compare_digest(hashlib.sha256(token.encode()).digest(), provided_bytes):
+        if isinstance(token, str) and len(token) >= 24 and secrets.compare_digest(
+            hashlib.sha256(token.encode()).digest(), provided_bytes
+        ):
             return identity
     codes = login_codes()
     if codes:
@@ -164,6 +178,55 @@ def snapshot(conn, row):
         "pending": json.loads(row["pending"]) if row["pending"] else None,
         "job_id": job["id"] if job else None, "last_event_id": last, "created_at": row["created_at"],
     }
+
+
+def _prepare_reusable_cad(conn, project_id: str, parent_id: str | None, new_job_id: str, parameters: dict) -> bool:
+    """If an earlier succeeded job in the same project has identical chip_type & geometry and valid CAD files,
+    copy those CAD files into the new job directory so worker can skip redundant build_cad."""
+    target_signature = encode({
+        "chip_type": parameters.get("chip_type"),
+        "geometry": parameters.get("geometry") or {},
+    })
+    expected_files = _CAD_FILES | freecad_artifacts()
+    jobs_root = root() / "jobs"
+    target_dir = jobs_root / new_job_id
+
+    candidates = conn.execute(
+        """SELECT j.id AS job_id, v.parameters AS v_params
+           FROM jobs j
+           JOIN versions v ON j.version_id = v.id
+           WHERE j.project_id = ? AND j.state = 'succeeded'
+           ORDER BY (CASE WHEN j.version_id = ? THEN 0 ELSE 1 END), j.created_at DESC""",
+        (project_id, parent_id or ""),
+    ).fetchall()
+
+    for cand in candidates:
+        try:
+            cand_params = json.loads(cand["v_params"])
+            cand_sig = encode({
+                "chip_type": cand_params.get("chip_type"),
+                "geometry": cand_params.get("geometry") or {},
+            })
+            if cand_sig != target_signature:
+                continue
+            src_dir = jobs_root / cand["job_id"]
+            if not src_dir.is_dir():
+                continue
+            valid = True
+            for fname in expected_files:
+                fpath = src_dir / fname
+                if fpath.is_symlink() or not fpath.is_file() or fpath.stat().st_size <= 0:
+                    valid = False
+                    break
+            if not valid:
+                continue
+            target_dir.mkdir(parents=True, exist_ok=True)
+            for fname in expected_files:
+                shutil.copy2(src_dir / fname, target_dir / fname)
+            return True
+        except Exception:
+            continue
+    return False
 
 
 @app.get("/healthz")
@@ -403,18 +466,38 @@ def cancel_run(run_id: ID, identity: Owner):
 
 
 @app.post("/api/projects/{project_id}/design-runs", status_code=202)
-def design_run(project_id: ID, body: Design, identity: Owner, key: Key):
-    pending = {"decision_id": uid(), "parameters": body.model_dump(mode="json"), "preview": preview(body)}
+def design_run(
+    project_id: ID,
+    body: Design,
+    identity: Owner,
+    key: Key,
+    parent_version_id: ID | None = Query(default=None),
+):
     with db(write=True) as conn:
         project(conn, project_id, identity)
         scope = f"design:{project_id}"
         old, fingerprint = replay(conn, identity, scope, key, body)
         if old:
             return snapshot(conn, scoped(conn, "runs", old, identity))
+        parent_id = parent_version_id
+        if parent_id:
+            one(conn, "SELECT id FROM versions WHERE id=? AND project_id=?", parent_id, project_id)
+        else:
+            latest_ver = conn.execute(
+                "SELECT id FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if latest_ver:
+                parent_id = latest_ver["id"]
+        try:
+            preview_data = preview(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc) or "Invalid geometry layout") from None
+        pending = {"decision_id": uid(), "parameters": body.model_dump(mode="json"), "preview": preview_data}
         run_id = uid()
-        conn.execute("""INSERT INTO runs(id,project_id,thread_id,message,status,pending,created_at)
-                        VALUES(?,?,?,?,'awaiting_confirmation',?,?)""",
-                     (run_id, project_id, run_id, "手动提交设计参数", encode(pending), now()))
+        conn.execute("""INSERT INTO runs(id,project_id,thread_id,parent_id,message,status,pending,created_at)
+                        VALUES(?,?,?,?,?,'awaiting_confirmation',?,?)""",
+                     (run_id, project_id, run_id, parent_id, "手动提交设计参数", encode(pending), now()))
         model_config = llm.selected_config(conn, identity)
         if model_config:
             conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
@@ -447,10 +530,14 @@ def decide(run_id: ID, body: Decision, identity: Owner, key: Key):
             version_id, job_id = uid(), uid()
             conn.execute("INSERT INTO versions VALUES(?,?,?,?,?)",
                          (version_id, row["project_id"], row["parent_id"], encode(parameters), now()))
+            reused = bool(parameters.get("simulation")) and _prepare_reusable_cad(
+                conn, row["project_id"], row["parent_id"], job_id, parameters
+            )
+            stage = "submit_simulation" if reused else "build_cad"
             conn.execute("""INSERT INTO jobs(id,project_id,run_id,version_id,state,stage,created_at)
-                            VALUES(?,?,?,?,'queued','build_cad',?)""",
-                         (job_id, row["project_id"], run_id, version_id, now()))
-            event(conn, run_id, "tool.progress", tool="build_cad", state="queued", job_id=job_id,
+                            VALUES(?,?,?,?,'queued',?,?)""",
+                         (job_id, row["project_id"], run_id, version_id, stage, now()))
+            event(conn, run_id, "tool.progress", tool=stage, state="queued", job_id=job_id,
                   version_id=version_id)
             set_run(conn, run_id, "engineering", pending=None, version_id=version_id)
         return snapshot(conn, scoped(conn, "runs", run_id, identity))
@@ -508,8 +595,9 @@ def job(job_id: ID, identity: Owner):
 def artifact(artifact_id: ID, identity: Owner):
     with db() as conn:
         row = scoped(conn, "artifacts", artifact_id, identity)
+        job_dir = (root() / "jobs" / row["job_id"]).resolve()
         path = (root() / row["storage_key"]).resolve()
-        if not path.is_relative_to(root() / "jobs" / row["job_id"]) or not path.is_file():
+        if not path.is_relative_to(job_dir) or not path.is_file():
             raise HTTPException(404, "Artifact unavailable")
         return FileResponse(path, media_type=row["media_type"], filename=row["name"],
                             headers={"X-Content-Type-Options": "nosniff"})
