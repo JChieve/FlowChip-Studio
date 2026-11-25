@@ -382,6 +382,7 @@ def process_job(job):
             stage = "submit_simulation" if reused_cad else "build_cad"
             if reused_cad:
                 LOG.info("Job %s reusing existing CAD artifacts", job_id)
+                (directory / "parameters.json").write_text(encode(parameters), encoding="utf-8")
                 items = inspect_artifacts(directory, expected_cad)
                 output["geometry_id"] = job_id
                 with db(write=True) as conn:
