@@ -826,7 +826,6 @@ public class FlowChipSim {{
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
     model.component("comp1").selection("sel_all_inlets").set("entitydim", 1);
-    model.component("comp1").selection("sel_all_inlets").set("inputdim", 1);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
@@ -1107,7 +1106,6 @@ public class FlowChipSim {{
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
     model.component("comp1").selection("sel_all_inlets").set("entitydim", 2);
-    model.component("comp1").selection("sel_all_inlets").set("inputdim", 2);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
