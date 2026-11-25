@@ -1373,7 +1373,12 @@ export const App: React.FC = () => {
         },
         onAssistantMessage: (text) => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;
-          setLiveRun((prev) => (prev ? { ...prev, answer: text } : prev));
+          // 工程执行阶段（已生成 version_id / engineering）的排障建议由下方诊断卡片展示，不覆盖原设计提案气泡
+          setLiveRun((prev) =>
+            prev && prev.status !== 'engineering' && !prev.version_id
+              ? { ...prev, answer: text }
+              : prev
+          );
         },
         onDecisionRequired: (pending) => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;
@@ -1440,10 +1445,28 @@ export const App: React.FC = () => {
               .catch(() => {});
           }
         },
-        onRunError: (code) => {
+        onRunError: (code, _eventId, meta) => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveRun((prev) => (prev ? { ...prev, status: 'failed', error: code } : prev));
-          showToast(`运行异常: ${code}`);
+          if (meta?.analysis) {
+            setLiveJob((prev) => {
+              if (!prev) return prev;
+              const nextOutput = {
+                ...(prev.output || {}),
+                analysis: meta.analysis,
+                ...(meta.category ? { error_category: meta.category } : {}),
+              } as SimulationJobResponse['output'];
+              return {
+                ...prev,
+                state: 'failed',
+                error: code,
+                output: nextOutput,
+              };
+            });
+          }
+          showToast(
+            meta?.analysis ? `运行异常 (${code})，AI 已生成排障建议` : `运行异常: ${code}`
+          );
         },
         onSnapshotRefresh: (fresh) => {
           if (fresh.project_id !== activeProjectIdRef.current) return;
@@ -3219,7 +3242,9 @@ export const App: React.FC = () => {
       : liveSimStatus === 'unavailable' || liveJob?.error === 'SOLVER_NOT_CONFIGURED'
       ? '求解器未配置 (SOLVER_NOT_CONFIGURED) · 不显示模拟数值'
       : liveSimStatus === 'failed'
-      ? `求解失败 (${liveJob?.error || 'SOLVER_FAILED'})`
+      ? liveJob?.output?.analysis
+        ? `求解失败 (${liveJob?.error || 'SOLVER_FAILED'}) · 请查看左侧 AI 排障诊断与建议`
+        : `求解失败 (${liveJob?.error || 'SOLVER_FAILED'})`
       : liveRun?.status === 'engineering'
       ? isSimStageActive
         ? '仿真运行中…'

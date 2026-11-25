@@ -18,6 +18,7 @@ from mcp.client.stdio import stdio_client
 
 from backend import agent
 from backend import llm
+from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
@@ -30,6 +31,52 @@ CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
 RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solution.mph": "application/octet-stream",
            "metrics.csv": "text/csv", "velocity.png": "image/png", "pressure.png": "image/png",
            "streamlines.png": "image/png"}
+
+_ENV_ERROR_KEYWORDS = (
+    "solver_not_configured",
+    "compute relay",
+    "compute task",
+    "disappeared",
+    "comsol mcp",
+    "empty response from comsol",
+    "local executable",
+    "comsolcompile",
+    "comsolbatch",
+    "license",
+    "template_version",
+    "missing or empty",
+    "artifact validation",
+    "invalid solver manifest",
+    "connection refused",
+    "connection reset",
+    "timed out",
+    "no module named",
+    "filenotfounderror",
+    "permissionerror",
+    "unsafe artifact path",
+)
+_DESIGN_ERROR_KEYWORDS = (
+    "converge",
+    "convergence",
+    "failed to find a solution",
+    "maximum number of newton iterations",
+    "singular matrix",
+    "zero pivot",
+    "inverted mesh",
+    "mesh",
+    "mass_balance_error_fraction",
+    "mesh_refinement_delta_fraction",
+    "ports.json",
+    "inlet",
+    "outlet",
+    "boundary",
+    "converttosolid",
+    "difference",
+    "boolean",
+    "self-intersect",
+    "dxf",
+    "geometry",
+)
 
 
 class _TaskCancelled(Exception):
@@ -74,8 +121,75 @@ def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Except
         return None
 
 
+def _classify_job_error(stage: str, code: str, exc: Exception, solver_tail: str = "") -> tuple[str, str]:
+    """Lightweight rule-based pre-classification before asking the LLM to advise the user."""
+    if code == "SOLVER_NOT_CONFIGURED":
+        return "environment", "系统/算力环境未配置"
+    if code == "SOLVER_TIMEOUT":
+        return "timeout", "求解超时（可能是算力节点未响应/排队过久，或模型网格过密）"
+
+    haystack = f"{type(exc).__name__}: {exc}\n{solver_tail}".lower()
+    env_hit = any(kw in haystack for kw in _ENV_ERROR_KEYWORDS)
+    design_hit = any(kw in haystack for kw in _DESIGN_ERROR_KEYWORDS)
+
+    if env_hit and not design_hit:
+        return "environment", "系统/算力环境或接口故障（非芯片参数问题）"
+    if design_hit:
+        return "design", "芯片几何或仿真物理参数问题"
+    if stage == "build_cad":
+        return "design", "CAD 几何生成问题"
+    return "unknown", "求解执行失败（需结合报错摘要判断）"
+
+
+def _explain_job_error(
+    run_id: str,
+    parameters: dict | None,
+    stage: str,
+    code: str,
+    exc: Exception,
+    solver_tail: str = "",
+) -> tuple[str, str | None]:
+    """Classify the failure and generate user-facing Chinese diagnosis & actionable advice."""
+    category, category_label = _classify_job_error(stage, code, exc, solver_tail)
+    detail = f"{type(exc).__name__}: {str(exc)[:600]}".strip(": ")
+    if solver_tail:
+        detail = f"{detail}\n\n[solver.log 末尾摘要]\n{solver_tail[:1500]}"
+    stage_label = "CAD 导出执行" if stage == "build_cad" else "COMSOL 仿真求解"
+
+    guidance = (
+        f"任务在【{stage_label}】阶段失败（错误码：{code}，初步分类：{category_label}）。"
+        "请用简洁、易懂的中文向用户解释原因并给出下一步建议：\n"
+        "1. 不要直接输出服务器文件路径、内部环境变量名或 Python 堆栈。\n"
+        "2. 如果初步分类属于系统/算力环境或接口故障，请明确告知用户这不是其芯片参数设计的问题，建议稍后重试或联系管理员检查 COMSOL 算力节点。\n"
+        "3. 如果属于芯片几何、端口或仿真物理参数问题，请结合当前参数指出最可能的原因，并给出 1~2 条具体可操作的参数修改建议。\n"
+        "4. 如果信息不足以确定根因，请坦诚说明，不要编造原因。"
+    )
+    try:
+        with llm.use_config(run_model_config(run_id), run_id):
+            res = agent.error_feedback({
+                "message": guidance,
+                "spec": {
+                    "geometry": (parameters or {}).get("geometry"),
+                    "simulation_spec": (parameters or {}).get("simulation"),
+                },
+                "error_info": {
+                    "kind": "validation" if category == "design" else "llm_error",
+                    "stage": stage_label,
+                    "code": code,
+                    "category": category_label,
+                    "detail": f"[{code}] {detail}",
+                },
+            })
+        text = (res or {}).get("answer", "") if isinstance(res, dict) else ""
+        return category, (text.strip()[:6000] or None)
+    except Exception as fb_exc:
+        LOG.warning("Job error explanation for %s skipped (%s)", run_id, type(fb_exc).__name__)
+        return category, None
+
+
 def process_round(row):
     run_id = row["id"]
+    LOG.info("Agent round %s started (project=%s)", run_id, row["project_id"])
     try:
         with db() as conn:
             if _is_cancelled_conn(conn, run_id):
@@ -138,12 +252,13 @@ def process_round(row):
                 event(conn, run_id, "decision.required", **pending)
             set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
                     answer=answer_text, pending=encode(pending) if pending else None)
+        LOG.info("Agent round %s finished (pending=%s)", run_id, bool(pending))
     except Exception as exc:
         LOG.exception("Agent round %s crashed before error_code mapping", run_id)
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
             "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
         } else llm.error_code(exc)
-        LOG.warning("Agent round %s: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
+        LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
         explanation = _explain_outer_round_error(run_id, row["message"], code, exc)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
@@ -242,105 +357,145 @@ def process_job(job):
     directory = root() / "jobs" / job_id
     expected_cad = CAD | freecad_artifacts()
     stage = "submit_simulation" if job["stage"] == "submit_simulation" else "build_cad"
-    output = {"geometry_id": None, "simulation_status": "not_requested"}
-    try:
-        with db() as conn:
-            if _is_cancelled_conn(conn, run_id, job_id):
-                raise _TaskCancelled()
-            parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
-                                                 (job["version_id"],)).fetchone()[0])
-        sim_spec = parameters.get("simulation")
-        reused_cad = (
-            bool(sim_spec)
-            and job["stage"] == "submit_simulation"
-            and _has_complete_cad_files(directory, expected_cad)
-        )
-        stage = "submit_simulation" if reused_cad else "build_cad"
-        if reused_cad:
-            items = inspect_artifacts(directory, expected_cad)
-            output["geometry_id"] = job_id
-            with db(write=True) as conn:
+    output: dict = {"geometry_id": None, "simulation_status": "not_requested"}
+    parameters: dict | None = None
+
+    with job_log_context(directory) as job_log_path:
+        try:
+            output["job_log"] = str(job_log_path.relative_to(root()).as_posix())
+        except ValueError:
+            output["job_log"] = str(job_log_path)
+
+        LOG.info("Job %s started (run=%s, initial_stage=%s)", job_id, run_id, stage)
+        try:
+            with db() as conn:
                 if _is_cancelled_conn(conn, run_id, job_id):
                     raise _TaskCancelled()
-                register(conn, job, items)
-                conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
-        else:
-            stage = "build_cad"
-            if job["stage"] != "build_cad":
+                parameters = json.loads(conn.execute("SELECT parameters FROM versions WHERE id=?",
+                                                     (job["version_id"],)).fetchone()[0])
+            sim_spec = (parameters or {}).get("simulation")
+            reused_cad = (
+                bool(sim_spec)
+                and job["stage"] == "submit_simulation"
+                and _has_complete_cad_files(directory, expected_cad)
+            )
+            stage = "submit_simulation" if reused_cad else "build_cad"
+            if reused_cad:
+                LOG.info("Job %s reusing existing CAD artifacts", job_id)
+                items = inspect_artifacts(directory, expected_cad)
+                output["geometry_id"] = job_id
                 with db(write=True) as conn:
                     if _is_cancelled_conn(conn, run_id, job_id):
                         raise _TaskCancelled()
-                    conn.execute("UPDATE jobs SET stage='build_cad' WHERE id=?", (job_id,))
-            asyncio.run(mcp_build(job_id))
-            items = inspect_artifacts(directory, expected_cad)
-            output["geometry_id"] = job_id
-            with db(write=True) as conn:
-                if _is_cancelled_conn(conn, run_id, job_id):
-                    raise _TaskCancelled()
-                register(conn, job, items)
-                event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
-                conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
-        if sim_spec:
-            stage = "submit_simulation"
-            solver_mode = active_solver_mode()
-            if not solver_mode:
-                raise RuntimeError("SOLVER_NOT_CONFIGURED")
-            template = effective_template_version()
-            with db(write=True) as conn:
-                if _is_cancelled_conn(conn, run_id, job_id):
-                    raise _TaskCancelled()
-                conn.execute("UPDATE jobs SET stage=?,template_version=? WHERE id=?", (stage, template, job_id))
-                event(conn, run_id, "tool.progress", tool=stage, state="running", job_id=job_id)
-            if solver_mode == "executable":
-                result = solve(directory, template)
+                    register(conn, job, items)
+                    conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
             else:
-                result = solve_with_comsol(job_id, directory, template)
-            if _is_cancelled(run_id, job_id):
-                raise _TaskCancelled()
-            items = inspect_artifacts(directory, RESULTS)
-            output.update(simulation_status="succeeded", result=result)
-            try:
-                with llm.use_config(run_model_config(run_id), run_id):
-                    notes = agent.explain_results(parameters, result["metrics"])
-                (directory / "report.md").write_text(
-                    "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
-                items += inspect_artifacts(directory, {"report.md": "text/markdown"})
-                output["analysis"] = notes
-            except Exception as exc:
-                LOG.warning("Analysis for %s unavailable (%s)", job_id, type(exc).__name__)
+                stage = "build_cad"
+                if job["stage"] != "build_cad":
+                    with db(write=True) as conn:
+                        if _is_cancelled_conn(conn, run_id, job_id):
+                            raise _TaskCancelled()
+                        conn.execute("UPDATE jobs SET stage='build_cad' WHERE id=?", (job_id,))
+                LOG.info("Job %s running build_cad via MCP", job_id)
+                asyncio.run(mcp_build(job_id))
+                items = inspect_artifacts(directory, expected_cad)
+                output["geometry_id"] = job_id
+                with db(write=True) as conn:
+                    if _is_cancelled_conn(conn, run_id, job_id):
+                        raise _TaskCancelled()
+                    register(conn, job, items)
+                    event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
+                    conn.execute("UPDATE jobs SET output=? WHERE id=?", (encode(output), job_id))
+                LOG.info("Job %s build_cad succeeded (%d artifacts)", job_id, len(items))
+            if sim_spec:
+                stage = "submit_simulation"
+                solver_mode = active_solver_mode()
+                if not solver_mode:
+                    raise RuntimeError("SOLVER_NOT_CONFIGURED")
+                template = effective_template_version()
+                LOG.info(
+                    "Job %s dispatching simulation (mode=%s, template=%s, dim=%s)",
+                    job_id, solver_mode, template, sim_spec.get("dimension", "2D"),
+                )
+                with db(write=True) as conn:
+                    if _is_cancelled_conn(conn, run_id, job_id):
+                        raise _TaskCancelled()
+                    conn.execute("UPDATE jobs SET stage=?,template_version=? WHERE id=?", (stage, template, job_id))
+                    event(conn, run_id, "tool.progress", tool=stage, state="running", job_id=job_id)
+                if solver_mode == "executable":
+                    result = solve(directory, template)
+                else:
+                    result = solve_with_comsol(job_id, directory, template)
+                if _is_cancelled(run_id, job_id):
+                    raise _TaskCancelled()
+                items = inspect_artifacts(directory, RESULTS)
+                output.update(simulation_status="succeeded", result=result)
+                try:
+                    with llm.use_config(run_model_config(run_id), run_id):
+                        notes = agent.explain_results(parameters, result["metrics"])
+                    (directory / "report.md").write_text(
+                        "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
+                    items += inspect_artifacts(directory, {"report.md": "text/markdown"})
+                    output["analysis"] = notes
+                except Exception as exc:
+                    LOG.warning("Analysis for %s unavailable (%s)", job_id, type(exc).__name__)
+                with db(write=True) as conn:
+                    if _is_cancelled_conn(conn, run_id, job_id):
+                        raise _TaskCancelled()
+                    register(conn, job, items)
+                    conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
+                                 (now(), encode(output), job_id))
+                    event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
+                    set_run(conn, run_id, "completed")
+                LOG.info("Job %s simulation succeeded", job_id)
+            else:
+                with db(write=True) as conn:
+                    if _is_cancelled_conn(conn, run_id, job_id):
+                        raise _TaskCancelled()
+                    conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
+                                 (now(), encode(output), job_id))
+                    set_run(conn, run_id, "completed")
+                LOG.info("Job %s completed (CAD only)", job_id)
+        except _TaskCancelled:
+            LOG.info("Job %s (run %s) cancelled; stopping execution", job_id, run_id)
+        except Exception as exc:
+            code = ("CAD_FAILED" if stage == "build_cad" else
+                    "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
+                    "SOLVER_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "SOLVER_FAILED")
+            LOG.exception("Job %s failed at stage=%s code=%s", job_id, stage, code)
+            solver_tail = tail_text(directory / "solver.log") if stage != "build_cad" else ""
+            if solver_tail:
+                LOG.error("Job %s solver.log tail:\n%s", job_id, solver_tail)
+            error_detail = f"{type(exc).__name__}: {exc}"
+            if solver_tail:
+                error_detail = f"{error_detail}\n\n--- solver.log tail ---\n{solver_tail}"
+            output["error_detail"] = error_detail[:4000]
+            if stage != "build_cad":
+                output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"
+
+            category, explanation = _explain_job_error(
+                run_id, parameters, stage, code, exc, solver_tail=solver_tail
+            )
+            output["error_category"] = category
+            if explanation:
+                output["analysis"] = explanation
+
             with db(write=True) as conn:
                 if _is_cancelled_conn(conn, run_id, job_id):
-                    raise _TaskCancelled()
-                register(conn, job, items)
-                conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
-                             (now(), encode(output), job_id))
-                event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
-                set_run(conn, run_id, "completed")
-        else:
-            with db(write=True) as conn:
-                if _is_cancelled_conn(conn, run_id, job_id):
-                    raise _TaskCancelled()
-                conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
-                             (now(), encode(output), job_id))
-                set_run(conn, run_id, "completed")
-    except _TaskCancelled:
-        LOG.info("Job %s (run %s) cancelled; stopping execution", job_id, run_id)
-    except Exception as exc:
-        code = ("CAD_FAILED" if stage == "build_cad" else
-                "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
-                "SOLVER_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "SOLVER_FAILED")
-        LOG.warning("Job %s: %s (%s: %s)", job_id, code, type(exc).__name__, str(exc)[:500])
-        if stage != "build_cad":
-            output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"
-        with db(write=True) as conn:
-            if _is_cancelled_conn(conn, run_id, job_id):
-                LOG.info("Job %s cancelled; suppressing failure %s", job_id, code)
-                return
-            conn.execute("UPDATE jobs SET state='failed',stage=?,error=?,output=?,finished_at=? WHERE id=?",
-                         (stage, code, encode(output), now(), job_id))
-            event(conn, run_id, "tool.progress", tool=stage, state="failed", job_id=job_id, error=code)
-            set_run(conn, run_id, "failed", error=code)
-            event(conn, run_id, "run.error", code=code)
+                    LOG.info("Job %s cancelled; suppressing failure %s", job_id, code)
+                    return
+                conn.execute(
+                    "UPDATE compute_tasks SET status='failed',error=?,finished_at=? WHERE job_id=? AND status IN ('queued','running')",
+                    (code, now(), job_id),
+                )
+                conn.execute("UPDATE jobs SET state='failed',stage=?,error=?,output=?,finished_at=? WHERE id=?",
+                             (stage, code, encode(output), now(), job_id))
+                event(conn, run_id, "tool.progress", tool=stage, state="failed", job_id=job_id, error=code)
+                if explanation:
+                    event(conn, run_id, "assistant.message", text=explanation)
+                # 保留 runs.answer（原始芯片设计提案），避免刷新后覆盖掉确认前的对话内容
+                set_run(conn, run_id, "failed", error=code)
+                event(conn, run_id, "run.error", code=code, category=category, analysis=explanation)
 
 
 def run_model_config(run_id):
@@ -373,7 +528,7 @@ def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id
         raise
 
     if proc.returncode != 0:
-        LOG.warning("Subprocess %s=%s exited abnormally (code=%s)", flag, resource_id, proc.returncode)
+        LOG.error("Subprocess %s=%s exited abnormally (code=%s)", flag, resource_id, proc.returncode)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id, job_id):
                 return
@@ -382,6 +537,10 @@ def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id
                 if cur and cur["state"] == "running":
                     conn.execute(
                         "UPDATE jobs SET state='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE id=?",
+                        (now(), job_id),
+                    )
+                    conn.execute(
+                        "UPDATE compute_tasks SET status='failed',error='WORKER_INTERRUPTED',finished_at=? WHERE job_id=? AND status IN ('queued','running')",
                         (now(), job_id),
                     )
                     set_run(conn, run_id, "failed", error="WORKER_INTERRUPTED")
@@ -464,7 +623,11 @@ if __name__ == "__main__":
     parser.add_argument("--exec-run", dest="exec_run", default=None)
     parser.add_argument("--exec-job", dest="exec_job", default=None)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
+    if args.exec_run or args.exec_job:
+        setup_logging("worker-exec")
+    else:
+        setup_logging(f"worker-{args.mode}" if args.mode != "all" else "worker")
+
     if args.exec_run:
         with db() as conn:
             row = conn.execute("SELECT * FROM runs WHERE id=?", (args.exec_run,)).fetchone()

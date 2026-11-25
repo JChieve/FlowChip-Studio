@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -14,14 +15,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from backend import llm
+from backend.compute_api import register_compute_routes
+from backend.logging_setup import install_fastapi_error_logging, setup_logging
+from backend.model_api import register_routes
 from backend.schema import Decision, Design, ID, LoginCodeInput, ProjectInput, RunInput
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
-from backend import llm
-from backend.compute_api import register_compute_routes
-from backend.model_api import register_routes
 from engineering.comsol_client import solver_capabilities
 
+LOG = logging.getLogger("flowchip.api")
 TERMINAL = {"completed", "failed", "rejected", "needs_input", "cancelled"}
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
@@ -88,11 +91,15 @@ def capabilities_payload(conn, identity: str):
 
 @asynccontextmanager
 async def lifespan(app):
+    log_path = setup_logging("api")
     init()
+    LOG.info("FlowChip API started (log_file=%s)", log_path)
     yield
+    LOG.info("FlowChip API shutting down")
 
 
 app = FastAPI(title="FlowChip Studio", version="0.1.0", lifespan=lifespan)
+install_fastapi_error_logging(app)
 origins = [v.strip() for v in os.getenv("FLOWCHIP_CORS_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"]
 if origins:
     app.add_middleware(CORSMiddleware, allow_origins=origins,
@@ -225,6 +232,7 @@ def _prepare_reusable_cad(conn, project_id: str, parent_id: str | None, new_job_
                 shutil.copy2(src_dir / fname, target_dir / fname)
             return True
         except Exception:
+            LOG.warning("Failed to reuse CAD from job %s for %s", cand["job_id"], new_job_id, exc_info=True)
             continue
     return False
 
@@ -250,6 +258,7 @@ def login_with_code(body: LoginCodeInput, request: Request):
     current = time.monotonic()
     recent = _prune_failures(client_key, current)
     if len(recent) >= LOGIN_MAX_FAILURES:
+        LOG.warning("Login rate-limited for client=%s", client_key)
         raise HTTPException(429, "TOO_MANY_LOGIN_ATTEMPTS")
     provided_digest = hashlib.sha256(body.code.encode()).digest()
     matched_identity = None
@@ -263,6 +272,7 @@ def login_with_code(body: LoginCodeInput, request: Request):
     if matched_identity is None:
         recent.append(current)
         _login_failures[client_key] = recent
+        LOG.warning("Invalid login code attempt from client=%s", client_key)
         raise HTTPException(401, "INVALID_LOGIN_CODE")
     _login_failures.pop(client_key, None)
     token = secrets.token_urlsafe(36)
@@ -360,7 +370,7 @@ def delete_project(project_id: ID, identity: Owner):
             try:
                 path.unlink()
             except OSError:
-                pass
+                LOG.warning("Failed to unlink artifact %s during project deletion", path, exc_info=True)
     jobs_root = base / "jobs"
     for job_id in job_ids:
         job_dir = jobs_root / job_id
@@ -559,23 +569,30 @@ async def events(run_id: ID, request: Request, identity: Owner,
     async def stream():
         nonlocal cursor
         idle = 0
-        while not await request.is_disconnected():
-            with db() as conn:
-                state = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()[0]
-                batch = conn.execute("SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 100",
-                                     (run_id, cursor)).fetchall()
-            for item in batch:
-                cursor = item["id"]
-                yield f"id: {cursor}\nevent: {item['type']}\ndata: {item['payload']}\n\n"
-            if len(batch) == 100:
-                continue
-            if state in TERMINAL:
-                return
-            idle = 0 if batch else idle + 1
-            if idle == 25:
-                idle = 0
-                yield ": heartbeat\n\n"
-            await asyncio.sleep(0.5)
+        try:
+            while not await request.is_disconnected():
+                with db() as conn:
+                    state_row = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                    if state_row is None:
+                        return
+                    state = state_row[0]
+                    batch = conn.execute("SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 100",
+                                         (run_id, cursor)).fetchall()
+                for item in batch:
+                    cursor = item["id"]
+                    yield f"id: {cursor}\nevent: {item['type']}\ndata: {item['payload']}\n\n"
+                if len(batch) == 100:
+                    continue
+                if state in TERMINAL:
+                    return
+                idle = 0 if batch else idle + 1
+                if idle == 25:
+                    idle = 0
+                    yield ": heartbeat\n\n"
+                await asyncio.sleep(0.5)
+        except Exception:
+            LOG.exception("SSE event stream crashed for run_id=%s", run_id)
+            raise
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})

@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import logging
 import os
 import socket
 import sys
+import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -26,28 +29,64 @@ from mcp.client.stdio import stdio_client
 from engineering.comsol_solver import detect_comsol
 
 LOG = logging.getLogger("flowchip.comsol_relay")
+_MAX_FAILURE_LOG_BYTES = 512 * 1024
 
 
-async def _run_local_mcp_simulation(payload: dict[str, Any], template_version: str, timeout: int) -> dict[str, Any]:
+def _configure_logging() -> None:
+    try:
+        from backend.logging_setup import setup_logging
+
+        log_path = setup_logging("comsol-relay")
+        LOG.info("COMSOL Relay logging initialized (log_file=%s)", log_path)
+    except Exception:
+        logging.basicConfig(
+            level=logging.INFO,
+            stream=sys.stderr,
+            format="%(asctime)s | %(levelname)-7s | pid=%(process)d | %(name)s | %(message)s",
+        )
+
+
+def _encode_failure_solver_log(work_dir: Path) -> dict[str, str]:
+    """Read and base64-encode solver.log on failure so the cloud server can persist and diagnose it."""
+    log_path = work_dir / "solver.log"
+    try:
+        if log_path.is_symlink() or not log_path.is_file() or log_path.stat().st_size <= 0:
+            return {}
+        raw = log_path.read_bytes()
+        if len(raw) > _MAX_FAILURE_LOG_BYTES:
+            raw = raw[-_MAX_FAILURE_LOG_BYTES:]
+        return {"solver.log": base64.b64encode(raw).decode("ascii")}
+    except Exception:
+        LOG.warning("Failed to read solver.log from %s", work_dir, exc_info=True)
+        return {}
+
+
+async def _run_local_mcp_simulation(
+    payload: dict[str, Any],
+    template_version: str,
+    timeout: int,
+    job_dir: str | None = None,
+) -> dict[str, Any]:
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "engineering.comsol_mcp"],
         env=dict(os.environ),
     )
+    tool_args: dict[str, Any] = {
+        "parameters": payload["parameters"],
+        "ports": payload["ports"],
+        "outline": payload.get("outline"),
+        "geometry_dxf_b64": payload.get("geometry_dxf_b64"),
+        "template_version": template_version,
+        "include_artifacts": True,
+    }
+    if job_dir:
+        tool_args["job_dir"] = job_dir
+
     async with asyncio.timeout(timeout + 60):
         async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
-            res = await session.call_tool(
-                "run_comsol_simulation",
-                {
-                    "parameters": payload["parameters"],
-                    "ports": payload["ports"],
-                    "outline": payload.get("outline"),
-                    "geometry_dxf_b64": payload.get("geometry_dxf_b64"),
-                    "template_version": template_version,
-                    "include_artifacts": True,
-                },
-            )
+            res = await session.call_tool("run_comsol_simulation", tool_args)
             if res.isError:
                 err_txt = getattr(res.content[0], "text", "COMSOL MCP error") if res.content else "COMSOL MCP error"
                 raise RuntimeError(err_txt)
@@ -128,32 +167,53 @@ def run_relay(
             template_version = task["template_version"]
             LOG.info("Claimed simulation task %s (job %s)", task_id, job_id)
 
-            try:
-                output = asyncio.run(
-                    _run_local_mcp_simulation(task["payload"], template_version, timeout)
-                )
-                complete_body = {
-                    "node_id": eff_node_id,
-                    "status": "succeeded",
-                    "result": output["result"],
-                    "artifacts_b64": output.get("artifacts_b64") or {},
-                }
-                LOG.info("Simulation task %s succeeded, uploading artifacts...", task_id)
-            except Exception as exc:
-                LOG.exception("Simulation task %s failed", task_id)
-                complete_body = {
-                    "node_id": eff_node_id,
-                    "status": "failed",
-                    "error": str(exc)[:1800],
-                }
+            with tempfile.TemporaryDirectory(prefix=f"flowchip_relay_{job_id}_") as tmp_dir:
+                work_dir = Path(tmp_dir)
+                try:
+                    output = asyncio.run(
+                        _run_local_mcp_simulation(
+                            task["payload"],
+                            template_version,
+                            timeout,
+                            job_dir=str(work_dir),
+                        )
+                    )
+                    complete_body: dict[str, Any] = {
+                        "node_id": eff_node_id,
+                        "status": "succeeded",
+                        "result": output["result"],
+                        "artifacts_b64": output.get("artifacts_b64") or {},
+                    }
+                    LOG.info("Simulation task %s succeeded, uploading artifacts...", task_id)
+                except Exception as exc:
+                    LOG.exception("Simulation task %s failed", task_id)
+                    failure_artifacts = _encode_failure_solver_log(work_dir)
+                    complete_body = {
+                        "node_id": eff_node_id,
+                        "status": "failed",
+                        "error": str(exc)[:7500],
+                        "artifacts_b64": failure_artifacts,
+                    }
+                    LOG.info(
+                        "Uploading failure report for task %s (has_solver_log=%s)",
+                        task_id,
+                        "solver.log" in failure_artifacts,
+                    )
 
-            done = client.post(
-                f"{base}/api/compute/tasks/{task_id}/complete",
-                json=complete_body,
-                timeout=300.0,
-            )
-            done.raise_for_status()
-            LOG.info("Reported completion for task %s (%s)", task_id, complete_body["status"])
+            try:
+                done = client.post(
+                    f"{base}/api/compute/tasks/{task_id}/complete",
+                    json=complete_body,
+                    timeout=300.0,
+                )
+                done.raise_for_status()
+                LOG.info("Reported completion for task %s (%s)", task_id, complete_body["status"])
+            except Exception:
+                LOG.exception("Failed to report completion for task %s", task_id)
+                if once:
+                    raise
+                time.sleep(max(poll_interval, 5.0))
+
             if once:
                 return
 
@@ -175,7 +235,7 @@ def main() -> None:
     parser.add_argument("--timeout", type=int, default=int(os.getenv("FLOWCHIP_SOLVER_TIMEOUT", "1800")))
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    _configure_logging()
     if not args.server or not args.token:
         raise SystemExit("Both --server (or FLOWCHIP_REMOTE_SERVER) and --token (or FLOWCHIP_COMPUTE_TOKEN) are required")
     run_relay(

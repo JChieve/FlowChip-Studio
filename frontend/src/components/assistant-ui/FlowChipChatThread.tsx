@@ -156,7 +156,23 @@ const LiveRunExtras: React.FC = () => {
 
   const isCancelled =
     liveRun.status === 'cancelled' || liveRun.error === 'USER_CANCELLED';
+  const isJobFailed = Boolean((liveRun.error && !isCancelled) || liveJob?.state === 'failed');
+  const errorCategory = (
+    liveJob?.output as { error_category?: string } | null | undefined
+  )?.error_category;
+  const hasFailureAdvice = isJobFailed && Boolean(liveJob?.output?.analysis);
   const cardDesign = liveRun.pending?.parameters || liveRunDesign || formDesign;
+
+  const bannerDescription =
+    liveRun.error === 'SOLVER_NOT_CONFIGURED'
+      ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 CAD 几何文件已就绪并可在右侧“文件”面板下载。'
+      : hasFailureAdvice
+      ? errorCategory === 'environment'
+        ? '本次失败属于算力节点或系统环境异常（非芯片参数问题），请查看下方 AI 诊断说明。'
+        : 'AI 已结合后台求解日志生成原因分析与修改建议，请查看下方诊断卡片。'
+      : liveRun.error === 'SOLVER_TIMEOUT'
+      ? '求解耗时超过上限，可能是算力节点繁忙或模型网格过密，请稍后重试或先切换为 2D 仿真验证。'
+      : '请检查参数约束或稍后重试。';
 
   return (
     <div className="mt-3 flex flex-col gap-3">
@@ -202,11 +218,7 @@ const LiveRunExtras: React.FC = () => {
           status="error"
           container="card"
           title={`运行状态：${liveRun.error}`}
-          description={
-            liveRun.error === 'SOLVER_NOT_CONFIGURED'
-              ? '当前服务器未配置 COMSOL 求解器可执行文件，因此不显示模拟流场数值；但 CAD 几何文件已就绪并可在右侧“文件”面板下载。'
-              : '请检查参数约束或稍后重试。'
-          }
+          description={bannerDescription}
         />
       )}
 
@@ -246,9 +258,18 @@ const LiveRunExtras: React.FC = () => {
         <Card elevation="low" padding={4} className="rounded-xl">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-[13px] font-semibold text-[var(--text)]">
-              AI 仿真结果解读
+              {isJobFailed ? 'AI 排障诊断与建议' : 'AI 仿真结果解读'}
             </span>
-            <Badge variant="info" label="COMSOL 报告" />
+            <Badge
+              variant="info"
+              label={
+                isJobFailed
+                  ? errorCategory === 'environment'
+                    ? '环境诊断'
+                    : '排障建议'
+                  : 'COMSOL 报告'
+              }
+            />
           </div>
           <MarkdownMessage content={liveJob.output.analysis} className="md-analysis" />
         </Card>

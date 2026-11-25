@@ -297,7 +297,11 @@ export interface RunSSEHandlers {
     data: { id: string; name: string; media_type: string; job_id: string },
     eventId: number
   ) => void;
-  onRunError?: (code: string, eventId: number) => void;
+  onRunError?: (
+    code: string,
+    eventId: number,
+    meta?: { category?: string; analysis?: string | null }
+  ) => void;
   onSnapshotRefresh?: (snapshot: RunSnapshot) => void;
   onConnectionError?: (err: unknown) => void;
 }
@@ -371,7 +375,10 @@ export function subscribeRunEvents(
       }
       case 'run.error': {
         if (typeof payload.code === 'string') {
-          handlers.onRunError?.(payload.code, id);
+          handlers.onRunError?.(payload.code, id, {
+            category: typeof payload.category === 'string' ? payload.category : undefined,
+            analysis: typeof payload.analysis === 'string' ? payload.analysis : null,
+          });
         }
         break;
       }
