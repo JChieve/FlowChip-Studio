@@ -1,7 +1,7 @@
 #!/bin/sh
 # Start or restart missing services for this installation. Intended for Linux cron.
 set -eu
-umask 077
+umask 007
 base=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 cd "$base/current"
 exec 9>"$base/start.lock"
@@ -10,6 +10,7 @@ set -a
 . "$base/flowchip.env"
 set +a
 export FLOWCHIP_DATA="$base/data"
+export FLOWCHIP_LOG_DIR="$base/logs"
 python="$base/current/.venv/bin/python"
 
 ensure() {
@@ -24,7 +25,7 @@ ensure() {
                 return 0
            fi ;;
     esac
-    nohup "$python" -m "$@" </dev/null >>"$base/$service.log" 2>&1 9>&- &
+    nohup "$python" -m "$@" </dev/null >>"$base/logs/$service-stdout.log" 2>&1 9>&- &
     printf '%s\n' "$!" > "$pidfile"
 }
 
