@@ -99,6 +99,21 @@ def _rounded_rect_poly(
     return _local_poly(cx, cy, math.radians(angle_deg), local)
 
 
+def _chamber_edge_anchors(
+    chamber_id: str, cx: float, cy: float, width: float, length: float, angle_deg: float
+) -> dict[str, tuple[float, float]]:
+    """计算腔室左/右/上/下四个边缘中点的全局坐标锚点。"""
+    heading = math.radians(angle_deg)
+    hw = length / 2.0
+    hh = width / 2.0
+    return {
+        f"{chamber_id}_left": _local_to_global(cx, cy, heading, -hw, 0.0),
+        f"{chamber_id}_right": _local_to_global(cx, cy, heading, hw, 0.0),
+        f"{chamber_id}_top": _local_to_global(cx, cy, heading, 0.0, hh),
+        f"{chamber_id}_bottom": _local_to_global(cx, cy, heading, 0.0, -hh),
+    }
+
+
 def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polygon:
     """沿折线中心点列生成恒定宽度的连通流道多边形（含端点与拐角圆盘衔接）。"""
     if len(pts) < 2:
@@ -120,6 +135,64 @@ def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polyg
     if merged.geom_type == "MultiPolygon":
         merged = max(merged.geoms, key=lambda g: g.area)
     return merged
+
+
+def _build_smooth_serpentine_polys(
+    p_start: tuple[float, float],
+    p_end: tuple[float, float],
+    width: float,
+    cycles: int,
+    amplitude: float,
+    pitch: float,
+    label: str,
+) -> list[Polygon]:
+    """在两点间生成带平滑圆弧拐角和两端直引线的蛇形通道多边形列表。"""
+    dx, dy = p_end[0] - p_start[0], p_end[1] - p_start[1]
+    span = math.hypot(dx, dy)
+    if span <= 1e-6:
+        raise ValueError(f"Serpentine channel '{label}' start and end overlap")
+
+    heading = math.atan2(dy, dx)
+    w = float(width)
+    amp = float(amplitude)
+    cyc = int(cycles)
+    min_pitch = 2.4 * w
+    min_amp = 1.4 * w
+
+    if amp < min_amp:
+        raise ValueError(
+            f"Serpentine channel '{label}' amplitude ({amp:.1f} um) "
+            f"must be >= {min_amp:.1f} um (1.4 * width)"
+        )
+
+    max_fit_pitch = (span * 0.92) / (cyc + 0.5)
+    eff_pitch = min(float(pitch), max_fit_pitch)
+    if eff_pitch < min_pitch:
+        raise ValueError(
+            f"Serpentine channel '{label}' span ({span:.1f} um) is too short "
+            f"for {cyc} cycles at width {w:.1f} um; increase distance, reduce cycles, or use style='straight'"
+        )
+
+    r = min(eff_pitch / 4.0, amp / 2.0)
+    total_serp_dx = 2.0 * r + cyc * eff_pitch
+    lead = max(0.0, (span - total_serp_dx) / 2.0)
+    sx, sy = _local_to_global(p_start[0], p_start[1], heading, lead, 0.0)
+    serp_poly, (ex, ey, _) = _serpentine_rounded_polygon(sx, sy, heading, w, cyc, amp, eff_pitch)
+    if not serp_poly.is_valid:
+        serp_poly = serp_poly.buffer(0)
+    if serp_poly.geom_type == "MultiPolygon":
+        serp_poly = max(serp_poly.geoms, key=lambda g: g.area)
+    if serp_poly.geom_type != "Polygon" or not serp_poly.is_valid or serp_poly.area <= 0:
+        raise ValueError(f"Serpentine channel '{label}' produced an invalid geometry")
+
+    parts: list[Polygon] = [serp_poly]
+    if lead > 1e-3:
+        parts.append(_polyline_ribbon_poly([p_start, (sx, sy)], w))
+        parts.append(_polyline_ribbon_poly([(ex, ey), p_end], w))
+    else:
+        parts.append(_circle_poly(p_start[0], p_start[1], w, segments=24))
+        parts.append(_circle_poly(p_end[0], p_end[1], w, segments=24))
+    return parts
 
 
 def _spiral_ribbon_poly(
@@ -284,17 +357,33 @@ def _gradient_tree_polys(
                 polys.append(_polyline_ribbon_poly([to_g(cur_x, y_up), to_g(mix_x0, y_dn)], w))
 
         for y_dn in next_ys:
+            p0 = to_g(mix_x0, y_dn)
+            p1 = to_g(mix_x1, y_dn)
             if el.serpentine_cycles > 0:
-                serp_pts = [to_g(mix_x0, y_dn)]
-                step_x = el.stage_length / (el.serpentine_cycles * 2)
-                for k in range(el.serpentine_cycles * 2):
-                    lx = mix_x0 + (k + 0.5) * step_x
-                    ly = y_dn + (el.serpentine_amplitude if k % 2 == 0 else -el.serpentine_amplitude)
-                    serp_pts.append(to_g(lx, ly))
-                serp_pts.append(to_g(mix_x1, y_dn))
-                polys.append(_polyline_ribbon_poly(serp_pts, w))
+                target_pitch = (el.stage_length * 0.92) / (el.serpentine_cycles + 0.5)
+                if el.serpentine_amplitude >= 1.4 * w and target_pitch >= 2.4 * w:
+                    polys.extend(
+                        _build_smooth_serpentine_polys(
+                            p0,
+                            p1,
+                            w,
+                            el.serpentine_cycles,
+                            el.serpentine_amplitude,
+                            target_pitch,
+                            f"{el.id}_s{s}",
+                        )
+                    )
+                else:
+                    serp_pts = [p0]
+                    step_x = el.stage_length / (el.serpentine_cycles * 2)
+                    for k in range(el.serpentine_cycles * 2):
+                        lx = mix_x0 + (k + 0.5) * step_x
+                        ly = y_dn + (el.serpentine_amplitude if k % 2 == 0 else -el.serpentine_amplitude)
+                        serp_pts.append(to_g(lx, ly))
+                    serp_pts.append(p1)
+                    polys.append(_polyline_ribbon_poly(serp_pts, w))
             else:
-                polys.append(_polyline_ribbon_poly([to_g(mix_x0, y_dn), to_g(mix_x1, y_dn)], w))
+                polys.append(_polyline_ribbon_poly([p0, p1], w))
 
         cur_x = mix_x1
         prev_ys = next_ys
@@ -630,6 +719,8 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
             ox, oy = _resolve_origin(el, node_centers)
             poly = _rounded_rect_poly(ox, oy, el.width, el.length, el.corner_radius, el.angle_deg)
             register_solid_node(el.id, ox, oy, poly, is_port=False, area_um2=el.width * el.length)
+            for k, pt in _chamber_edge_anchors(el.id, ox, oy, el.width, el.length, el.angle_deg).items():
+                node_centers.setdefault(k, pt)
         elif el.kind == "node":
             if el.id in node_centers:
                 raise ValueError(f"Duplicate node id '{el.id}'")
@@ -696,6 +787,8 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                         assert t.width is not None and t.length is not None
                         poly = _rounded_rect_poly(cx, cy, t.width, t.length, t.corner_radius, t.angle_deg)
                         register_solid_node(nid, cx, cy, poly, is_port=False, area_um2=t.width * t.length)
+                        for k, pt in _chamber_edge_anchors(nid, cx, cy, t.width, t.length, t.angle_deg).items():
+                            node_centers.setdefault(k, pt)
                     col_ids.append(nid)
                 grid_ids.append(col_ids)
 
@@ -763,20 +856,17 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
             all_polys.append(_polyline_ribbon_poly(pts, min(el.width_start, el.width_end)))
         elif el.style == "serpentine":
             assert el.cycles is not None and el.amplitude is not None and el.pitch is not None
-            dx, dy = p_end[0] - p_start[0], p_end[1] - p_start[1]
-            span = math.hypot(dx, dy)
-            if span <= 1e-6:
-                raise ValueError(f"Serpentine channel '{el.from_id}->{el.to_id}' start and end overlap")
-            heading = math.atan2(dy, dx)
-            amp = el.amplitude
-            step_x = span / max(1, el.cycles * 2)
-            serp_pts: list[tuple[float, float]] = [p_start]
-            for k in range(el.cycles * 2):
-                x_mid = (k + 0.5) * step_x
-                y_sign = 1.0 if k % 2 == 0 else -1.0
-                serp_pts.append(_local_to_global(p_start[0], p_start[1], heading, x_mid, y_sign * amp))
-            serp_pts.append(p_end)
-            all_polys.append(_polyline_ribbon_poly(serp_pts, el.width))
+            all_polys.extend(
+                _build_smooth_serpentine_polys(
+                    p_start,
+                    p_end,
+                    el.width,
+                    el.cycles,
+                    el.amplitude,
+                    el.pitch,
+                    f"{el.from_id}->{el.to_id}",
+                )
+            )
 
     # 为无圆形储液池的开放端头 node 补齐端口元数据（自动计算端面朝向法向量）
     for nid, (cx, cy) in pending_open_nodes.items():

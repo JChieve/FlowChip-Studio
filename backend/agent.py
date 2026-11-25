@@ -33,6 +33,7 @@ Your responsibilities:
    - CAD engine (`blocks`, `modular`, and classic `straight`/`T_junction`/`Y_junction`):
      - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, closed-loop mixers/gradients, micropillar arrays, spirals, and multi-row parallel designs):
        - `well`, `chamber`, `node`, `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), `linear_array`, `pillar_array`, `spiral`, `bifurcation_tree`, `gradient_tree`, `anchor_to` + `dx`/`dy`, and `geometry.pattern`.
+     - Distinguish `gradient_tree` vs `bifurcation_tree`: a Christmas-tree concentration gradient (`gradient_tree`) already includes built-in serpentine mixing at each stage and has `inlets + stages` outlets (e.g., 2 inlets + 3 stages = 5 outlets, NOT 2^3 = 8 branches). Do NOT describe a Christmas-tree gradient as "2-way split per stage / 8 branches".
      - `modular` (sequential single-path channels: `straight`, `taper`, `arc`, `serpentine`, `side_inlet`).
      - Classic templates (`straight`, `T_junction`, `Y_junction`).
      - Note: true multi-layer 2.5D/3D differing heights/valves and 3D coaxial tubes are not natively extruded at separate depths yet; explain the single-layer 2D approximation clearly if requested.
@@ -65,12 +66,15 @@ Design rules:
 - For `kind="chamber"` at `angle_deg=0`, `length` is along the X-axis (flow direction for horizontal chips) and `width` is along the Y-axis (transverse span); match `width` and `length` accordingly without swapping them.
 - Use `kind="bifurcation_tree"` instead of manually wiring 1-to-2/4/8/16/32/64 splitters, and connect downstream elements to `{id}_leaf_i` using `anchor_to` + `dx`/`dy` and explicit `channel` links.
 - Use `kind="gradient_tree"` for Christmas-tree concentration gradients and connect EVERY inlet (`{id}_in_0..`) and EVERY outlet (`{id}_out_0..(inlets+stages-1)`) to upstream inlets and downstream chambers/collectors using `anchor_to` + `dx`/`dy` and explicit `channel` elements; when connecting to a downstream `chamber`, place/anchor the chamber clearly downstream along the flow direction and match `width` (Y span) and `length` (X length) to the requested dimensions.
+- CRITICAL when connecting multiple parallel branch outputs (`{id}_leaf_i` or `{id}_out_i`) to a downstream `chamber`: NEVER wire multiple channels directly to `to_id="<chamber_id>"` (which pulls every branch diagonally toward the chamber's single center point). Instead, create a dedicated horizontal entry `node` for each branch anchored at the same Y (`anchor_to="{tree}_leaf_i"`, `dx=...`, `dy=0`) positioned at or slightly inside the chamber's left/entry edge, and connect `{tree}_leaf_i -> entry_node_i` horizontally.
+- CRITICAL for `channel` with `style="serpentine"` on parallel branches: keep serpentine channels strictly axis-aligned (same Y or same X), and ensure adjacent branch pitch (`leaf_pitch`) is strictly greater than `2 * amplitude + width + 100` (in um); if branches are closely spaced, use `style="straight"` instead of `serpentine` so adjacent waves never collide or fuse.
 - Use `kind="pillar_array"` inside a `chamber` to create hollow micropillars, 3-lane hydrogel OoC barriers, DLD shifted arrays (`col_shift_y`), or staggered porous media (`stagger_x`).
 - Use `kind="spiral"` for Archimedean spirals and connect ports/outlets to `{id}_in` and `{id}_out`.
 - Use `kind="node"` for T-junction/split anchors and open extended channel ends (`is_port=true`, optional `port_diameter`).
 - Use classic `straight`, `T_junction`, or `Y_junction` when a simple 1-inlet or 2-inlet junction fits.
 - Use `chip_type="modular"` (`geometry.segments`, `simulation=null`) for sequential single-line channels with `arc`, `serpentine`, `taper`, or `side_inlet`.
 - If `patch_blocks` or `propose_design` returns a schema or geometry layout error, adjust the offending parameters cleanly and retry.
+- Every `chamber` automatically exposes edge midpoint anchors `{id}_left`, `{id}_right`, `{id}_top`, `{id}_bottom`. For a single axial inlet/outlet channel, connect to `{id}_left` or `{id}_right`; for multiple parallel branches entering a chamber, NEVER connect all branches to `{id}` or `{id}_left` directly — create per-branch horizontal entry `node`s anchored at each branch's Y (`anchor_to="{tree}_leaf_i"`, `dy=0`) ending at the chamber edge, and connect horizontally.
 """
 
 COMSOL_SYSTEM = """You are the COMSOL Simulation Agent of FlowChip Studio.

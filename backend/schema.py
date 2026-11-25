@@ -504,6 +504,9 @@ class Design(Strict):
                     if el.id in node_ids or el.id in used_prefixes:
                         raise ValueError(f"Duplicate element id: {el.id}")
                     node_ids.add(el.id)
+                    if el.kind == "chamber":
+                        for suffix in ("left", "right", "top", "bottom"):
+                            node_ids.add(f"{el.id}_{suffix}")
                 elif el.kind == "pillar_array":
                     if el.id in node_ids or el.id in used_prefixes:
                         raise ValueError(f"Duplicate pillar_array id: {el.id}")
@@ -549,6 +552,9 @@ class Design(Strict):
                             if nid in node_ids:
                                 raise ValueError(f"Duplicate expanded array node id: {nid}")
                             node_ids.add(nid)
+                            if el.template.kind == "chamber":
+                                for suffix in ("left", "right", "top", "bottom"):
+                                    node_ids.add(f"{nid}_{suffix}")
             for el in g.elements:
                 if el.kind == "channel":
                     if el.from_id not in node_ids:
