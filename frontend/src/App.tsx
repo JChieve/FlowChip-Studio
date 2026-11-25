@@ -677,6 +677,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
       geometry: {
         unit: 'um',
         channel_height: finiteOr(design.geometry.channel_height, 200),
+        fillet_radius_um: positiveOrNull(design.geometry.fillet_radius_um),
         continuous_channel_width: null,
         continuous_channel_length: null,
         outlet_width: null,
@@ -739,6 +740,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
       geometry: {
         unit: 'um',
         channel_height: finiteOr(design.geometry.channel_height, 50),
+        fillet_radius_um: positiveOrNull(design.geometry.fillet_radius_um),
         continuous_channel_width: firstW,
         continuous_channel_length: firstL,
         outlet_width: lastW,
@@ -769,6 +771,7 @@ function sanitizeDesignForSubmit(design: Design): Design {
       ...design.geometry,
       unit: 'um',
       channel_height: finiteOr(design.geometry.channel_height, 50),
+      fillet_radius_um: positiveOrNull(design.geometry.fillet_radius_um),
       continuous_channel_width: finiteOr(design.geometry.continuous_channel_width, 100),
       continuous_channel_length: finiteOr(design.geometry.continuous_channel_length, 1000),
       outlet_width: finiteOr(design.geometry.outlet_width, 100),
@@ -915,6 +918,13 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
         source: '拓扑统计',
       },
     ];
+    if (g.fillet_radius_um != null) {
+      rows.push({
+        label: '拐角倒角半径',
+        value: `R ${g.fillet_radius_um} μm`,
+        source: '消除尖角奇点',
+      });
+    }
     if (pat && ((pat.count_x ?? 1) > 1 || (pat.count_y ?? 1) > 1)) {
       rows.push({
         label: '整组阵列复制 (pattern)',
@@ -955,6 +965,13 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
       },
       { label: '通道高度', value: `${g.channel_height} μm`, source: '设计参数' },
     ];
+    if (g.fillet_radius_um != null) {
+      rows.push({
+        label: '拐角倒角半径',
+        value: `R ${g.fillet_radius_um} μm`,
+        source: '消除尖角奇点',
+      });
+    }
     if (g.inlet_port_diameter != null) {
       rows.push({
         label: '主入口圆孔直径',
@@ -1052,6 +1069,13 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
   if (g.branch_angle_deg != null) {
     rows.push({ label: '支路夹角', value: `${g.branch_angle_deg}°`, source: '设计参数' });
   }
+  if (g.fillet_radius_um != null) {
+      rows.push({
+        label: '拐角倒角半径',
+        value: `R ${g.fillet_radius_um} μm`,
+        source: '消除尖角奇点',
+      });
+    }
   appendSimulationParamRows(rows, s, isAiProposal);
   return rows;
 }
@@ -2219,6 +2243,7 @@ export const App: React.FC = () => {
           geometry: {
             ...DEFAULT_BLOCKS_DESIGN.geometry,
             channel_height: prev.geometry.channel_height || 200,
+            fillet_radius_um: prev.geometry.fillet_radius_um ?? null,
             elements:
               prev.geometry.elements && prev.geometry.elements.length > 0
                 ? prev.geometry.elements
@@ -2252,6 +2277,7 @@ export const App: React.FC = () => {
           geometry: {
             ...DEFAULT_MODULAR_DESIGN.geometry,
             channel_height: prev.geometry.channel_height || 50,
+            fillet_radius_um: prev.geometry.fillet_radius_um ?? null,
             inlet_port_diameter:
               prev.geometry.inlet_port_diameter ?? DEFAULT_MODULAR_DESIGN.geometry.inlet_port_diameter,
             outlet_port_diameter:
@@ -4186,6 +4212,68 @@ export const App: React.FC = () => {
                             <span className="unit">μm</span>
                           </label>
                         </div>
+                        <div className="field">
+                          <div className="field-label">
+                            拐角倒角半径
+                            <span className="src-tag">可选 · 防奇点</span>
+                          </div>
+                          <label
+                            className={`input ${
+                              changedFields.has('fillet_radius_um') ? 'changed' : ''
+                            }`}
+                          >
+                            <input
+                              type="number"
+                              min={0}
+                              max={5000}
+                              step={5}
+                              placeholder="留空不倒角"
+                              value={formDesign.geometry.fillet_radius_um ?? ''}
+                              onChange={(e) => {
+                                const val = parseOptionalNumber(e.target.value);
+                                setChangedFields((s) => new Set(s).add('fillet_radius_um'));
+                                setFormDesign((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    fillet_radius_um: positiveOrNull(val),
+                                  },
+                                }));
+                              }}
+                            />
+                            <span className="unit">μm</span>
+                          </label>
+                          <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                            {[
+                              { label: '不倒角', value: null },
+                              { label: '10 μm', value: 10 },
+                              { label: '20 μm', value: 20 },
+                              { label: '50 μm', value: 50 },
+                            ].map((opt) => (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                className={`btn btn-sm ${
+                                  (formDesign.geometry.fillet_radius_um ?? null) === opt.value
+                                    ? 'btn-primary'
+                                    : 'btn-secondary'
+                                }`}
+                                onClick={() => {
+                                  setChangedFields((s) => new Set(s).add('fillet_radius_um'));
+                                  setFormDesign((prev) => ({
+                                    ...prev,
+                                    geometry: {
+                                      ...prev.geometry,
+                                      fillet_radius_um: opt.value,
+                                    },
+                                  }));
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
 
                         {formDesign.chip_type !== 'modular' && formDesign.chip_type !== 'blocks' && (
                           <>
@@ -4616,6 +4704,11 @@ export const App: React.FC = () => {
                                       </span>
                                     </>
                                   )}
+                                  {ver.parameters.geometry.fillet_radius_um != null && (
+                                    <span className="badge">
+                                      倒角 R{ver.parameters.geometry.fillet_radius_um} μm
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="tl-actions" onClick={(e) => e.stopPropagation()}>
                                   <Button
@@ -4888,6 +4981,31 @@ export const App: React.FC = () => {
                               },
                             }))
                           }
+                        />
+                        <span className="unit">μm</span>
+                      </label>
+                    </div>
+
+                    <div className="form-field">
+                      <label>拐角倒角半径（可选）</label>
+                      <label className="input">
+                        <input
+                          type="number"
+                          min={0}
+                          max={5000}
+                          step={5}
+                          placeholder="留空不倒角"
+                          value={formDesign.geometry.fillet_radius_um ?? ''}
+                          onChange={(e) => {
+                            const val = parseOptionalNumber(e.target.value);
+                            setFormDesign((prev) => ({
+                              ...prev,
+                              geometry: {
+                                ...prev.geometry,
+                                fillet_radius_um: positiveOrNull(val),
+                              },
+                            }));
+                          }}
                         />
                         <span className="unit">μm</span>
                       </label>

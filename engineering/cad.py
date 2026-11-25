@@ -451,6 +451,159 @@ def _clean_outline(
     return _orient_ring(pts, ccw=ccw)
 
 
+def _point_to_segment_dist(
+    px: float, py: float, a: tuple[float, float], b: tuple[float, float]
+) -> float:
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    seg_len2 = vx * vx + vy * vy
+    if seg_len2 <= 1e-12:
+        return math.hypot(px - a[0], py - a[1])
+    t = max(0.0, min(1.0, ((px - a[0]) * vx + (py - a[1]) * vy) / seg_len2))
+    proj_x = a[0] + t * vx
+    proj_y = a[1] + t * vy
+    return math.hypot(px - proj_x, py - proj_y)
+
+
+def _collect_protected_port_segments(
+    ports: list[dict], channel_height: float
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """收集所有无圆形储液池的平口端口边界线段，倒角时跳过这些端面角点以保持边界平直。"""
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    h = max(float(channel_height), 1e-9)
+    for port in ports:
+        if port.get("port_diameter_um") is not None:
+            continue
+        normal = port.get("normal") or [0.0, 0.0, 1.0]
+        nx, ny = float(normal[0]), float(normal[1])
+        norm = math.hypot(nx, ny)
+        if norm < 1e-6:
+            continue
+        nx, ny = nx / norm, ny / norm
+        tx, ty = -ny, nx
+        px, py = float(port["center_um"][0]), float(port["center_um"][1])
+        width = float(port.get("area_um2", 0.0)) / h
+        hw = 0.5 * width
+        segs.append(((px - tx * hw, py - ty * hw), (px + tx * hw, py + ty * hw)))
+    return segs
+
+
+def _fillet_ring(
+    ring: list[tuple[float, float]],
+    radius: float,
+    protected_segs: list[tuple[tuple[float, float], tuple[float, float]]],
+    *,
+    ccw: bool,
+    max_corner_deg: float = 158.0,
+    arc_step_deg: float = 10.0,
+) -> list[tuple[float, float]]:
+    """对闭合轮廓中的尖角做自适应圆弧倒角（跳过离散圆弧与平口端口端面）。"""
+    n = len(ring)
+    if n < 3 or radius <= 1e-6:
+        return ring
+
+    max_corner_rad = math.radians(max_corner_deg)
+    min_corner_rad = math.radians(5.0)
+    out: list[tuple[float, float]] = []
+
+    for i in range(n):
+        p_prev = ring[(i - 1) % n]
+        p_curr = ring[i]
+        p_next = ring[(i + 1) % n]
+
+        if protected_segs and any(
+            _point_to_segment_dist(p_curr[0], p_curr[1], a, b) <= 1.0
+            for a, b in protected_segs
+        ):
+            out.append(p_curr)
+            continue
+
+        v1x, v1y = p_prev[0] - p_curr[0], p_prev[1] - p_curr[1]
+        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        if l1 <= 1e-3 or l2 <= 1e-3:
+            out.append(p_curr)
+            continue
+
+        u1x, u1y = v1x / l1, v1y / l1
+        u2x, u2y = v2x / l2, v2y / l2
+        dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+        theta = math.acos(dot)
+        if theta >= max_corner_rad or theta <= min_corner_rad:
+            out.append(p_curr)
+            continue
+
+        half_theta = 0.5 * theta
+        tan_half = math.tan(half_theta)
+        sin_half = math.sin(half_theta)
+        if tan_half <= 1e-9 or sin_half <= 1e-9:
+            out.append(p_curr)
+            continue
+
+        d_max = 0.4 * min(l1, l2)
+        d = min(radius / tan_half, d_max)
+        r_eff = d * tan_half
+        if r_eff < 0.5:
+            out.append(p_curr)
+            continue
+
+        t1 = (p_curr[0] + u1x * d, p_curr[1] + u1y * d)
+        t2 = (p_curr[0] + u2x * d, p_curr[1] + u2y * d)
+
+        bx, by = u1x + u2x, u1y + u2y
+        blen = math.hypot(bx, by)
+        if blen <= 1e-9:
+            out.append(p_curr)
+            continue
+
+        dist_c = r_eff / sin_half
+        cx = p_curr[0] + (bx / blen) * dist_c
+        cy = p_curr[1] + (by / blen) * dist_c
+
+        a1 = math.atan2(t1[1] - cy, t1[0] - cx)
+        a2 = math.atan2(t2[1] - cy, t2[0] - cx)
+        da = a2 - a1
+        while da <= -math.pi:
+            da += 2.0 * math.pi
+        while da > math.pi:
+            da -= 2.0 * math.pi
+
+        steps = max(4, min(16, int(math.ceil(abs(math.degrees(da)) / arc_step_deg))))
+        out.append(t1)
+        for k in range(1, steps):
+            ang = a1 + da * (k / steps)
+            out.append((cx + r_eff * math.cos(ang), cy + r_eff * math.sin(ang)))
+        out.append(t2)
+
+    cleaned = _clean_outline(out, ccw=ccw)
+    cand = Polygon(cleaned)
+    if cand.is_valid and cand.area > 0 and not cand.interiors:
+        return cleaned
+    return ring
+
+
+def _apply_fillet_to_shapes(
+    shapes: list[dict], ports: list[dict], channel_height: float, fillet_radius: float | None
+) -> list[dict]:
+    if fillet_radius is None or fillet_radius <= 0:
+        return shapes
+    radius = float(fillet_radius)
+    protected_segs = _collect_protected_port_segments(ports, channel_height)
+    result: list[dict] = []
+    for shape in shapes:
+        new_ext = _fillet_ring(shape["exterior"], radius, protected_segs, ccw=True)
+        new_holes = [
+            _fillet_ring(h, radius, [], ccw=False)
+            for h in (shape.get("holes") or [])
+        ]
+        cand = Polygon(new_ext, new_holes)
+        if cand.is_valid and cand.area > 0:
+            result.append({"exterior": new_ext, "holes": new_holes})
+        else:
+            result.append(shape)
+    return result
+
+
 def _polygon_to_shape_dict(poly: Polygon) -> dict:
     exterior = _clean_outline(list(poly.exterior.coords)[:-1], ccw=True)
     holes: list[list[tuple[float, float]]] = []
@@ -1308,11 +1461,14 @@ def _modular_layout(design: Design):
 
 
 def layout_shapes(design: Design) -> tuple[list[dict], list[dict]]:
+    fillet_r = getattr(design.geometry, "fillet_radius_um", None)
     if design.chip_type == "blocks":
-        return _blocks_layout(design)
+        shapes, ports = _blocks_layout(design)
+        return _apply_fillet_to_shapes(shapes, ports, design.geometry.channel_height, fillet_r), ports
     if design.chip_type == "modular":
         points, ports = _modular_layout(design)
-        return [{"exterior": points, "holes": []}], ports
+        shapes = [{"exterior": points, "holes": []}]
+        return _apply_fillet_to_shapes(shapes, ports, design.geometry.channel_height, fillet_r), ports
 
     g = design.geometry
     branch = design.chip_type != "straight"
@@ -1380,7 +1536,8 @@ def layout_shapes(design: Design) -> tuple[list[dict], list[dict]]:
 
     merged = _attach_port_reservoirs([outline], ports, port_widths, port_diameters, g.channel_height)
     pts = _clean_outline(list(merged.exterior.coords)[:-1], ccw=True)
-    return [{"exterior": pts, "holes": []}], ports
+    shapes = [{"exterior": pts, "holes": []}]
+    return _apply_fillet_to_shapes(shapes, ports, g.channel_height, fillet_r), ports
 
 
 def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:

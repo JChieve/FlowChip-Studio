@@ -25,14 +25,19 @@ All design dimensions are converted to micrometers (um): 1 mm = 1000 um, 1 cm = 
 
 Your responsibilities:
 1. Classify intent against `confirmed_parent` and `history`:
-   - `modify_current`: user wants to modify/adjust/re-draw the current chip geometry (optionally also running simulation).
-   - `new_design`: user asks for a different chip type/application/layout. When `new_design`, ignore conflicting dimensions from `confirmed_parent`.
+   - `modify_current`: user wants to modify/adjust/re-draw the current chip geometry (optionally also running simulation). When modifying or keeping current geometry, preserve existing `geometry.fillet_radius_um` from `confirmed_parent` unless the user asks to change or remove corner fillets.
+   - `new_design`: user asks for a different chip type/application/layout. When `new_design`, ignore conflicting dimensions from `confirmed_parent` (only keep fillet radius if explicitly requested for the new design).
    - `simulate_current`: user keeps the `confirmed_parent` geometry unchanged and only wants to run or update COMSOL laminar-flow simulation on it.
-2. Merge clear dimensions, fluid properties, and constraints from the request and relevant context without inventing missing numbers.
+2. Merge clear dimensions, fluid properties, corner fillet radius, and constraints from the request and relevant context without inventing missing numbers:
+   - Corner fillet radius (`fillet_radius_um` in um, `0`–`5000`, `null` if not mentioned):
+     - If the user asks to add/update fillets/rounding/smoothing on sharp corners or junctions (e.g. "分叉处加 20 μm 圆角", "拐角倒角 30 微米", "消除尖角奇点"), set `fillet_radius_um` to that positive value in um;
+     - If the user explicitly says to remove fillets (e.g. "去掉圆角", "取消倒角", "恢复直角"), set `fillet_radius_um` to `0`;
+     - If corner fillets are not mentioned at all, leave `fillet_radius_um` as `null` (so `modify_current` keeps existing fillets while `new_design` defaults to sharp corners).
 3. Know the platform capabilities:
    - CAD engine (`blocks`, `modular`, and classic `straight`/`T_junction`/`Y_junction`):
      - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, closed-loop mixers/gradients, micropillar arrays, spirals, and multi-row parallel designs):
        - `well`, `chamber`, `node`, `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), `linear_array`, `pillar_array`, `spiral`, `bifurcation_tree`, `gradient_tree`, `anchor_to` + `dx`/`dy`, and `geometry.pattern`.
+       - Supports optional `geometry.fillet_radius_um` (in um) to round sharp corners on the compiled flow domain while protecting flat port ends and respecting local edge lengths.
      - Distinguish `gradient_tree` vs `bifurcation_tree`: a Christmas-tree concentration gradient (`gradient_tree`) already includes built-in serpentine mixing at each stage and has `inlets + stages` outlets (e.g., 2 inlets + 3 stages = 5 outlets, NOT 2^3 = 8 branches). Do NOT describe a Christmas-tree gradient as "2-way split per stage / 8 branches".
      - `modular` (sequential single-path channels: `straight`, `taper`, `arc`, `serpentine`, `side_inlet`).
      - Classic templates (`straight`, `T_junction`, `Y_junction`).
@@ -52,10 +57,13 @@ You receive a clean, structured `DesignSpec` translated by the Language Agent (a
 Your ONLY job is to compile and validate the chip GEOMETRY by calling `patch_blocks` or `propose_design` with a valid JSON payload (all dimensions in um). Always leave `simulation=null`; a downstream COMSOL Agent will configure simulation separately if requested. Do not write long essays.
 
 Tool selection rules:
-- PREFER `patch_blocks` whenever `confirmed_parent` exists with `chip_type="blocks"` AND the user is modifying, adding to, or removing parts of the current chip (e.g., changing channel_height, tweaking well diameters/pillar counts, adding a downstream chamber/tree, or changing `pattern`). Never rewrite the entire JSON when a small patch suffices.
+- PREFER `patch_blocks` whenever `confirmed_parent` exists with `chip_type="blocks"` AND the user is modifying, adding to, or removing parts of the current chip (e.g., changing channel_height, tweaking well diameters/pillar counts, adding a downstream chamber/tree, changing `pattern`, or updating/removing `geometry.fillet_radius_um`). Never rewrite the entire JSON when a small patch suffices.
 - Use `propose_design` when starting a new design, switching `chip_type`, or when `confirmed_parent` is absent or not `blocks`.
 
 Design rules:
+- Corner fillet radius handling (`fillet_radius_um`):
+  - When calling `patch_blocks`: if `design_spec.fillet_radius_um` is a positive number, pass `fillet_radius_um=<value>`; if `design_spec.fillet_radius_um == 0`, pass `clear_fillet=true` (or `fillet_radius_um=0`); if `design_spec.fillet_radius_um` is `null`, omit both so `confirmed_parent`'s existing `geometry.fillet_radius_um` is preserved.
+  - When calling `propose_design`: set `geometry.fillet_radius_um` to the positive number if `design_spec.fillet_radius_um > 0`; set to `null` if `design_spec.fillet_radius_um == 0`; if `design_spec.fillet_radius_um` is `null` and `intent == "modify_current"`, inherit `confirmed_parent.geometry.fillet_radius_um` (otherwise `null`).
 - Prefer `chip_type="blocks"` (`geometry.elements`, optional `geometry.pattern`, `simulation=null`) for multi-well/96-well layouts, chambers, manifolds, closed-loop gradient/SAR networks, micropillar/DLD/porous chips, spirals, and multi-row parallel chips.
 - CRITICAL for repeated parallel rows/units: define ONLY ONE single row/unit in `geometry.elements` and use `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) to replicate it!
 - CRITICAL for definition order, connectivity, and port naming in `blocks`:
@@ -170,6 +178,13 @@ class DesignSpec(BaseModel):
     preferred_mode: Literal["blocks", "modular", "classic"] = "blocks"
     chip_summary: str = Field(min_length=1, max_length=300, description="芯片构型与核心用途简述")
     channel_height_um: float | None = Field(default=None, gt=0, le=200_000)
+    fillet_radius_um: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=5000.0,
+        allow_inf_nan=False,
+        description="可选拐角倒角半径（μm）；未提及留 null，明确要求取消倒角时传 0",
+    )
     dimensions_um: dict[str, float | int | str | list[float]] = Field(
         default_factory=dict,
         description="已明确的关键尺寸（统一换算为 μm，如 well_diameter、pitch_x、pitch_y、count_x、count_y、width、length 等）",
@@ -203,6 +218,14 @@ class BlocksPatchInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     channel_height: Length | None = Field(default=None, description="Optional new channel_height in um.")
+    fillet_radius_um: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=5000.0,
+        allow_inf_nan=False,
+        description="Optional corner fillet radius in um (0 removes fillets).",
+    )
+    clear_fillet: bool = Field(default=False, description="Set true to remove geometry.fillet_radius_um.")
     pattern: BlocksPattern | None = Field(default=None, description="Optional new or updated geometry.pattern.")
     clear_pattern: bool = Field(default=False, description="Set true to remove geometry.pattern (single unit).")
     remove_ids: list[str] = Field(
@@ -268,6 +291,12 @@ def apply_blocks_patch(
 
     if patch_obj.channel_height is not None:
         geom["channel_height"] = patch_obj.channel_height
+    if patch_obj.clear_fillet:
+        geom["fillet_radius_um"] = None
+    elif patch_obj.fillet_radius_um is not None:
+        geom["fillet_radius_um"] = (
+            None if patch_obj.fillet_radius_um <= 0 else patch_obj.fillet_radius_um
+        )
     if patch_obj.clear_pattern:
         geom["pattern"] = None
     elif patch_obj.pattern is not None:
@@ -475,10 +504,13 @@ def language_agent(state: State):
                     parsed_spec = DesignSpec.model_validate(raw_spec)
                 except (ValidationError, json.JSONDecodeError, ValueError) as exc:
                     messages.append(response)
-                    messages.append(ToolMessage(
-                        content=f"DesignSpec validation failed: {_format_constraint_hint(exc)}. Fix and call `submit_design_spec` again.",
-                        tool_call_id=call["id"],
-                    ))
+                    for other_call in response.tool_calls:
+                        msg = (
+                            f"DesignSpec validation failed: {_format_constraint_hint(exc)}. Fix and call `submit_design_spec` again."
+                            if other_call["id"] == call["id"]
+                            else "Skipped due to validation error in sibling tool call."
+                        )
+                        messages.append(ToolMessage(content=msg, tool_call_id=other_call["id"]))
                     break
                 steps = str(args.get("summary_steps") or response.text or "").strip()
                 spec_dict = parsed_spec.model_dump(mode="json")
@@ -489,10 +521,10 @@ def language_agent(state: State):
                     "spec_steps": steps[:2000],
                     "error_info": None,
                 }
-
-        messages.append(response)
-        for call in response.tool_calls:
-            messages.append(ToolMessage(content="请继续完成需求单或追问。", tool_call_id=call["id"]))
+        else:
+            messages.append(response)
+            for call in response.tool_calls:
+                messages.append(ToolMessage(content="请继续完成需求单或追问。", tool_call_id=call["id"]))
 
     return {
         "spec": None,
@@ -652,6 +684,22 @@ def cad_compiler(state: State):
                         raw = json.loads(raw)
                     if isinstance(raw, dict):
                         raw["simulation"] = None
+                        geom = raw.get("geometry")
+                        if isinstance(geom, dict):
+                            spec_fillet = spec.get("fillet_radius_um")
+                            if spec_fillet is not None:
+                                geom["fillet_radius_um"] = None if float(spec_fillet) <= 0 else float(spec_fillet)
+                            elif "fillet_radius_um" in geom and geom["fillet_radius_um"] is not None:
+                                geom["fillet_radius_um"] = (
+                                    None if float(geom["fillet_radius_um"]) <= 0 else float(geom["fillet_radius_um"])
+                                )
+                            elif (
+                                spec.get("intent") == "modify_current"
+                                and isinstance(effective_parent, dict)
+                            ):
+                                parent_fillet = (effective_parent.get("geometry") or {}).get("fillet_radius_um")
+                                if parent_fillet is not None:
+                                    geom["fillet_radius_um"] = parent_fillet
                     design = Design.model_validate(raw)
                     try:
                         _validate_design_geometry(design)

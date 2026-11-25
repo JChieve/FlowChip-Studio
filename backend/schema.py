@@ -444,11 +444,18 @@ class Geometry(Strict):
     inlet_port_diameter: Length | None = None
     dispersed_inlet_port_diameter: Length | None = None
     outlet_port_diameter: Length | None = None
+    fillet_radius_um: float | None = Field(default=None, ge=0.0, le=5000.0, allow_inf_nan=False)
     segments: list[Segment] | None = Field(default=None, min_length=1, max_length=30)
     transition_angle_deg: float | None = Field(default=None, gt=0, le=90, allow_inf_nan=False)
     branch_angle_deg: float | None = Field(default=None, ge=30, le=150, allow_inf_nan=False)
     elements: list[BlockElement] | None = Field(default=None, min_length=1, max_length=120)
     pattern: BlocksPattern | None = None
+
+    @model_validator(mode="after")
+    def normalize_fillet(self):
+        if self.fillet_radius_um is not None and self.fillet_radius_um <= 0:
+            self.fillet_radius_um = None
+        return self
 
 
 class Simulation(Strict):

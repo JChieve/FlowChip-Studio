@@ -209,6 +209,7 @@ export interface Geometry {
   inlet_port_diameter?: number | null;
   dispersed_inlet_port_diameter?: number | null;
   outlet_port_diameter?: number | null;
+  fillet_radius_um?: number | null;
   transition_angle_deg?: number | null;
   branch_angle_deg?: number | null;
   segments?: ModularSegment[] | null;
