@@ -1289,6 +1289,59 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const mapJobStateToToolState = (
+    state: string | undefined
+  ): ToolProgressItem['state'] => {
+    if (state === 'succeeded' || state === 'completed') return 'completed';
+    if (state === 'failed') return 'failed';
+    if (state === 'cancelled') return 'cancelled';
+    if (state === 'running') return 'running';
+    return 'queued';
+  };
+
+  const buildToolProgressItem = (
+    tool: string,
+    state: ToolProgressItem['state'],
+    jobId?: string | null,
+    error?: string | null
+  ): ToolProgressItem => {
+    const title = tool === 'build_cad' ? '生成 CAD 几何 (MCP)' : 'COMSOL 层流仿真';
+    const meta = `${tool} → ${jobId ? jobId.slice(0, 8) : ''} · ${
+      state === 'completed'
+        ? '已完成'
+        : state === 'cancelled'
+        ? '已停止'
+        : state === 'failed'
+        ? error || '失败'
+        : state === 'running'
+        ? '运行中'
+        : '排队中'
+    }`;
+    return {
+      id: `${tool}-${jobId || 'job'}`,
+      tool,
+      title,
+      meta,
+      state,
+      job_id: jobId || undefined,
+      error: error || undefined,
+    };
+  };
+
+  const restoreToolsFromJob = (job: SimulationJobResponse): ToolProgressItem[] => {
+    if (job.state !== 'queued' && job.state !== 'running') {
+      return [];
+    }
+    const activeState = mapJobStateToToolState(job.state);
+    if (job.stage === 'submit_simulation') {
+      return [
+        buildToolProgressItem('build_cad', 'completed', job.id),
+        buildToolProgressItem('submit_simulation', activeState, job.id, job.error),
+      ];
+    }
+    return [buildToolProgressItem('build_cad', activeState, job.id, job.error)];
+  };
+
   const syncJobAndProject = useCallback(
     async (jobId: string | null, projectId: string | null, refreshProject = true) => {
       if (jobId) {
@@ -1296,6 +1349,10 @@ export const App: React.FC = () => {
           const job = await fetchSimulationJob(jobId);
           if (projectId && activeProjectIdRef.current !== projectId) return;
           setLiveJob(job);
+          const restoredTools = restoreToolsFromJob(job);
+          if (restoredTools.length > 0) {
+            setLiveTools((prev) => (prev.length > 0 ? prev : restoredTools));
+          }
           if (job.artifacts?.length) {
             setLiveArtifacts(job.artifacts);
             await loadSimImages(job.artifacts, projectId);
