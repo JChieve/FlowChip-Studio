@@ -760,7 +760,7 @@ def _generate_java_2d(
     model.result().numerical().create("av_p_out_{idx}", "AvLine");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
-    model.result().numerical("av_p_out_{idx}").create("q_out_{idx}", "IntLine");
+    model.result().numerical().create("q_out_{idx}", "IntLine");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("q_out_{idx}").set("expr", new String[]{{"(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
 
@@ -1033,7 +1033,7 @@ def _generate_java_3d(
     model.result().numerical().create("av_p_out_{idx}", "AvSurface");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
-    model.result().numerical("av_p_out_{idx}").create("q_out_{idx}", "IntSurface");
+    model.result().numerical().create("q_out_{idx}", "IntSurface");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
     model.result().numerical("q_out_{idx}").set("expr", new String[]{{"u*nx+v*ny+w*nz"}});""")
 
@@ -1169,7 +1169,9 @@ public class FlowChipSim {{
     model.result("pg_pres").feature("slc1").set("quickplane", "xy");
     model.result("pg_pres").feature("slc1").set("quickzmethod", "coord");
     model.result("pg_pres").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
-    model.result().export("img_pres", "Image3D");
+    model.result("pg_pres").run();
+
+    model.result().export().create("img_pres", "Image3D");
     model.result().export("img_pres").set("plotgroup", "pg_pres");
     model.result().export("img_pres").set("imagetype", "png");
     model.result().export("img_pres").set("width", 1200);

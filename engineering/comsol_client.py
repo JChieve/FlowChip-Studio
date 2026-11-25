@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from engineering.comsol_solver import (
     validate_solver_result,
 )
 
+LOG = logging.getLogger("flowchip.comsol_client")
 RELAY_HEARTBEAT_TTL_SECONDS = 90
 
 
@@ -112,9 +114,11 @@ def write_artifacts_b64(directory: Path, artifacts_b64: dict[str, str]) -> None:
     allowed = set(REQUIRED_RESULT_FILES)
     for name, b64_data in artifacts_b64.items():
         if name not in allowed:
+            LOG.warning("Skipping unrecognized artifact '%s' for dir=%s", name, directory)
             continue
         target = (directory / name).resolve()
         if target.parent != directory:
+            LOG.error("Blocked unsafe artifact path '%s' for dir=%s", name, directory)
             raise ValueError(f"Unsafe artifact path: {name}")
         target.write_bytes(base64.b64decode(b64_data))
 
@@ -124,6 +128,7 @@ def _extract_mcp_payload(call_result) -> dict[str, Any]:
         text = ""
         if call_result.content:
             text = getattr(call_result.content[0], "text", "") or str(call_result.content[0])
+        LOG.error("COMSOL MCP returned error: %s", text)
         raise RuntimeError(f"COMSOL MCP tool error: {text}")
     if call_result.structuredContent:
         return dict(call_result.structuredContent)
@@ -131,6 +136,7 @@ def _extract_mcp_payload(call_result) -> dict[str, Any]:
         text = getattr(call_result.content[0], "text", "")
         if text:
             return json.loads(text)
+    LOG.error("Empty response from COMSOL MCP server")
     raise RuntimeError("Empty response from COMSOL MCP server")
 
 
@@ -209,6 +215,7 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
                VALUES(?, ?, 'queued', ?, ?, ?)""",
             (task_id, job_id, template_version, encode(inputs), now()),
         )
+    LOG.info("Queued relay compute task: task_id=%s job_id=%s template=%s", task_id, job_id, template_version)
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -219,6 +226,7 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
             ).fetchone()
             job_row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
+            LOG.error("Relay compute task disappeared: task_id=%s job_id=%s", task_id, job_id)
             raise RuntimeError("Compute relay task disappeared")
         if row["status"] == "cancelled" or (job_row is not None and job_row["state"] == "cancelled"):
             with db(write=True) as conn:
@@ -227,6 +235,7 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
                     "WHERE id=? AND status IN ('queued','running')",
                     (now(), task_id),
                 )
+            LOG.info("Relay compute task cancelled: task_id=%s job_id=%s", task_id, job_id)
             raise RuntimeError("USER_CANCELLED")
         if row["status"] == "succeeded":
             raw_result = json.loads(row["result"])
@@ -237,9 +246,12 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
                 result = raw_result["result"]
             else:
                 result = raw_result
+            LOG.info("Relay compute task succeeded: task_id=%s job_id=%s", task_id, job_id)
             return validate_solver_result(result, template_version)
         if row["status"] == "failed":
-            raise RuntimeError(row["error"] or "Remote COMSOL compute failed")
+            err_msg = row["error"] or "Remote COMSOL compute failed"
+            LOG.error("Relay compute task failed: task_id=%s job_id=%s error=%s", task_id, job_id, err_msg)
+            raise RuntimeError(err_msg)
         time.sleep(1.0)
 
     with db(write=True) as conn:
@@ -247,6 +259,7 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
             "UPDATE compute_tasks SET status='failed', error='SOLVER_TIMEOUT', finished_at=? WHERE id=? AND status IN ('queued','running')",
             (now(), task_id),
         )
+    LOG.error("Relay compute task timed out after %ss: task_id=%s job_id=%s", timeout, task_id, job_id)
     raise subprocess.TimeoutExpired(cmd="comsol_relay", timeout=timeout)
 
 
@@ -254,6 +267,7 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
     """Dispatch simulation to the configured COMSOL MCP or Remote Compute Relay backend."""
     mode = active_solver_mode()
     timeout = int((os.getenv("FLOWCHIP_SOLVER_TIMEOUT") or "").strip() or "1800")
+    LOG.info("Dispatching COMSOL solve: job_id=%s mode=%s timeout=%ss", job_id, mode, timeout)
 
     if mode == "mcp_http":
         url = os.environ["FLOWCHIP_COMSOL_MCP_URL"].strip()
@@ -261,6 +275,7 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
         try:
             return asyncio.run(_call_http_mcp(directory, template_version, url, token, timeout))
         except TimeoutError as exc:
+            LOG.error("HTTP MCP timed out after %ss: job_id=%s url=%s", timeout, job_id, url)
             raise subprocess.TimeoutExpired(cmd=url, timeout=timeout) from exc
 
     if mode == "relay":
@@ -270,6 +285,8 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
         try:
             return asyncio.run(_call_local_mcp(directory, template_version, timeout))
         except TimeoutError as exc:
+            LOG.error("Local MCP timed out after %ss: job_id=%s", timeout, job_id)
             raise subprocess.TimeoutExpired(cmd="comsol_mcp", timeout=timeout) from exc
 
+    LOG.error("Solver dispatch aborted: no COMSOL mode configured (job_id=%s)", job_id)
     raise RuntimeError("SOLVER_NOT_CONFIGURED")
