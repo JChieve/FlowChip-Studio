@@ -7,6 +7,7 @@ workflow verified against COMSOL 6.4.0.293.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import platform
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import ezdxf
+
+LOG = logging.getLogger("flowchip.comsol_solver")
 
 DEFAULT_TEMPLATE_VERSION = "comsol-laminar-v1"
 REQUIRED_RESULT_FILES = (
@@ -418,6 +421,88 @@ def _resolve_inlet_outlet_ports(
     return inlet_ports, outlet_ports
 
 
+def validate_simulation_inputs(
+    parameters: dict[str, Any],
+    ports: list[dict[str, Any]],
+    shapes: list[dict[str, Any]] | None = None,
+) -> tuple[str, float, float, float, list[float], float]:
+    """Validate simulation parameters and ports before generating COMSOL Java code."""
+    if not isinstance(parameters, dict):
+        raise ValueError("parameters.json must be a JSON object")
+
+    geom = parameters.get("geometry")
+    if not isinstance(geom, dict):
+        raise ValueError("Design parameters do not contain a valid 'geometry' object")
+
+    sim = parameters.get("simulation")
+    if not isinstance(sim, dict) or not sim:
+        raise ValueError("Design parameters do not contain simulation settings ('simulation' is missing or null)")
+
+    dimension = str(sim.get("dimension") or "2D").upper()
+    if dimension not in {"2D", "3D"}:
+        raise ValueError(f"Unsupported simulation dimension: {dimension}")
+
+    try:
+        channel_height = float(geom["channel_height"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid or missing geometry.channel_height") from exc
+    if not math.isfinite(channel_height) or channel_height <= 0:
+        raise ValueError(f"geometry.channel_height must be positive, got {channel_height}")
+
+    for field in ("density_kg_m3", "dynamic_viscosity_pa_s", "outlet_pressure_pa"):
+        if field not in sim or sim[field] is None:
+            raise ValueError(f"Missing required simulation parameter '{field}'")
+        try:
+            val = float(sim[field])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Simulation parameter '{field}' must be numeric") from exc
+        if not math.isfinite(val):
+            raise ValueError(f"Simulation parameter '{field}' must be finite, got {val}")
+
+    density = float(sim["density_kg_m3"])
+    viscosity = float(sim["dynamic_viscosity_pa_s"])
+    outlet_pressure = float(sim["outlet_pressure_pa"])
+
+    if density <= 0:
+        raise ValueError(f"density_kg_m3 must be > 0, got {density}")
+    if viscosity <= 0:
+        raise ValueError(f"dynamic_viscosity_pa_s must be > 0, got {viscosity}")
+
+    raw_flows = sim.get("inlet_flow_ul_min")
+    if not isinstance(raw_flows, list) or not raw_flows:
+        raise ValueError("simulation.inlet_flow_ul_min must be a non-empty list of numbers")
+
+    inlet_flows_ul_min: list[float] = []
+    for idx, f in enumerate(raw_flows):
+        try:
+            fv = float(f)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid inlet_flow_ul_min[{idx}]: {f}") from exc
+        if not math.isfinite(fv) or fv <= 0:
+            raise ValueError(f"inlet_flow_ul_min[{idx}] must be > 0, got {fv}")
+        inlet_flows_ul_min.append(fv)
+
+    _, eff_ports = _filter_pattern_single_unit(parameters, shapes or [], ports)
+    inlet_ports, _ = _resolve_inlet_outlet_ports(eff_ports, sim)
+    if len(inlet_ports) != len(inlet_flows_ul_min):
+        raise ValueError(
+            f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
+            f"and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
+        )
+
+    # Heuristic laminar flow check (reference only; does not block execution)
+    total_q_m3_s = sum(inlet_flows_ul_min) * 1e-9 / 60.0
+    h_m = channel_height * 1e-6
+    approx_re = (density * total_q_m3_s) / (viscosity * max(h_m, 1e-12))
+    if approx_re > 2000.0:
+        LOG.warning(
+            "Estimated Reynolds number (%.1f) exceeds 2000; steady laminar flow assumption may be invalid.",
+            approx_re,
+        )
+
+    return dimension, channel_height, density, viscosity, inlet_flows_ul_min, outlet_pressure
+
+
 def _needs_circular_port(port: dict[str, Any], chip_type: str) -> bool:
     if port.get("port_diameter_um") is not None:
         return True
@@ -563,6 +648,35 @@ def _build_dxf_import_block(
     return "".join(blocks)
 
 
+_JAVA_CHECKED_SET_HELPER = """
+  private static void checkedSet(PropFeature feat, String key, Object val) {
+    if (!feat.hasProperty(key)) {
+      throw new RuntimeException(
+          "Unsupported property '" + key + "' on " + feat.tag()
+          + ". Allowed properties: " + java.util.Arrays.toString(feat.properties())
+      );
+    }
+    if (val instanceof String) {
+      String[] allowed = feat.getAllowedPropertyValues(key);
+      if (allowed != null && !java.util.Arrays.asList(allowed).contains(val)) {
+        throw new RuntimeException(
+            "Invalid value '" + val + "' for '" + key + "'. Allowed: " + java.util.Arrays.toString(allowed)
+        );
+      }
+      feat.set(key, (String) val);
+    } else if (val instanceof Integer) {
+      feat.set(key, ((Integer) val).intValue());
+    } else if (val instanceof Double) {
+      feat.set(key, ((Double) val).doubleValue());
+    } else if (val instanceof Boolean) {
+      feat.set(key, ((Boolean) val).booleanValue());
+    } else if (val instanceof String[]) {
+      feat.set(key, (String[]) val);
+    }
+  }
+"""
+
+
 def generate_java_source(
     *,
     job_dir: Path,
@@ -576,30 +690,13 @@ def generate_java_source(
 ) -> str:
     """Generate a self-contained COMSOL Java class (`FlowChipSim.java`) for 2D or 3D."""
     chip_type = str(parameters.get("chip_type", ""))
-    geom = parameters["geometry"]
-    sim = parameters["simulation"]
-    if not sim:
-        raise ValueError("Design parameters do not contain simulation settings")
-
-    dimension = str(sim.get("dimension") or "2D").upper()
-    if dimension not in {"2D", "3D"}:
-        raise ValueError(f"Unsupported simulation dimension: {dimension}")
+    dimension, channel_height, density, viscosity, inlet_flows_ul_min, outlet_pressure = validate_simulation_inputs(
+        parameters, ports, shapes
+    )
+    channel_height_m = channel_height * 1e-6
 
     eff_shapes, eff_ports = _filter_pattern_single_unit(parameters, shapes, ports)
-    inlet_ports, outlet_ports = _resolve_inlet_outlet_ports(eff_ports, sim)
-
-    channel_height = float(geom["channel_height"])
-    channel_height_m = channel_height * 1e-6
-    density = float(sim["density_kg_m3"])
-    viscosity = float(sim["dynamic_viscosity_pa_s"])
-    inlet_flows_ul_min = [float(v) for v in sim["inlet_flow_ul_min"]]
-    outlet_pressure = float(sim["outlet_pressure_pa"])
-
-    if len(inlet_ports) != len(inlet_flows_ul_min):
-        raise ValueError(
-            f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
-            f"and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
-        )
+    inlet_ports, outlet_ports = _resolve_inlet_outlet_ports(eff_ports, parameters["simulation"])
 
     outer_rings = [s["exterior"] for s in eff_shapes if len(s.get("exterior") or []) >= 3]
     hole_rings = [h for s in eff_shapes for h in (s.get("holes") or []) if len(h) >= 3]
@@ -715,12 +812,12 @@ def _generate_java_2d(
         safe_pname = str(port.get("name", sel_name)).replace("\\", "\\\\").replace('"', '\\"')
         selection_blocks.append(f"""
     model.component("comp1").selection().create("{sel_name}", "Box");
-    model.component("comp1").selection("{sel_name}").set("entitydim", 1);
-    model.component("comp1").selection("{sel_name}").set("condition", "inside");
-    model.component("comp1").selection("{sel_name}").set("xmin", {box["xmin"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("xmax", {box["xmax"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("ymin", {box["ymin"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("ymax", {box["ymax"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "entitydim", 1);
+    checkedSet(model.component("comp1").selection("{sel_name}"), "condition", "inside");
+    checkedSet(model.component("comp1").selection("{sel_name}"), "xmin", {box["xmin"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "xmax", {box["xmax"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "ymin", {box["ymin"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "ymax", {box["ymax"]:.6f});
     if (model.component("comp1").selection("{sel_name}").entities().length == 0) {{
       throw new RuntimeException("Failed to select 2D boundary for {safe_pname}");
     }}""")
@@ -736,16 +833,16 @@ def _generate_java_2d(
         physics_inlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 1);
     model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
-    model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Velocity");
-    model.component("comp1").physics("spf").feature("inl{idx}").set("U0in", "{mean_vel_m_s:.12e}");""")
+    checkedSet(model.component("comp1").physics("spf").feature("inl{idx}"), "BoundaryCondition", "Velocity");
+    checkedSet(model.component("comp1").physics("spf").feature("inl{idx}"), "U0in", "{mean_vel_m_s:.12e}");""")
 
         eval_inlet_blocks.append(f"""
     model.result().numerical().create("av_p_in_{idx}", "AvLine");
     model.result().numerical("av_p_in_{idx}").selection().named("{sel_name}");
-    model.result().numerical("av_p_in_{idx}").set("expr", new String[]{{"p"}});
+    checkedSet(model.result().numerical("av_p_in_{idx}"), "expr", new String[]{{"p"}});
     model.result().numerical().create("q_in_{idx}", "IntLine");
     model.result().numerical("q_in_{idx}").selection().named("{sel_name}");
-    model.result().numerical("q_in_{idx}").set("expr", new String[]{{"-(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
+    checkedSet(model.result().numerical("q_in_{idx}"), "expr", new String[]{{"-(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
 
     for idx, port in enumerate(outlet_ports, start=1):
         sel_name = f"sel_outlet_{idx}"
@@ -754,15 +851,15 @@ def _generate_java_2d(
         physics_outlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("out{idx}", "OutletBoundary", 1);
     model.component("comp1").physics("spf").feature("out{idx}").selection().named("{sel_name}");
-    model.component("comp1").physics("spf").feature("out{idx}").set("p0", "{outlet_pressure:.12g}");""")
+    checkedSet(model.component("comp1").physics("spf").feature("out{idx}"), "p0", "{outlet_pressure:.12g}");""")
 
         eval_outlet_blocks.append(f"""
     model.result().numerical().create("av_p_out_{idx}", "AvLine");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
-    model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
+    checkedSet(model.result().numerical("av_p_out_{idx}"), "expr", new String[]{{"p"}});
     model.result().numerical().create("q_out_{idx}", "IntLine");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
-    model.result().numerical("q_out_{idx}").set("expr", new String[]{{"(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
+    checkedSet(model.result().numerical("q_out_{idx}"), "expr", new String[]{{"(u*nx+v*ny)*{channel_height_m:.12e}"}});""")
 
     dxf_block = _build_dxf_import_block(
         'model.component("comp1").geom("geom1")',
@@ -779,7 +876,7 @@ import java.io.*;
 import java.util.Locale;
 
 public class FlowChipSim {{
-
+{_JAVA_CHECKED_SET_HELPER}
   private static double evalScalar(Model model, String tag) {{
     model.result().numerical(tag).setResult();
     double[][] vals = model.result().numerical(tag).getReal();
@@ -825,14 +922,14 @@ public class FlowChipSim {{
 {"".join(selection_blocks)}
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
-    model.component("comp1").selection("sel_all_inlets").set("entitydim", 1);
+    checkedSet(model.component("comp1").selection("sel_all_inlets"), "entitydim", 1);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
-    model.component("comp1").physics("spf").feature("fp1").set("rho_mat", "userdef");
-    model.component("comp1").physics("spf").feature("fp1").set("rho", "{density:.12g}");
-    model.component("comp1").physics("spf").feature("fp1").set("mu_mat", "userdef");
-    model.component("comp1").physics("spf").feature("fp1").set("mu", "{viscosity:.12g}");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "rho_mat", "userdef");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "rho", "{density:.12g}");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "mu_mat", "userdef");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "mu", "{viscosity:.12g}");
 {"".join(physics_inlet_blocks)}
 {"".join(physics_outlet_blocks)}
 
@@ -846,7 +943,7 @@ public class FlowChipSim {{
 
     model.result().numerical().create("max_u", "MaxSurface");
     model.result().numerical("max_u").selection().all();
-    model.result().numerical("max_u").set("expr", new String[]{{"spf.U"}});
+    checkedSet(model.result().numerical("max_u"), "expr", new String[]{{"spf.U"}});
 {"".join(eval_inlet_blocks)}
 {"".join(eval_outlet_blocks)}
 
@@ -866,48 +963,48 @@ public class FlowChipSim {{
     model.result().create("pg_vel", "PlotGroup2D");
     model.result("pg_vel").label("Velocity Magnitude (m/s) [2D]");
     model.result("pg_vel").create("surf1", "Surface");
-    model.result("pg_vel").feature("surf1").set("expr", "spf.U");
+    checkedSet(model.result("pg_vel").feature("surf1"), "expr", "spf.U");
     model.result("pg_vel").run();
 
     model.result().export().create("img_vel", "Image2D");
-    model.result().export("img_vel").set("plotgroup", "pg_vel");
-    model.result().export("img_vel").set("imagetype", "png");
-    model.result().export("img_vel").set("width", 1200);
-    model.result().export("img_vel").set("height", 800);
-    model.result().export("img_vel").set("pngfilename", outDir + "/velocity.png");
+    checkedSet(model.result().export("img_vel"), "plotgroup", "pg_vel");
+    checkedSet(model.result().export("img_vel"), "imagetype", "png");
+    checkedSet(model.result().export("img_vel"), "width", 1200);
+    checkedSet(model.result().export("img_vel"), "height", 800);
+    checkedSet(model.result().export("img_vel"), "pngfilename", outDir + "/velocity.png");
     model.result().export("img_vel").run();
 
     model.result().create("pg_pres", "PlotGroup2D");
     model.result("pg_pres").label("Pressure (Pa) [2D]");
     model.result("pg_pres").create("surf1", "Surface");
-    model.result("pg_pres").feature("surf1").set("expr", "p");
+    checkedSet(model.result("pg_pres").feature("surf1"), "expr", "p");
     model.result("pg_pres").run();
 
     model.result().export().create("img_pres", "Image2D");
-    model.result().export("img_pres").set("plotgroup", "pg_pres");
-    model.result().export("img_pres").set("imagetype", "png");
-    model.result().export("img_pres").set("width", 1200);
-    model.result().export("img_pres").set("height", 800);
-    model.result().export("img_pres").set("pngfilename", outDir + "/pressure.png");
+    checkedSet(model.result().export("img_pres"), "plotgroup", "pg_pres");
+    checkedSet(model.result().export("img_pres"), "imagetype", "png");
+    checkedSet(model.result().export("img_pres"), "width", 1200);
+    checkedSet(model.result().export("img_pres"), "height", 800);
+    checkedSet(model.result().export("img_pres"), "pngfilename", outDir + "/pressure.png");
     model.result().export("img_pres").run();
 
     model.result().create("pg_str", "PlotGroup2D");
     model.result("pg_str").label("Velocity Streamlines [2D]");
     model.result("pg_str").create("str1", "Streamline");
-    model.result("pg_str").feature("str1").set("expr", new String[]{{"u", "v"}});
-    model.result("pg_str").feature("str1").set("posmethod", "start");
+    checkedSet(model.result("pg_str").feature("str1"), "expr", new String[]{{"u", "v"}});
+    checkedSet(model.result("pg_str").feature("str1"), "posmethod", "start");
     model.result("pg_str").feature("str1").selection().named("sel_all_inlets");
-    model.result("pg_str").feature("str1").set("number", 24);
+    checkedSet(model.result("pg_str").feature("str1"), "number", 24);
     model.result("pg_str").feature("str1").create("col1", "Color");
-    model.result("pg_str").feature("str1").feature("col1").set("expr", "spf.U");
+    checkedSet(model.result("pg_str").feature("str1").feature("col1"), "expr", "spf.U");
     model.result("pg_str").run();
 
     model.result().export().create("img_str", "Image2D");
-    model.result().export("img_str").set("plotgroup", "pg_str");
-    model.result().export("img_str").set("imagetype", "png");
-    model.result().export("img_str").set("width", 1200);
-    model.result().export("img_str").set("height", 800);
-    model.result().export("img_str").set("pngfilename", outDir + "/streamlines.png");
+    checkedSet(model.result().export("img_str"), "plotgroup", "pg_str");
+    checkedSet(model.result().export("img_str"), "imagetype", "png");
+    checkedSet(model.result().export("img_str"), "width", 1200);
+    checkedSet(model.result().export("img_str"), "height", 800);
+    checkedSet(model.result().export("img_str"), "pngfilename", outDir + "/streamlines.png");
     model.result().export("img_str").run();
 
     try {{
@@ -985,14 +1082,14 @@ def _generate_java_3d(
         safe_pname = str(port.get("name", sel_name)).replace("\\", "\\\\").replace('"', '\\"')
         selection_blocks.append(f"""
     model.component("comp1").selection().create("{sel_name}", "Box");
-    model.component("comp1").selection("{sel_name}").set("entitydim", 2);
-    model.component("comp1").selection("{sel_name}").set("condition", "inside");
-    model.component("comp1").selection("{sel_name}").set("xmin", {box["xmin"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("xmax", {box["xmax"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("ymin", {box["ymin"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("ymax", {box["ymax"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("zmin", {box["zmin"]:.6f});
-    model.component("comp1").selection("{sel_name}").set("zmax", {box["zmax"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "entitydim", 2);
+    checkedSet(model.component("comp1").selection("{sel_name}"), "condition", "inside");
+    checkedSet(model.component("comp1").selection("{sel_name}"), "xmin", {box["xmin"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "xmax", {box["xmax"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "ymin", {box["ymin"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "ymax", {box["ymax"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "zmin", {box["zmin"]:.6f});
+    checkedSet(model.component("comp1").selection("{sel_name}"), "zmax", {box["zmax"]:.6f});
     if (model.component("comp1").selection("{sel_name}").entities().length == 0) {{
       throw new RuntimeException("Failed to select 3D boundary for {safe_pname}");
     }}""")
@@ -1008,16 +1105,16 @@ def _generate_java_3d(
         physics_inlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 2);
     model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
-    model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Velocity");
-    model.component("comp1").physics("spf").feature("inl{idx}").set("U0in", "{mean_vel_m_s:.12e}");""")
+    checkedSet(model.component("comp1").physics("spf").feature("inl{idx}"), "BoundaryCondition", "Velocity");
+    checkedSet(model.component("comp1").physics("spf").feature("inl{idx}"), "U0in", "{mean_vel_m_s:.12e}");""")
 
         eval_inlet_blocks.append(f"""
     model.result().numerical().create("av_p_in_{idx}", "AvSurface");
     model.result().numerical("av_p_in_{idx}").selection().named("{sel_name}");
-    model.result().numerical("av_p_in_{idx}").set("expr", new String[]{{"p"}});
+    checkedSet(model.result().numerical("av_p_in_{idx}"), "expr", new String[]{{"p"}});
     model.result().numerical().create("q_in_{idx}", "IntSurface");
     model.result().numerical("q_in_{idx}").selection().named("{sel_name}");
-    model.result().numerical("q_in_{idx}").set("expr", new String[]{{"-(u*nx+v*ny+w*nz)"}});""")
+    checkedSet(model.result().numerical("q_in_{idx}"), "expr", new String[]{{"-(u*nx+v*ny+w*nz)"}});""")
 
     for idx, port in enumerate(outlet_ports, start=1):
         sel_name = f"sel_outlet_{idx}"
@@ -1026,22 +1123,22 @@ def _generate_java_3d(
         physics_outlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("out{idx}", "OutletBoundary", 2);
     model.component("comp1").physics("spf").feature("out{idx}").selection().named("{sel_name}");
-    model.component("comp1").physics("spf").feature("out{idx}").set("p0", "{outlet_pressure:.12g}");""")
+    checkedSet(model.component("comp1").physics("spf").feature("out{idx}"), "p0", "{outlet_pressure:.12g}");""")
 
         eval_outlet_blocks.append(f"""
     model.result().numerical().create("av_p_out_{idx}", "AvSurface");
     model.result().numerical("av_p_out_{idx}").selection().named("{sel_name}");
-    model.result().numerical("av_p_out_{idx}").set("expr", new String[]{{"p"}});
+    checkedSet(model.result().numerical("av_p_out_{idx}"), "expr", new String[]{{"p"}});
     model.result().numerical().create("q_out_{idx}", "IntSurface");
     model.result().numerical("q_out_{idx}").selection().named("{sel_name}");
-    model.result().numerical("q_out_{idx}").set("expr", new String[]{{"u*nx+v*ny+w*nz"}});""")
+    checkedSet(model.result().numerical("q_out_{idx}"), "expr", new String[]{{"u*nx+v*ny+w*nz"}});""")
 
     if stub_tags:
         union_inputs = ", ".join(f'"{t}"' for t in ["ext1", *stub_tags])
         stub_geom_blocks.append(f"""
     model.component("comp1").geom("geom1").create("uni_fluid", "Union");
     model.component("comp1").geom("geom1").feature("uni_fluid").selection("input").set(new String[]{{{union_inputs}}});
-    model.component("comp1").geom("geom1").feature("uni_fluid").set("intbnd", false);""")
+    checkedSet(model.component("comp1").geom("geom1").feature("uni_fluid"), "intbnd", false);""")
 
     inlet_sel_array = ", ".join(f'"{name}"' for name in inlet_sel_names)
     mid_z = channel_height / 2.0
@@ -1052,7 +1149,7 @@ import java.io.*;
 import java.util.Locale;
 
 public class FlowChipSim {{
-
+{_JAVA_CHECKED_SET_HELPER}
   private static double evalScalar(Model model, String tag) {{
     model.result().numerical(tag).setResult();
     double[][] vals = model.result().numerical(tag).getReal();
@@ -1093,11 +1190,11 @@ public class FlowChipSim {{
     model.component("comp1").geom("geom1").lengthUnit("\\u00b5m");
 
     model.component("comp1").geom("geom1").create("wp1", "WorkPlane");
-    model.component("comp1").geom("geom1").feature("wp1").set("unite", true);
+    checkedSet(model.component("comp1").geom("geom1").feature("wp1"), "unite", true);
 {wp_dxf_block}
 
     model.component("comp1").geom("geom1").create("ext1", "Extrude");
-    model.component("comp1").geom("geom1").feature("ext1").set("distance", new String[]{{"{channel_height:.6f}"}});
+    checkedSet(model.component("comp1").geom("geom1").feature("ext1"), "distance", new String[]{{"{channel_height:.6f}"}});
     model.component("comp1").geom("geom1").feature("ext1").selection("input").set(new String[]{{"wp1"}});
 {"".join(stub_geom_blocks)}
     model.component("comp1").geom("geom1").run();
@@ -1105,14 +1202,14 @@ public class FlowChipSim {{
 {"".join(selection_blocks)}
 
     model.component("comp1").selection().create("sel_all_inlets", "Union");
-    model.component("comp1").selection("sel_all_inlets").set("entitydim", 2);
+    checkedSet(model.component("comp1").selection("sel_all_inlets"), "entitydim", 2);
     model.component("comp1").selection("sel_all_inlets").set("input", new String[]{{{inlet_sel_array}}});
 
     model.component("comp1").physics().create("spf", "LaminarFlow", "geom1");
-    model.component("comp1").physics("spf").feature("fp1").set("rho_mat", "userdef");
-    model.component("comp1").physics("spf").feature("fp1").set("rho", "{density:.12g}");
-    model.component("comp1").physics("spf").feature("fp1").set("mu_mat", "userdef");
-    model.component("comp1").physics("spf").feature("fp1").set("mu", "{viscosity:.12g}");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "rho_mat", "userdef");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "rho", "{density:.12g}");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "mu_mat", "userdef");
+    checkedSet(model.component("comp1").physics("spf").feature("fp1"), "mu", "{viscosity:.12g}");
 {"".join(physics_inlet_blocks)}
 {"".join(physics_outlet_blocks)}
 
@@ -1126,7 +1223,7 @@ public class FlowChipSim {{
 
     model.result().numerical().create("max_u", "MaxVolume");
     model.result().numerical("max_u").selection().all();
-    model.result().numerical("max_u").set("expr", new String[]{{"spf.U"}});
+    checkedSet(model.result().numerical("max_u"), "expr", new String[]{{"spf.U"}});
 {"".join(eval_inlet_blocks)}
 {"".join(eval_outlet_blocks)}
 
@@ -1146,54 +1243,54 @@ public class FlowChipSim {{
     model.result().create("pg_vel", "PlotGroup3D");
     model.result("pg_vel").label("Velocity Magnitude (m/s) [3D]");
     model.result("pg_vel").create("slc1", "Slice");
-    model.result("pg_vel").feature("slc1").set("expr", "spf.U");
-    model.result("pg_vel").feature("slc1").set("quickplane", "xy");
-    model.result("pg_vel").feature("slc1").set("quickzmethod", "coord");
-    model.result("pg_vel").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
+    checkedSet(model.result("pg_vel").feature("slc1"), "expr", "spf.U");
+    checkedSet(model.result("pg_vel").feature("slc1"), "quickplane", "xy");
+    checkedSet(model.result("pg_vel").feature("slc1"), "quickzmethod", "coord");
+    checkedSet(model.result("pg_vel").feature("slc1"), "quickz", "{mid_z:.6f}[um]");
     model.result("pg_vel").run();
 
     model.result().export().create("img_vel", "Image3D");
-    model.result().export("img_vel").set("plotgroup", "pg_vel");
-    model.result().export("img_vel").set("imagetype", "png");
-    model.result().export("img_vel").set("width", 1200);
-    model.result().export("img_vel").set("height", 800);
-    model.result().export("img_vel").set("pngfilename", outDir + "/velocity.png");
+    checkedSet(model.result().export("img_vel"), "plotgroup", "pg_vel");
+    checkedSet(model.result().export("img_vel"), "imagetype", "png");
+    checkedSet(model.result().export("img_vel"), "width", 1200);
+    checkedSet(model.result().export("img_vel"), "height", 800);
+    checkedSet(model.result().export("img_vel"), "pngfilename", outDir + "/velocity.png");
     model.result().export("img_vel").run();
 
     model.result().create("pg_pres", "PlotGroup3D");
     model.result("pg_pres").label("Pressure (Pa) [3D]");
     model.result("pg_pres").create("slc1", "Slice");
-    model.result("pg_pres").feature("slc1").set("expr", "p");
-    model.result("pg_pres").feature("slc1").set("quickplane", "xy");
-    model.result("pg_pres").feature("slc1").set("quickzmethod", "coord");
-    model.result("pg_pres").feature("slc1").set("quickz", "{mid_z:.6f}[um]");
+    checkedSet(model.result("pg_pres").feature("slc1"), "expr", "p");
+    checkedSet(model.result("pg_pres").feature("slc1"), "quickplane", "xy");
+    checkedSet(model.result("pg_pres").feature("slc1"), "quickzmethod", "coord");
+    checkedSet(model.result("pg_pres").feature("slc1"), "quickz", "{mid_z:.6f}[um]");
     model.result("pg_pres").run();
 
     model.result().export().create("img_pres", "Image3D");
-    model.result().export("img_pres").set("plotgroup", "pg_pres");
-    model.result().export("img_pres").set("imagetype", "png");
-    model.result().export("img_pres").set("width", 1200);
-    model.result().export("img_pres").set("height", 800);
-    model.result().export("img_pres").set("pngfilename", outDir + "/pressure.png");
+    checkedSet(model.result().export("img_pres"), "plotgroup", "pg_pres");
+    checkedSet(model.result().export("img_pres"), "imagetype", "png");
+    checkedSet(model.result().export("img_pres"), "width", 1200);
+    checkedSet(model.result().export("img_pres"), "height", 800);
+    checkedSet(model.result().export("img_pres"), "pngfilename", outDir + "/pressure.png");
     model.result().export("img_pres").run();
 
     model.result().create("pg_str", "PlotGroup3D");
     model.result("pg_str").label("Velocity Streamlines [3D]");
     model.result("pg_str").create("str1", "Streamline");
-    model.result("pg_str").feature("str1").set("expr", new String[]{{"u", "v", "w"}});
-    model.result("pg_str").feature("str1").set("posmethod", "start");
+    checkedSet(model.result("pg_str").feature("str1"), "expr", new String[]{{"u", "v", "w"}});
+    checkedSet(model.result("pg_str").feature("str1"), "posmethod", "start");
     model.result("pg_str").feature("str1").selection().named("sel_all_inlets");
-    model.result("pg_str").feature("str1").set("number", 24);
+    checkedSet(model.result("pg_str").feature("str1"), "number", 24);
     model.result("pg_str").feature("str1").create("col1", "Color");
-    model.result("pg_str").feature("str1").feature("col1").set("expr", "spf.U");
+    checkedSet(model.result("pg_str").feature("str1").feature("col1"), "expr", "spf.U");
     model.result("pg_str").run();
 
     model.result().export().create("img_str", "Image3D");
-    model.result().export("img_str").set("plotgroup", "pg_str");
-    model.result().export("img_str").set("imagetype", "png");
-    model.result().export("img_str").set("width", 1200);
-    model.result().export("img_str").set("height", 800);
-    model.result().export("img_str").set("pngfilename", outDir + "/streamlines.png");
+    checkedSet(model.result().export("img_str"), "plotgroup", "pg_str");
+    checkedSet(model.result().export("img_str"), "imagetype", "png");
+    checkedSet(model.result().export("img_str"), "width", 1200);
+    checkedSet(model.result().export("img_str"), "height", 800);
+    checkedSet(model.result().export("img_str"), "pngfilename", outDir + "/streamlines.png");
     model.result().export("img_str").run();
 
     try {{
@@ -1262,6 +1359,7 @@ def run_comsol_job_dir(
     ports_payload = json.loads((job_dir / "ports.json").read_text("utf-8"))
     ports = ports_payload["ports"] if isinstance(ports_payload, dict) else ports_payload
     shapes = _load_shapes(job_dir)
+    validate_simulation_inputs(parameters, ports, shapes)
 
     sim_mesh = (parameters.get("simulation") or {}).get("mesh_level")
     if mesh_level is not None:

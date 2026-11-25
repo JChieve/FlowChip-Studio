@@ -46,6 +46,28 @@ def _configure_logging() -> None:
         )
 
 
+def _format_exception(exc: BaseException) -> str:
+    """Unwrap Python 3.11+ ExceptionGroup / TaskGroup so the real error message is reported."""
+    leaves: list[BaseException] = []
+
+    def _collect(err: BaseException) -> None:
+        sub = getattr(err, "exceptions", None)
+        if isinstance(sub, tuple) and sub:
+            for child in sub:
+                _collect(child)
+        else:
+            leaves.append(err)
+
+    _collect(exc)
+    if not leaves:
+        return str(exc)
+    parts: list[str] = []
+    for leaf in leaves:
+        msg = str(leaf).strip()
+        parts.append(f"{type(leaf).__name__}: {msg}" if msg else type(leaf).__name__)
+    return " | ".join(parts)
+
+
 def _encode_failure_solver_log(work_dir: Path) -> dict[str, str]:
     """Read and base64-encode solver.log on failure so the cloud server can persist and diagnose it."""
     log_path = work_dir / "solver.log"
@@ -186,12 +208,13 @@ def run_relay(
                     }
                     LOG.info("Simulation task %s succeeded, uploading artifacts...", task_id)
                 except Exception as exc:
-                    LOG.exception("Simulation task %s failed", task_id)
+                    err_msg = _format_exception(exc)
+                    LOG.exception("Simulation task %s failed: %s", task_id, err_msg)
                     failure_artifacts = _encode_failure_solver_log(work_dir)
                     complete_body = {
                         "node_id": eff_node_id,
                         "status": "failed",
-                        "error": str(exc)[:7500],
+                        "error": err_msg[:7500],
                         "artifacts_b64": failure_artifacts,
                     }
                     LOG.info(
