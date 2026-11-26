@@ -32,6 +32,9 @@ REQUIRED_RESULT_FILES = (
     "pressure.png",
     "streamlines.png",
 )
+OPTIONAL_RESULT_FILES = (
+    "sim_field_3d.json",
+)
 
 
 @dataclass(frozen=True)
@@ -979,6 +982,27 @@ public class FlowChipSim {{
     model.result().export("img_str").run();
 
     try {{
+      model.result().export().create("exp_field", "Data");
+      model.result().export("exp_field").set("expr", new String[]{{"spf.U", "p"}});
+      model.result().export("exp_field").set("unit", new String[]{{"m/s", "Pa"}});
+      model.result().export("exp_field").set("struct", "section");
+      model.result().export("exp_field").set("filename", outDir + "/field_raw.txt");
+      model.result().export("exp_field").run();
+    }} catch (Exception ex) {{
+      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.getMessage());
+    }}
+    try {{
+      model.result().export().create("exp_str", "Plot");
+      model.result().export("exp_str").set("plotgroup", "pg_str");
+      model.result().export("exp_str").set("plot", "str1");
+      model.result().export("exp_str").set("struct", "section");
+      model.result().export("exp_str").set("filename", outDir + "/streamlines_raw.txt");
+      model.result().export("exp_str").run();
+    }} catch (Exception ex) {{
+      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.getMessage());
+    }}
+
+    try {{
       model.save(outDir + "/solution.mph");
     }} catch (IOException e) {{
       throw new RuntimeException("Failed to save solution.mph", e);
@@ -1264,6 +1288,31 @@ public class FlowChipSim {{
     model.result().export("img_str").run();
 
     try {{
+      model.result().dataset().create("cpl_mid", "CutPlane");
+      model.result().dataset("cpl_mid").set("quickplane", "xy");
+      model.result().dataset("cpl_mid").set("quickz", "{mid_z:.6f}[um]");
+      model.result().export().create("exp_field", "Data");
+      model.result().export("exp_field").set("data", "cpl_mid");
+      model.result().export("exp_field").set("expr", new String[]{{"spf.U", "p"}});
+      model.result().export("exp_field").set("unit", new String[]{{"m/s", "Pa"}});
+      model.result().export("exp_field").set("struct", "section");
+      model.result().export("exp_field").set("filename", outDir + "/field_raw.txt");
+      model.result().export("exp_field").run();
+    }} catch (Exception ex) {{
+      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.getMessage());
+    }}
+    try {{
+      model.result().export().create("exp_str", "Plot");
+      model.result().export("exp_str").set("plotgroup", "pg_str");
+      model.result().export("exp_str").set("plot", "str1");
+      model.result().export("exp_str").set("struct", "section");
+      model.result().export("exp_str").set("filename", outDir + "/streamlines_raw.txt");
+      model.result().export("exp_str").run();
+    }} catch (Exception ex) {{
+      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.getMessage());
+    }}
+
+    try {{
       model.save(outDir + "/solution.mph");
     }} catch (IOException e) {{
       throw new RuntimeException("Failed to save solution.mph", e);
@@ -1445,7 +1494,234 @@ def run_comsol_job_dir(
         if not fpath.is_file() or fpath.stat().st_size == 0:
             raise RuntimeError(f"Missing or empty COMSOL output artifact: {fname}")
 
+    try:
+        build_sim_field_3d(job_dir, parameters)
+    except Exception as exc:
+        LOG.warning("Optional 3D simulation field export skipped: %s", exc)
+
     return result
+
+
+def _parse_comsol_sectionwise(text: str) -> dict[str, Any]:
+    """Parse COMSOL sectionwise text export (% Coordinates, % Elements, % Data)."""
+    coords: list[tuple[float, float, float]] = []
+    elements: list[list[int]] = []
+    data_cols: list[list[float]] = []
+    section: str | None = None
+    cur_data: list[float] | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("%"):
+            header = line[1:].strip().lower()
+            if header.startswith("coordinates"):
+                section = "coords"
+                cur_data = None
+            elif header.startswith("elements"):
+                section = "elements"
+                cur_data = None
+            elif header.startswith("data"):
+                section = "data"
+                cur_data = []
+                data_cols.append(cur_data)
+            continue
+
+        parts = line.split()
+        if section == "coords":
+            if len(parts) >= 3:
+                coords.append((float(parts[0]), float(parts[1]), float(parts[2])))
+            elif len(parts) == 2:
+                coords.append((float(parts[0]), float(parts[1]), 0.0))
+        elif section == "elements":
+            idxs = [int(p) - 1 for p in parts]
+            if len(idxs) >= 2:
+                elements.append(idxs)
+        elif section == "data" and cur_data is not None:
+            for p in parts:
+                try:
+                    val = float(p)
+                    cur_data.append(val if math.isfinite(val) else 0.0)
+                except ValueError:
+                    cur_data.append(0.0)
+
+    return {"coords": coords, "elements": elements, "data": data_cols}
+
+
+def _chain_line_segments(
+    coords: list[tuple[float, float, float]],
+    segments: list[list[int]],
+    values: list[float],
+    default_z: float,
+    max_lines: int = 40,
+    max_points_per_line: int = 120,
+) -> list[list[list[float]]]:
+    """Chain unordered 2-node line segments into ordered 3D streamlines [[x, y, z, vel], ...]."""
+    if not coords or not segments:
+        return []
+    n_coords = len(coords)
+    adj: dict[int, list[int]] = {}
+    edges: list[tuple[int, int]] = []
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        a, b = seg[0], seg[1]
+        if 0 <= a < n_coords and 0 <= b < n_coords and a != b:
+            edges.append((a, b))
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+
+    visited_edges: set[tuple[int, int]] = set()
+    polylines: list[list[int]] = []
+
+    def edge_key(u: int, v: int) -> tuple[int, int]:
+        return (u, v) if u < v else (v, u)
+
+    # Start from degree-1 endpoints first, then any remaining cycles.
+    starts = [node for node, nbrs in adj.items() if len(nbrs) == 1]
+    starts.extend(node for node in adj if len(adj[node]) != 1)
+
+    for start in starts:
+        for nxt in adj.get(start, ()):
+            ek = edge_key(start, nxt)
+            if ek in visited_edges:
+                continue
+            visited_edges.add(ek)
+            chain = [start, nxt]
+            curr = nxt
+            while True:
+                found = False
+                for cand in adj.get(curr, ()):
+                    ck = edge_key(curr, cand)
+                    if ck not in visited_edges:
+                        visited_edges.add(ck)
+                        chain.append(cand)
+                        curr = cand
+                        found = True
+                        break
+                if not found:
+                    break
+            if len(chain) >= 2:
+                polylines.append(chain)
+
+    polylines.sort(key=len, reverse=True)
+    result: list[list[list[float]]] = []
+    for chain in polylines[:max_lines]:
+        if len(chain) > max_points_per_line:
+            step = (len(chain) - 1) / (max_points_per_line - 1)
+            chain = [chain[round(i * step)] for i in range(max_points_per_line)]
+        pts: list[list[float]] = []
+        for idx in chain:
+            x, y, z = coords[idx]
+            zv = z if z != 0.0 else default_z
+            vel = values[idx] if idx < len(values) else 0.0
+            pts.append([round(x, 2), round(y, 2), round(zv, 2), round(vel, 6)])
+        result.append(pts)
+    return result
+
+
+def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None:
+    """Convert raw COMSOL sectionwise exports into compact sim_field_3d.json."""
+    field_path = job_dir / "field_raw.txt"
+    stream_path = job_dir / "streamlines_raw.txt"
+    if not field_path.is_file() and not stream_path.is_file():
+        return None
+
+    sim_cfg = parameters.get("simulation") or {}
+    dimension = "3D" if str(sim_cfg.get("dimension", "2D")).upper() == "3D" else "2D"
+    geom = parameters.get("geometry") or {}
+    channel_height_um = float(geom.get("channel_height") or 50.0)
+    mid_z = channel_height_um * 0.5
+
+    positions: list[float] = []
+    indices: list[int] = []
+    velocity: list[float] = []
+    pressure: list[float] = []
+    min_xyz = [float("inf"), float("inf"), float("inf")]
+    max_xyz = [float("-inf"), float("-inf"), float("-inf")]
+
+    if field_path.is_file():
+        parsed = _parse_comsol_sectionwise(field_path.read_text("utf-8", errors="replace"))
+        coords = parsed["coords"]
+        elems = parsed["elements"]
+        vel_col = parsed["data"][0] if len(parsed["data"]) >= 1 else []
+        pres_col = parsed["data"][1] if len(parsed["data"]) >= 2 else []
+        n_verts = len(coords)
+
+        for i, (x, y, z) in enumerate(coords):
+            zv = z if (dimension == "3D" and z != 0.0) else mid_z
+            positions.extend((round(x, 2), round(y, 2), round(zv, 2)))
+            if x < min_xyz[0]: min_xyz[0] = x
+            if y < min_xyz[1]: min_xyz[1] = y
+            if zv < min_xyz[2]: min_xyz[2] = zv
+            if x > max_xyz[0]: max_xyz[0] = x
+            if y > max_xyz[1]: max_xyz[1] = y
+            if zv > max_xyz[2]: max_xyz[2] = zv
+            velocity.append(round(vel_col[i], 6) if i < len(vel_col) else 0.0)
+            pressure.append(round(pres_col[i], 4) if i < len(pres_col) else 0.0)
+
+        for el in elems:
+            if len(el) == 3 and all(0 <= v < n_verts for v in el):
+                indices.extend(el)
+            elif len(el) == 4 and all(0 <= v < n_verts for v in el):
+                indices.extend((el[0], el[1], el[2], el[0], el[2], el[3]))
+
+    streamlines: list[list[list[float]]] = []
+    if stream_path.is_file():
+        parsed_s = _parse_comsol_sectionwise(stream_path.read_text("utf-8", errors="replace"))
+        vel_s = parsed_s["data"][0] if parsed_s["data"] else []
+        streamlines = _chain_line_segments(
+            parsed_s["coords"], parsed_s["elements"], vel_s, default_z=mid_z
+        )
+        for line in streamlines:
+            for pt in line:
+                if pt[0] < min_xyz[0]: min_xyz[0] = pt[0]
+                if pt[1] < min_xyz[1]: min_xyz[1] = pt[1]
+                if pt[2] < min_xyz[2]: min_xyz[2] = pt[2]
+                if pt[0] > max_xyz[0]: max_xyz[0] = pt[0]
+                if pt[1] > max_xyz[1]: max_xyz[1] = pt[1]
+                if pt[2] > max_xyz[2]: max_xyz[2] = pt[2]
+
+    for tmp in (field_path, stream_path):
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    if not positions and not streamlines:
+        return None
+
+    if not math.isfinite(min_xyz[0]):
+        min_xyz = [0.0, 0.0, 0.0]
+        max_xyz = [1000.0, 1000.0, channel_height_um]
+
+    all_vels = velocity or [pt[3] for line in streamlines for pt in line] or [0.0]
+    vel_range = [min(all_vels), max(all_vels)]
+    pres_range = [min(pressure), max(pressure)] if pressure else [0.0, 0.0]
+
+    payload = {
+        "version": 1,
+        "dimension": dimension,
+        "unit": "um",
+        "channel_height_um": round(channel_height_um, 2),
+        "bounds_um": {
+            "min": [round(v, 2) for v in min_xyz],
+            "max": [round(v, 2) for v in max_xyz],
+        },
+        "velocity_range_m_s": [round(vel_range[0], 6), round(vel_range[1], 6)],
+        "pressure_range_pa": [round(pres_range[0], 4), round(pres_range[1], 4)],
+        "mesh": {
+            "positions": positions,
+            "indices": indices,
+            "velocity": velocity,
+            "pressure": pressure,
+        },
+        "streamlines": streamlines,
+    }
+    out_path = job_dir / "sim_field_3d.json"
+    out_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return out_path
 
 
 def _extract_result_from_log(log_text: str) -> dict[str, Any] | None:

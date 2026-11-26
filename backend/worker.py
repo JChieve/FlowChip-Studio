@@ -31,6 +31,7 @@ CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
 RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solution.mph": "application/octet-stream",
            "metrics.csv": "text/csv", "velocity.png": "image/png", "pressure.png": "image/png",
            "streamlines.png": "image/png"}
+OPTIONAL_RESULTS = {"sim_field_3d.json": "application/json"}
 
 _ENV_ERROR_KEYWORDS = (
     "solver_not_configured",
@@ -473,6 +474,9 @@ def process_job(job):
                 if _is_cancelled(run_id, job_id):
                     raise _TaskCancelled()
                 items = inspect_artifacts(directory, RESULTS)
+                for opt_name, opt_mime in OPTIONAL_RESULTS.items():
+                    if (directory / opt_name).is_file() and (directory / opt_name).stat().st_size > 0:
+                        items += inspect_artifacts(directory, {opt_name: opt_mime})
                 output.update(simulation_status="succeeded", result=result)
                 try:
                     with llm.use_config(run_model_config(run_id), run_id):

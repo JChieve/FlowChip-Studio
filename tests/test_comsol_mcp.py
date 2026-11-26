@@ -204,3 +204,56 @@ def test_remote_compute_relay_end_to_end(tmp_path, monkeypatch):
         assert job["output"]["result"]["metrics"]["pressure_drop_pa"] == 124.5
         artifact_names = {a["name"] for a in job["artifacts"]}
         assert set(REQUIRED_RESULT_FILES).issubset(artifact_names)
+
+
+def test_build_sim_field_3d_and_optional_artifact(tmp_path):
+    import base64
+    from engineering.comsol_client import write_artifacts_b64
+    from engineering.comsol_solver import build_sim_field_3d
+
+    (tmp_path / "field_raw.txt").write_text(
+        """% Model: FlowChip
+% Dimension: 3
+% Coordinates
+0 0 25
+100 0 25
+100 50 25
+0 50 25
+% Elements (triangles)
+1 2 3
+1 3 4
+% Data (spf.U (m/s))
+0.001 0.005 0.004 0.002
+% Data (p (Pa))
+120.0 60.0 58.0 118.0
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "streamlines_raw.txt").write_text(
+        """% Coordinates
+0 25 25
+50 25 25
+100 25 25
+% Elements (lines)
+1 2
+2 3
+% Data (spf.U)
+0.001 0.005 0.004
+""",
+        encoding="utf-8",
+    )
+    params = {"geometry": {"channel_height": 50}, "simulation": {"dimension": "3D"}}
+    out = build_sim_field_3d(tmp_path, params)
+    assert out is not None and out.name == "sim_field_3d.json"
+    data = json.loads(out.read_text("utf-8"))
+    assert data["dimension"] == "3D"
+    assert len(data["mesh"]["positions"]) == 12
+    assert data["mesh"]["indices"] == [0, 1, 2, 0, 2, 3]
+    assert data["velocity_range_m_s"] == [0.001, 0.005]
+    assert data["pressure_range_pa"] == [58.0, 120.0]
+    assert len(data["streamlines"]) == 1
+    assert len(data["streamlines"][0]) == 3
+
+    dest = tmp_path / "copied"
+    write_artifacts_b64(dest, {"sim_field_3d.json": base64.b64encode(out.read_bytes()).decode("ascii")})
+    assert (dest / "sim_field_3d.json").is_file()

@@ -26,6 +26,7 @@ from mcp.client.stdio import stdio_client
 from backend.storage import db, encode, now, root, uid
 from engineering.comsol_solver import (
     DEFAULT_TEMPLATE_VERSION,
+    OPTIONAL_RESULT_FILES,
     REQUIRED_RESULT_FILES,
     detect_comsol,
     validate_solver_result,
@@ -111,7 +112,7 @@ def write_artifacts_b64(directory: Path, artifacts_b64: dict[str, str]) -> None:
     """Safely write base64-encoded COMSOL output artifacts into `directory`."""
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    allowed = set(REQUIRED_RESULT_FILES)
+    allowed = set(REQUIRED_RESULT_FILES) | set(OPTIONAL_RESULT_FILES)
     for name, b64_data in artifacts_b64.items():
         if name not in allowed:
             LOG.warning("Skipping unrecognized artifact '%s' for dir=%s", name, directory)

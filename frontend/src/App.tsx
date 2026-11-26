@@ -49,6 +49,7 @@ import {
   PreviewData,
   ProjectSummary,
   RunSnapshot,
+  SimField3DData,
   Simulation,
   SimulationJobResponse,
   ToolProgressItem,
@@ -113,6 +114,7 @@ const isComsolArtifact = (name: string): boolean => {
     lower === 'velocity.png' ||
     lower === 'pressure.png' ||
     lower === 'streamlines.png' ||
+    lower === 'sim_field_3d.json' ||
     lower === 'metrics.csv'
   );
 };
@@ -138,6 +140,9 @@ const formatInletFlowLabel = (idx: number): string =>
   idx < 26 ? `入口 ${String.fromCharCode(65 + idx)} 流量` : `入口 ${idx + 1} 流量`;
 
 const ChipCanvas3D = React.lazy(() => import('./components/ChipCanvas3D'));
+const LazySimCanvas3D = React.lazy(() =>
+  import('./components/SimCanvas3D').then((m) => ({ default: m.SimCanvas3D }))
+);
 
 const ACTIVE_RUN_STORAGE_KEY = 'fc-active-run-id';
 const ACTIVE_PROJECT_STORAGE_KEY = 'fc-active-project-id';
@@ -1108,6 +1113,7 @@ export const App: React.FC = () => {
   const [panelFullscreen, setPanelFullscreen] = useState(false);
   const [activeTab, setActiveTab] = useState<'preview' | 'sim' | 'params' | 'files' | 'versions'>('preview');
   const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
+  const [simViewMode, setSimViewMode] = useState<'2d' | '3d'>('2d');
   const [simField, setSimField] = useState<'velocity' | 'pressure' | 'streamlines'>('velocity');
 
   const [toast, setToast] = useState<string | null>(null);
@@ -1197,6 +1203,7 @@ export const App: React.FC = () => {
     pressure?: string;
     streamlines?: string;
   }>({});
+  const [simField3D, setSimField3D] = useState<SimField3DData | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [liveUserMessage, setLiveUserMessage] = useState<string>('');
@@ -1243,6 +1250,8 @@ export const App: React.FC = () => {
     setLiveArtifacts([]);
     setServerPreview(null);
     setSimImageUrls({});
+    setSimField3D(null);
+    setSimViewMode('2d');
     setProjectVersions([]);
     setProjectRuns([]);
     setSelectedVersionId(null);
@@ -1284,6 +1293,18 @@ export const App: React.FC = () => {
           if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
           if (pData && Array.isArray(pData.outline)) {
             setServerPreview(pData);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const field3dArt = arts.find((a) => a.name === 'sim_field_3d.json');
+      if (field3dArt) {
+        try {
+          const fData = await fetchArtifactJson<SimField3DData>(field3dArt.id);
+          if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
+          if (fData && fData.mesh && Array.isArray(fData.mesh.positions)) {
+            setSimField3D(fData);
           }
         } catch {
           // ignore
@@ -2151,6 +2172,8 @@ export const App: React.FC = () => {
     setChangedFields(new Set());
     setServerPreview(null);
     setSimImageUrls({});
+    setSimField3D(null);
+    setSimViewMode('2d');
     const matchedRun = projectRuns.find((r) => r.version_id === ver.id);
     if (matchedRun && apiHealthy && getAuthToken()) {
       try {
@@ -3945,6 +3968,26 @@ export const App: React.FC = () => {
                           <div className="canvas-loading-sub">{activeProjectName}</div>
                         </div>
                       </div>
+                    ) : simViewMode === '3d' && simConverged && simField3D ? (
+                      <React.Suspense
+                        fallback={
+                          <div className="canvas canvas-loading">
+                            <div className="canvas-loading-card">
+                              <div className="canvas-loading-ring" />
+                              <div className="canvas-loading-title">正在初始化 Three.js 3D 流场…</div>
+                            </div>
+                          </div>
+                        }
+                      >
+                        <LazySimCanvas3D
+                          fieldData={simField3D}
+                          previewData={activePreviewData}
+                          versionLabel={versionLabel}
+                          simField={simField}
+                          onChangeSimField={setSimField}
+                          onSwitchTo2D={() => setSimViewMode('2d')}
+                        />
+                      </React.Suspense>
                     ) : (
                       <ChipCanvas
                         mode="simulation"
@@ -3956,6 +3999,7 @@ export const App: React.FC = () => {
                         simField={simField}
                         onChangeSimField={setSimField}
                         simImageUrls={simImageUrls}
+                        onSwitchTo3D={simField3D ? () => setSimViewMode('3d') : undefined}
                       />
                     )}
 

@@ -31,6 +31,7 @@ from mcp.server.fastmcp import FastMCP
 
 from engineering.comsol_solver import (
     DEFAULT_TEMPLATE_VERSION,
+    OPTIONAL_RESULT_FILES,
     REQUIRED_RESULT_FILES,
     detect_comsol,
     run_comsol_job_dir,
@@ -210,7 +211,7 @@ def _prepare_inputs(
 
 def _encode_artifacts(work_dir: Path) -> dict[str, str]:
     encoded: dict[str, str] = {}
-    for name in REQUIRED_RESULT_FILES:
+    for name in (*REQUIRED_RESULT_FILES, *OPTIONAL_RESULT_FILES):
         path = work_dir / name
         if path.is_file():
             encoded[name] = base64.b64encode(path.read_bytes()).decode("ascii")

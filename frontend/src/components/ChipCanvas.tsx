@@ -1042,7 +1042,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         )}
       </div>
 
-      {mode === 'preview' && onSwitchTo3D && (
+      {(mode === 'preview' || (mode === 'simulation' && simConverged)) && onSwitchTo3D && (
         <div className="canvas-mode-switch canvas-mode-switch-astryx">
           <button type="button" className="active">
             2D

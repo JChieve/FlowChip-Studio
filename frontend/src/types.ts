@@ -334,6 +334,26 @@ export interface SimulationMetrics {
   mesh_refinement_delta_fraction: number;
 }
 
+export interface SimField3DData {
+  version: number;
+  dimension: '2D' | '3D';
+  unit: 'um';
+  channel_height_um: number;
+  bounds_um: {
+    min: [number, number, number];
+    max: [number, number, number];
+  };
+  velocity_range_m_s: [number, number];
+  pressure_range_pa: [number, number];
+  mesh: {
+    positions: number[];
+    indices: number[];
+    velocity: number[];
+    pressure: number[];
+  };
+  streamlines: number[][][];
+}
+
 export interface SimulationResultManifest {
   converged: boolean;
   dimension?: '2D' | '3D';
