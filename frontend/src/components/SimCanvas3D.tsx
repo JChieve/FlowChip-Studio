@@ -136,7 +136,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
   const [colorMap, setColorMap] = useState<SimColorMapName>('turbo');
   const [zScale, setZScale] = useState<1 | 3 | 5 | 10>(3);
   const [showShell, setShowShell] = useState<boolean>(true);
-  const [showStreamOverlay, setShowStreamOverlay] = useState<boolean>(true);
+  const [showStreamOverlay, setShowStreamOverlay] = useState<boolean>(false);
   const [animateFlow, setAnimateFlow] = useState<boolean>(true);
   const [clipAxis, setClipAxis] = useState<'none' | 'x' | 'y'>('none');
   const [clipRatio, setClipRatio] = useState<number>(0.65);
@@ -305,13 +305,11 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
       fieldGeom.computeVertexNormals();
       geometries.push(fieldGeom);
 
-      const fieldMat = new THREE.MeshStandardMaterial({
+      const fieldMat = new THREE.MeshBasicMaterial({
         vertexColors: true,
         side: THREE.DoubleSide,
-        roughness: 0.45,
-        metalness: 0.05,
         transparent: simField === 'streamlines',
-        opacity: simField === 'streamlines' ? 0.28 : 0.96,
+        opacity: simField === 'streamlines' ? 0.28 : 1.0,
         clippingPlanes,
       });
       materials.push(fieldMat);
@@ -400,9 +398,57 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
     if (shouldRenderStreams) {
       const [vLo, vHi] = fieldData.velocity_range_m_s;
       const vDenom = Math.max(vHi - vLo, 1e-12);
-      const liftY = simField === 'streamlines' ? 0 : 0.004;
+      const liftY = simField === 'streamlines' ? 0.006 : 0.008;
+      // Split any concatenated streamline when consecutive points jump abnormally far
+      const spanMaxUm = Math.max(
+        coordTransform.maxX - coordTransform.minX,
+        coordTransform.maxY - coordTransform.minY,
+        200
+      );
+      const maxJumpSq = Math.pow(Math.max(spanMaxUm * 0.035, hUm * 2.5, 140), 2);
+      const cleanLines: number[][][] = [];
 
-      for (const line of fieldData.streamlines) {
+      for (const rawLine of fieldData.streamlines) {
+        if (rawLine.length < 2) continue;
+        let seg: number[][] = [rawLine[0]];
+        for (let i = 1; i < rawLine.length; i++) {
+          const prev = rawLine[i - 1];
+          const curr = rawLine[i];
+          const dx = curr[0] - prev[0];
+          const dy = curr[1] - prev[1];
+          const dz = curr[2] - prev[2];
+          if (dx * dx + dy * dy + dz * dz > maxJumpSq) {
+            if (seg.length >= 3) cleanLines.push(seg);
+            seg = [curr];
+          } else {
+            seg.push(curr);
+          }
+        }
+        if (seg.length >= 3) cleanLines.push(seg);
+      }
+
+      // Limit total rendered streamlines and downsample each for smooth 60fps performance
+      const maxLines = 48;
+      const maxPtsPerLine = 96;
+      const stride = cleanLines.length > maxLines ? cleanLines.length / maxLines : 1;
+      const selectedLines: number[][][] = [];
+      for (let i = 0; i < Math.min(cleanLines.length, maxLines); i++) {
+        const src = cleanLines[Math.min(cleanLines.length - 1, Math.floor(i * stride))];
+        if (src.length <= maxPtsPerLine) {
+          selectedLines.push(src);
+        } else {
+          const sampled: number[][] = [];
+          const step = (src.length - 1) / (maxPtsPerLine - 1);
+          for (let j = 0; j < maxPtsPerLine; j++) {
+            sampled.push(src[Math.round(j * step)]);
+          }
+          selectedLines.push(sampled);
+        }
+      }
+
+      const hasValidStreamVel = selectedLines.some((l) => l.some((p) => p[3] > vLo + 1e-12));
+
+      for (const line of selectedLines) {
         if (line.length < 2) continue;
         const pts: THREE.Vector3[] = [];
         const vels: number[] = [];
@@ -420,7 +466,10 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
           linePos[i * 3 + 1] = py;
           linePos[i * 3 + 2] = pz;
 
-          const [r, g, b] = sampleColorMap(colorMap, (vel - vLo) / vDenom);
+          const t = hasValidStreamVel ? (vel - vLo) / vDenom : i / Math.max(line.length - 1, 1);
+          const [r, g, b] = hasValidStreamVel
+            ? sampleColorMap(colorMap, t)
+            : [0.22 + 0.16 * (1 - t), 0.74 + 0.18 * (1 - t), 0.97];
           lineCol[i * 3] = r;
           lineCol[i * 3 + 1] = g;
           lineCol[i * 3 + 2] = b;
@@ -434,7 +483,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         const lineMat = new THREE.LineBasicMaterial({
           vertexColors: true,
           transparent: true,
-          opacity: simField === 'streamlines' ? 0.95 : 0.65,
+          opacity: simField === 'streamlines' ? 0.92 : 0.72,
           clippingPlanes,
         });
         materials.push(lineMat);
@@ -442,11 +491,13 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
 
         // Seed 2 particles per streamline at staggered phases
         for (let k = 0; k < 2; k++) {
+          const midVel = vels[Math.floor(vels.length / 2)] ?? vLo;
+          const rel = hasValidStreamVel ? Math.max(0, Math.min(1, (midVel - vLo) / vDenom)) : 0.5;
           streamTracks.push({
             points: pts,
             vels,
             t: (k * 0.5 + (streamTracks.length % 7) * 0.07) % 1,
-            speed: 0.14 + 0.12 * ((vels[Math.floor(vels.length / 2)] - vLo) / vDenom),
+            speed: 0.12 + 0.14 * rel,
           });
         }
       }
@@ -610,8 +661,10 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
 
   return (
     <div className="canvas canvas-3d">
-      <div className="canvas-hud">
-        <span className="badge badge-accent">
+      <div ref={mountRef} className="canvas-3d-mount" />
+
+      <div className="canvas-info">
+        <span className="badge badge-3d">
           COMSOL 3D 交互 · {fieldData.dimension} · {versionLabel}
         </span>
         <div style={{ display: 'inline-flex', gap: 4 }}>
@@ -619,7 +672,8 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
             <button
               key={f}
               type="button"
-              className={`badge ${simField === f ? 'badge-accent' : ''}`}
+              style={{ cursor: 'pointer' }}
+              className={`badge ${simField === f ? 'badge-accent' : 'badge-3d'}`}
               onClick={() => onChangeSimField(f)}
             >
               {f === 'velocity' ? '速度场' : f === 'pressure' ? '压力场' : '3D 流线'}
@@ -628,7 +682,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         </div>
       </div>
 
-      <div className="canvas-mode-switch canvas-mode-switch-astryx">
+      <div className="canvas-mode-switch dark">
         <button type="button" onClick={onSwitchTo2D}>
           2D
         </button>
@@ -757,10 +811,11 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
       )}
 
       {/* Bottom-right 3D controls */}
-      <div className="canvas-3d-controls">
+      <div className="canvas-toolbar canvas-toolbar-3d">
         <button
           type="button"
-          className="tool-btn"
+          className={`btn btn-ghost btn-sm ${zScale > 1 ? 'active' : ''}`}
+          style={{ fontFamily: 'var(--font-mono)', minWidth: 44 }}
           title="切换 Z 轴放大倍率（便于观察微通道高度方向流场）"
           onClick={() =>
             setZScale((s) => (s === 1 ? 3 : s === 3 ? 5 : s === 5 ? 10 : 1))
@@ -771,7 +826,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         </button>
         <button
           type="button"
-          className={`tool-btn ${showShell ? 'active' : ''}`}
+          className={`btn btn-ghost btn-sm ${showShell ? 'active' : ''}`}
           title="显示/隐藏半透明微通道外壳"
           onClick={() => setShowShell((v) => !v)}
         >
@@ -781,7 +836,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         {fieldData.streamlines.length > 0 && simField !== 'streamlines' && (
           <button
             type="button"
-            className={`tool-btn ${showStreamOverlay ? 'active' : ''}`}
+            className={`btn btn-ghost btn-sm ${showStreamOverlay ? 'active' : ''}`}
             title="叠加显示 3D 流线"
             onClick={() => setShowStreamOverlay((v) => !v)}
           >
@@ -792,7 +847,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         {fieldData.streamlines.length > 0 && (simField === 'streamlines' || showStreamOverlay) && (
           <button
             type="button"
-            className={`tool-btn ${animateFlow ? 'active' : ''}`}
+            className={`btn btn-ghost btn-icon btn-sm ${animateFlow ? 'active' : ''}`}
             title={animateFlow ? '暂停流动粒子动画' : '播放流动粒子动画'}
             onClick={() => setAnimateFlow((v) => !v)}
           >
@@ -801,7 +856,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
         )}
         <button
           type="button"
-          className={`tool-btn ${clipAxis !== 'none' ? 'active' : ''}`}
+          className={`btn btn-ghost btn-sm ${clipAxis !== 'none' ? 'active' : ''}`}
           title="切换剖切面（关闭 → X 轴 → Y 轴）"
           onClick={() =>
             setClipAxis((a) => (a === 'none' ? 'x' : a === 'x' ? 'y' : 'none'))
@@ -810,17 +865,16 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
           <Scissors className="icon icon-sm" />
           {clipAxis === 'none' ? '剖切' : `${clipAxis.toUpperCase()}切`}
         </button>
+        <span className="sep" />
         <button
           type="button"
-          className="tool-btn"
+          className="btn btn-ghost btn-icon btn-sm"
           title="重置 3D 视角"
           onClick={handleResetView}
         >
           <RotateCcw className="icon icon-sm" />
         </button>
       </div>
-
-      <div ref={mountRef} className="canvas-3d-mount" />
     </div>
   );
 };

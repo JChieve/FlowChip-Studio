@@ -1681,14 +1681,28 @@ def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None
                 parsed_s["coords"], parsed_s["elements"], vel_s, default_z=mid_z
             )
         else:
-            # Fallback for COMSOL Plot tabular text export (x y [z] vel blocks separated by blank lines)
+            # Fallback for COMSOL Plot tabular text export (split on blank lines OR large spatial jumps)
+            span_max = max(
+                (max_xyz[0] - min_xyz[0]) if math.isfinite(min_xyz[0]) else 1000.0,
+                (max_xyz[1] - min_xyz[1]) if math.isfinite(min_xyz[1]) else 1000.0,
+                200.0,
+            )
+            max_jump_sq = max(span_max * 0.035, channel_height_um * 2.5, 140.0) ** 2
             cur_line: list[list[float]] = []
+
+            def flush_line() -> None:
+                nonlocal cur_line
+                if len(cur_line) >= 3:
+                    if len(cur_line) > 100:
+                        step = (len(cur_line) - 1) / 99.0
+                        cur_line = [cur_line[round(i * step)] for i in range(100)]
+                    streamlines.append(cur_line)
+                cur_line = []
+
             for raw_line in raw_s.splitlines():
                 s = raw_line.strip()
                 if not s or s.startswith("%"):
-                    if len(cur_line) >= 2:
-                        streamlines.append(cur_line)
-                    cur_line = []
+                    flush_line()
                     continue
                 parts = s.split()
                 try:
@@ -1696,14 +1710,23 @@ def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None
                 except ValueError:
                     continue
                 if len(nums) >= 4 and dimension == "3D":
-                    cur_line.append([round(nums[0], 2), round(nums[1], 2), round(nums[2], 2), round(nums[3], 6)])
+                    pt = [round(nums[0], 2), round(nums[1], 2), round(nums[2], 2), round(nums[3], 6)]
                 elif len(nums) >= 3:
                     vel_val = nums[2] if dimension == "2D" else (nums[3] if len(nums) >= 4 else 0.0)
                     z_val = mid_z if dimension == "2D" else nums[2]
-                    cur_line.append([round(nums[0], 2), round(nums[1], 2), round(z_val, 2), round(vel_val, 6)])
-            if len(cur_line) >= 2:
-                streamlines.append(cur_line)
-            streamlines = streamlines[:40]
+                    pt = [round(nums[0], 2), round(nums[1], 2), round(z_val, 2), round(vel_val, 6)]
+                else:
+                    continue
+                if cur_line:
+                    prev = cur_line[-1]
+                    dx = pt[0] - prev[0]
+                    dy = pt[1] - prev[1]
+                    dz = pt[2] - prev[2]
+                    if dx * dx + dy * dy + dz * dz > max_jump_sq:
+                        flush_line()
+                cur_line.append(pt)
+            flush_line()
+            streamlines = streamlines[:48]
         for line in streamlines:
             for pt in line:
                 if pt[0] < min_xyz[0]: min_xyz[0] = pt[0]
