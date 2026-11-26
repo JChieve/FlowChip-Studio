@@ -89,12 +89,16 @@ import {
 } from './api';
 import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
+import { SettingsModal, type SettingsTab } from './components/SettingsPage';
 import {
-  SettingsModal,
-  type ColorSchemePref,
-  type ColorThemeId,
-  type SettingsTab,
-} from './components/SettingsPage';
+  PRESET_THEMES,
+  applyAppearanceToDOM,
+  loadCustomThemes,
+  loadSavedAppearance,
+  saveCustomThemes,
+  type AppearancePrefs,
+  type ThemePreset,
+} from './themes';
 import {
   Composer,
   FileRow,
@@ -1094,25 +1098,9 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
 }
 
 export const App: React.FC = () => {
-  const [colorScheme, setColorScheme] = useState<ColorSchemePref>(() => {
-    const saved = localStorage.getItem('fc-color-scheme') || localStorage.getItem('fc-theme');
-    if (saved === 'system' || saved === 'light' || saved === 'dark') return saved;
-    return 'system';
-  });
-  const [colorTheme, setColorTheme] = useState<ColorThemeId>(() => {
-    const saved = localStorage.getItem('fc-color-theme');
-    if (
-      saved === 'default' ||
-      saved === 'ocean' ||
-      saved === 'grove' ||
-      saved === 'ember' ||
-      saved === 'iris' ||
-      saved === 'rose'
-    ) {
-      return saved;
-    }
-    return 'default';
-  });
+  const [appearance, setAppearance] = useState<AppearancePrefs>(() => loadSavedAppearance());
+  const [customThemes, setCustomThemes] = useState<ThemePreset[]>(() => loadCustomThemes());
+  const allThemes = React.useMemo(() => [...PRESET_THEMES, ...customThemes], [customThemes]);
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() =>
     window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
   );
@@ -1124,17 +1112,35 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const theme: 'light' | 'dark' = colorScheme === 'system' ? systemTheme : colorScheme;
+  const theme: 'light' | 'dark' =
+    appearance.colorScheme === 'system' ? systemTheme : appearance.colorScheme;
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.body.dataset.theme = theme;
-    document.documentElement.dataset.colorTheme = colorTheme;
-    document.body.dataset.colorTheme = colorTheme;
-    localStorage.setItem('fc-color-scheme', colorScheme);
-    localStorage.setItem('fc-color-theme', colorTheme);
+    applyAppearanceToDOM(appearance, theme, allThemes);
+    localStorage.setItem('fc-appearance-v2', JSON.stringify(appearance));
     localStorage.setItem('fc-theme', theme);
-  }, [theme, colorScheme, colorTheme]);
+  }, [appearance, theme, allThemes]);
+
+  const updateAppearance = useCallback((patch: Partial<AppearancePrefs>) => {
+    setAppearance((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAddCustomTheme = useCallback((created: ThemePreset) => {
+    setCustomThemes((prev) => {
+      const next = [...prev, created];
+      saveCustomThemes(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteCustomTheme = useCallback((themeId: string) => {
+    setCustomThemes((prev) => {
+      const next = prev.filter((t) => t.id !== themeId);
+      saveCustomThemes(next);
+      return next;
+    });
+    setAppearance((prev) => (prev.themeId === themeId ? { ...prev, themeId: 'studio' } : prev));
+  }, []);
 
   const [view, setView] = useState<'home' | 'workspace'>(() =>
     window.location.hash === '#workspace' ? 'workspace' : 'home'
@@ -5510,11 +5516,12 @@ export const App: React.FC = () => {
           setSettingsTab(tab);
           if (tab === 'models') void refreshModelConfigs();
         }}
-        colorScheme={colorScheme}
+        appearance={appearance}
         resolvedTheme={theme}
-        onChangeColorScheme={setColorScheme}
-        colorTheme={colorTheme}
-        onChangeColorTheme={setColorTheme}
+        allThemes={allThemes}
+        onUpdateAppearance={updateAppearance}
+        onAddCustomTheme={handleAddCustomTheme}
+        onDeleteCustomTheme={handleDeleteCustomTheme}
         modelProviders={modelProviders}
         modelConfigs={modelConfigs}
         modelConfigsLoading={modelConfigsLoading}

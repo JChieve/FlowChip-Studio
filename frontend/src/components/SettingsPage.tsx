@@ -9,9 +9,11 @@ import {
   KeyRound,
   LogOut,
   Moon,
+  Paintbrush,
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Server,
   Sparkles,
   Star,
@@ -34,6 +36,15 @@ import {
   testModelConfig,
   updateModelConfig,
 } from '../api';
+import {
+  DEFAULT_APPEARANCE,
+  buildCustomTheme,
+  type AppearancePrefs,
+  type ChatWidthPref,
+  type ColorSchemePref,
+  type FontSizePref,
+  type ThemePreset,
+} from '../themes';
 import type {
   Capabilities,
   ModelConfigInput,
@@ -42,76 +53,7 @@ import type {
   ModelTestResult,
 } from '../types';
 
-export type ColorSchemePref = 'system' | 'light' | 'dark';
-export type ColorThemeId = 'default' | 'rose' | 'grove' | 'ocean' | 'ember' | 'iris';
 export type SettingsTab = 'appearance' | 'models' | 'connection';
-
-interface ThemeCardDef {
-  id: ColorThemeId;
-  name: string;
-  lightOrb: string;
-  darkOrb: string;
-  lightSidebar: string;
-  darkSidebar: string;
-  lightAccent: string;
-}
-
-const THEME_CARDS: ThemeCardDef[] = [
-  {
-    id: 'default',
-    name: 'FlowChip 默认',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #ffffff 0%, #dbeafe 48%, #2f6bff 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #3b4b75 0%, #161d2e 55%, #090b12 100%)',
-    lightSidebar: '#f2f4f8',
-    darkSidebar: '#0b0c10',
-    lightAccent: '#2f6bff',
-  },
-  {
-    id: 'rose',
-    name: 'Rose',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #fdf2f8 0%, #f9a8d4 45%, #be185d 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #f472b6 0%, #831843 55%, #1f0812 100%)',
-    lightSidebar: '#f2dfec',
-    darkSidebar: '#1f1019',
-    lightAccent: '#be185d',
-  },
-  {
-    id: 'grove',
-    name: 'Grove',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #ecfdf5 0%, #86efac 45%, #15803d 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #4ade80 0%, #14532d 55%, #081910 100%)',
-    lightSidebar: '#e3f1e8',
-    darkSidebar: '#0d1c14',
-    lightAccent: '#15803d',
-  },
-  {
-    id: 'ocean',
-    name: 'Ocean',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #e0f2fe 0%, #7dd3fc 45%, #0284c7 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #38bdf8 0%, #0e4a63 52%, #071924 100%)',
-    lightSidebar: '#e3eff8',
-    darkSidebar: '#0c1a25',
-    lightAccent: '#0284c7',
-  },
-  {
-    id: 'ember',
-    name: 'Ember',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #fff7ed 0%, #fdba74 45%, #c2410c 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #fb923c 0%, #7c2d12 55%, #1c0c06 100%)',
-    lightSidebar: '#f5e8dc',
-    darkSidebar: '#1f140d',
-    lightAccent: '#c2410c',
-  },
-  {
-    id: 'iris',
-    name: 'Iris',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #f5f3ff 0%, #c4b5fd 45%, #7c3aed 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #a78bfa 0%, #4c1d95 55%, #130922 100%)',
-    lightSidebar: '#ebe4f7',
-    darkSidebar: '#171024',
-    lightAccent: '#7c3aed',
-  },
-];
 
 const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
   { id: 'openai', name: 'OpenAI', protocol: 'openai', base_url: 'https://api.openai.com/v1' },
@@ -196,11 +138,12 @@ export interface SettingsModalProps {
   onClose: () => void;
   activeTab: SettingsTab;
   onChangeTab: (tab: SettingsTab) => void;
-  colorScheme: ColorSchemePref;
+  appearance: AppearancePrefs;
   resolvedTheme: 'light' | 'dark';
-  onChangeColorScheme: (scheme: ColorSchemePref) => void;
-  colorTheme: ColorThemeId;
-  onChangeColorTheme: (theme: ColorThemeId) => void;
+  allThemes: ThemePreset[];
+  onUpdateAppearance: (patch: Partial<AppearancePrefs>) => void;
+  onAddCustomTheme: (theme: ThemePreset) => void;
+  onDeleteCustomTheme: (themeId: string) => void;
   // Models
   modelProviders: ModelProviderInfo[];
   modelConfigs: ModelConfigPublic[];
@@ -227,23 +170,24 @@ export interface SettingsModalProps {
 
 const SchemeWireframe: React.FC<{
   variant: 'system' | 'light' | 'dark';
-  themeCard: ThemeCardDef;
-}> = ({ variant, themeCard }) => {
+  themePreset: ThemePreset;
+}> = ({ variant, themePreset }) => {
   const renderPane = (mode: 'light' | 'dark') => {
+    const pal = mode === 'dark' ? themePreset.dark : themePreset.light;
     const isDark = mode === 'dark';
     return (
       <div
         style={{
           flex: 1,
           display: 'flex',
-          background: isDark ? '#14141b' : '#ffffff',
+          background: pal.bg,
           height: '100%',
         }}
       >
         <div
           style={{
             width: '28%',
-            background: isDark ? themeCard.darkSidebar : themeCard.lightSidebar,
+            background: pal.bgSidebar,
             borderRight: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}`,
             padding: 8,
             display: 'flex',
@@ -251,9 +195,9 @@ const SchemeWireframe: React.FC<{
             gap: 5,
           }}
         >
-          <div style={{ height: 8, borderRadius: 4, background: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.9)' }} />
-          <div style={{ height: 5, width: '75%', borderRadius: 3, background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.12)' }} />
-          <div style={{ height: 5, width: '60%', borderRadius: 3, background: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.08)' }} />
+          <div style={{ height: 8, borderRadius: 4, background: pal.surface }} />
+          <div style={{ height: 5, width: '75%', borderRadius: 3, background: pal.surfaceActive }} />
+          <div style={{ height: 5, width: '60%', borderRadius: 3, background: pal.surfaceHover }} />
         </div>
         <div
           style={{
@@ -266,15 +210,15 @@ const SchemeWireframe: React.FC<{
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6 }}>
-              <div style={{ height: 6, width: '70%', borderRadius: 3, background: isDark ? '#2e2e3b' : '#cbd5e1' }} />
-              <div style={{ height: 5, width: '52%', borderRadius: 3, background: isDark ? '#242430' : '#e2e8f0' }} />
+              <div style={{ height: 6, width: '70%', borderRadius: 3, background: pal.surfaceActive }} />
+              <div style={{ height: 5, width: '52%', borderRadius: 3, background: pal.surface2 }} />
             </div>
             <div
               style={{
                 width: 34,
                 height: 44,
                 borderRadius: 6,
-                background: isDark ? '#22222c' : '#f8fafc',
+                background: pal.surface,
                 border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}`,
                 padding: 5,
                 display: 'flex',
@@ -283,7 +227,7 @@ const SchemeWireframe: React.FC<{
               }}
             >
               <div style={{ height: 3, borderRadius: 2, background: '#14b8a6' }} />
-              <div style={{ height: 3, borderRadius: 2, background: themeCard.lightAccent }} />
+              <div style={{ height: 3, borderRadius: 2, background: pal.accent }} />
               <div style={{ height: 3, borderRadius: 2, background: '#eab308' }} />
             </div>
           </div>
@@ -291,7 +235,7 @@ const SchemeWireframe: React.FC<{
             style={{
               height: 16,
               borderRadius: 6,
-              background: isDark ? '#22222c' : '#f8fafc',
+              background: pal.surface,
               border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.1)'}`,
               padding: '0 6px',
               display: 'flex',
@@ -299,8 +243,8 @@ const SchemeWireframe: React.FC<{
               justifyContent: 'space-between',
             }}
           >
-            <div style={{ height: 4, width: '40%', borderRadius: 2, background: isDark ? '#3a3a4a' : '#cbd5e1' }} />
-            <div style={{ width: 8, height: 8, borderRadius: '50%', background: themeCard.lightAccent }} />
+            <div style={{ height: 4, width: '40%', borderRadius: 2, background: pal.surfaceActive }} />
+            <div style={{ width: 8, height: 8, borderRadius: '50%', background: pal.accent }} />
           </div>
         </div>
       </div>
@@ -330,11 +274,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   activeTab,
   onChangeTab,
-  colorScheme,
+  appearance,
   resolvedTheme,
-  onChangeColorScheme,
-  colorTheme,
-  onChangeColorTheme,
+  allThemes,
+  onUpdateAppearance,
+  onAddCustomTheme,
+  onDeleteCustomTheme,
   modelProviders,
   modelConfigs,
   modelConfigsLoading,
@@ -357,10 +302,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLogout,
 }) => {
   const providerList = modelProviders.length > 0 ? modelProviders : FALLBACK_PROVIDERS;
-  const activeThemeCard = useMemo(
-    () => THEME_CARDS.find((c) => c.id === colorTheme) || THEME_CARDS[0],
-    [colorTheme]
+  const activeThemePreset = useMemo(
+    () => allThemes.find((c) => c.id === appearance.themeId) || allThemes[0],
+    [allThemes, appearance.themeId]
   );
+  const [creatingTheme, setCreatingTheme] = useState(false);
+  const [customThemeName, setCustomThemeName] = useState('');
+  const [customThemeColor, setCustomThemeColor] = useState('#0d9488');
 
   // Model editor state
   const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
@@ -644,15 +592,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         { id: 'dark', label: '深色' },
                       ] as const
                     ).map((opt) => {
-                      const selected = colorScheme === opt.id;
+                      const selected = appearance.colorScheme === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => onChangeColorScheme(opt.id)}
+                          onClick={() => onUpdateAppearance({ colorScheme: opt.id as ColorSchemePref })}
                           className={`settings-scheme-card ${selected ? 'active' : ''}`}
                         >
-                          <SchemeWireframe variant={opt.id} themeCard={activeThemeCard} />
+                          <SchemeWireframe variant={opt.id} themePreset={activeThemePreset} />
                           <span>{opt.label}</span>
                         </button>
                       );
@@ -661,46 +609,220 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section>
-                  <h3 className="settings-section-title">主题配色</h3>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                    <h3 className="settings-section-title" style={{ margin: 0 }}>主题配色</h3>
+                    <div style={{ display: 'inline-flex', gap: 6 }}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Paintbrush className="h-3.5 w-3.5" />}
+                        label={creatingTheme ? '取消创建' : '自定义主题'}
+                        onClick={() => setCreatingTheme((v) => !v)}
+                      />
+                    </div>
+                  </div>
+
+                  {creatingTheme && (
+                    <div className="settings-custom-bar">
+                      <input
+                        type="color"
+                        value={customThemeColor}
+                        onChange={(e) => setCustomThemeColor(e.target.value)}
+                        title="选择主题主色调"
+                        style={{ width: 34, height: 34, border: 0, borderRadius: 8, cursor: 'pointer', background: 'transparent' }}
+                      />
+                      <div className="input" style={{ flex: 1, minWidth: 160, height: 34 }}>
+                        <input
+                          type="text"
+                          value={customThemeName}
+                          onChange={(e) => setCustomThemeName(e.target.value)}
+                          placeholder="输入自定义主题名称（自动搭配浅/深与侧边栏色）"
+                        />
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<Check className="h-3.5 w-3.5" />}
+                        label="生成并应用"
+                        onClick={() => {
+                          const id = `custom-${Date.now().toString(36)}`;
+                          const created = buildCustomTheme(id, customThemeName || '自定义主题', customThemeColor);
+                          onAddCustomTheme(created);
+                          onUpdateAppearance({ themeId: created.id });
+                          setCustomThemeName('');
+                          setCreatingTheme(false);
+                          onShowToast(`已创建并应用主题「${created.name}」`);
+                        }}
+                      />
+                    </div>
+                  )}
+
                   <div className="settings-theme-grid">
-                    {THEME_CARDS.map((t) => {
-                      const isSelected = colorTheme === t.id;
+                    {allThemes.map((t) => {
+                      const isSelected = appearance.themeId === t.id;
                       return (
-                        <button
+                        <div
                           key={t.id}
-                          type="button"
-                          onClick={() => onChangeColorTheme(t.id)}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => onUpdateAppearance({ themeId: t.id })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onUpdateAppearance({ themeId: t.id });
+                            }
+                          }}
                           className={`settings-theme-card ${isSelected ? 'active' : ''}`}
                         >
                           <div className="settings-theme-orbs">
-                            <span
-                              className={`settings-theme-orb ${isSelected && resolvedTheme === 'light' ? 'ring' : ''}`}
-                              style={{ background: t.lightOrb }}
+                            <button
+                              type="button"
+                              className="settings-theme-orb-btn"
+                              title={`使用 ${t.name}（浅色）`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateAppearance({ themeId: t.id, colorScheme: 'light' });
+                              }}
                             >
-                              {isSelected && resolvedTheme === 'light' && (
-                                <span className="settings-orb-badge">
-                                  <Sun className="h-3 w-3" />
-                                </span>
-                              )}
-                            </span>
-                            <span
-                              className={`settings-theme-orb ${isSelected && resolvedTheme === 'dark' ? 'ring' : ''}`}
-                              style={{ background: t.darkOrb }}
+                              <span
+                                className={`settings-theme-orb ${isSelected && resolvedTheme === 'light' ? 'ring' : ''}`}
+                                style={{ background: t.lightOrb, display: 'block' }}
+                              >
+                                {isSelected && resolvedTheme === 'light' && (
+                                  <span className="settings-orb-badge">
+                                    <Sun className="h-3 w-3" />
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="settings-theme-orb-btn"
+                              title={`使用 ${t.name}（深色）`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUpdateAppearance({ themeId: t.id, colorScheme: 'dark' });
+                              }}
                             >
-                              {isSelected && resolvedTheme === 'dark' && (
-                                <span className="settings-orb-badge">
-                                  <Moon className="h-3 w-3" />
-                                </span>
-                              )}
-                            </span>
+                              <span
+                                className={`settings-theme-orb ${isSelected && resolvedTheme === 'dark' ? 'ring' : ''}`}
+                                style={{ background: t.darkOrb, display: 'block' }}
+                              >
+                                {isSelected && resolvedTheme === 'dark' && (
+                                  <span className="settings-orb-badge">
+                                    <Moon className="h-3 w-3" />
+                                  </span>
+                                )}
+                              </span>
+                            </button>
                           </div>
                           <div className="settings-theme-label">
                             <span>{t.name}</span>
-                            {isSelected && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              {t.isCustom && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  title="删除自定义主题"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeleteCustomTheme(t.id);
+                                  }}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
+                              {isSelected && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                            </div>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
+                  </div>
+                </section>
+
+                <section>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                    <h3 className="settings-section-title" style={{ margin: 0 }}>界面微调</h3>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                      label="恢复默认"
+                      onClick={() => onUpdateAppearance({ ...DEFAULT_APPEARANCE })}
+                    />
+                  </div>
+                  <div className="settings-rows-card">
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-info">对比度</div>
+                        <div className="settings-row-sub">调节界面边框与分割线的清晰度</div>
+                      </div>
+                      <div className="settings-row-control">
+                        <span className="settings-slider-pill">{appearance.contrast}%</span>
+                        <input
+                          type="range"
+                          className="settings-range"
+                          min={80}
+                          max={130}
+                          step={5}
+                          value={appearance.contrast}
+                          onChange={(e) => onUpdateAppearance({ contrast: Number(e.target.value) })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-info">玻璃透明度</div>
+                        <div className="settings-row-sub">调节弹窗与浮层背景的通透程度</div>
+                      </div>
+                      <div className="settings-row-control">
+                        <span className="settings-slider-pill">{appearance.glassOpacity}%</span>
+                        <input
+                          type="range"
+                          className="settings-range"
+                          min={60}
+                          max={100}
+                          step={2}
+                          value={appearance.glassOpacity}
+                          onChange={(e) => onUpdateAppearance({ glassOpacity: Number(e.target.value) })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-info">对话宽度</div>
+                        <div className="settings-row-sub">设置消息内容与输入框在大屏下的最大宽度</div>
+                      </div>
+                      <select
+                        className="settings-select"
+                        value={appearance.chatWidth}
+                        onChange={(e) => onUpdateAppearance({ chatWidth: e.target.value as ChatWidthPref })}
+                      >
+                        <option value="compact">紧凑 (620px)</option>
+                        <option value="comfortable">舒适 (740px)</option>
+                        <option value="wide">宽屏 (900px)</option>
+                        <option value="full">全宽 (100%)</option>
+                      </select>
+                    </div>
+
+                    <div className="settings-row">
+                      <div>
+                        <div className="settings-row-info">正文字号</div>
+                        <div className="settings-row-sub">调节全局界面与对话阅读字号</div>
+                      </div>
+                      <select
+                        className="settings-select"
+                        value={appearance.fontSize}
+                        onChange={(e) => onUpdateAppearance({ fontSize: e.target.value as FontSizePref })}
+                      >
+                        <option value="sm">紧凑 (13px)</option>
+                        <option value="md">标准 (14px)</option>
+                        <option value="lg">大号 (15px)</option>
+                      </select>
+                    </div>
                   </div>
                 </section>
               </div>
