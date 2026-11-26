@@ -6,7 +6,7 @@ from pathlib import Path
 
 import ezdxf
 from shapely.affinity import translate
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from backend.schema import (
@@ -115,21 +115,19 @@ def _chamber_edge_anchors(
 
 
 def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polygon:
-    """沿折线中心点列生成恒定宽度的连通流道多边形（含端点与拐角圆盘衔接）。"""
+    """沿折线中心点列生成恒定宽度的连通流道多边形（严格相切圆角衔接，避免矩形与离散圆盘错位台阶）。"""
     if len(pts) < 2:
         raise ValueError("Polyline requires at least 2 points")
-    w2 = width / 2.0
-    parts: list[Polygon] = []
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
-        dx, dy = x1 - x0, y1 - y0
-        seg_len = math.hypot(dx, dy)
-        if seg_len <= 1e-6:
-            continue
-        heading = math.atan2(dy, dx)
-        parts.append(_local_poly(x0, y0, heading, [(0.0, -w2), (seg_len, -w2), (seg_len, w2), (0.0, w2)]))
-        parts.append(_circle_poly(x1, y1, width, segments=24))
-    parts.append(_circle_poly(pts[0][0], pts[0][1], width, segments=24))
-    merged = unary_union(parts)
+    clean_pts = [pts[0]]
+    for p in pts[1:]:
+        if math.hypot(p[0] - clean_pts[-1][0], p[1] - clean_pts[-1][1]) > 1e-6:
+            clean_pts.append(p)
+    if len(clean_pts) < 2:
+        return _circle_poly(pts[0][0], pts[0][1], width, segments=24)
+
+    merged = LineString(clean_pts).buffer(width / 2.0, quad_segs=6)
+    if not merged.is_valid:
+        merged = merged.buffer(0)
     if not merged.is_valid or merged.area <= 0:
         raise ValueError("Failed to construct valid channel ribbon")
     if merged.geom_type == "MultiPolygon":
