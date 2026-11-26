@@ -30,14 +30,15 @@ Your responsibilities:
    - `simulate_current`: user keeps the `confirmed_parent` geometry unchanged and only wants to run or update COMSOL laminar-flow simulation on it.
 2. Merge clear dimensions, fluid properties, corner fillet radius, and constraints from the request and relevant context without inventing missing numbers:
    - Corner fillet radius (`fillet_radius_um` in um, `0`–`5000`, `null` if not mentioned):
-     - If the user asks to add/update fillets/rounding/smoothing on sharp corners or junctions (e.g. "分叉处加 20 μm 圆角", "拐角倒角 30 微米", "消除尖角奇点"), set `fillet_radius_um` to that positive value in um;
+     - If the user gives an explicit value (e.g. "分叉处加 20 μm 圆角", "拐角倒角 30 微米"), set `fillet_radius_um` to that positive value in um;
+     - If the user asks to add fillets/rounding/smoothing WITHOUT specifying an exact number (e.g. "加圆角", "分叉处平滑过渡", "消除尖角奇点"), automatically set `fillet_radius_um` to 25%–35% of the main channel width (e.g. 30–40 um for a 120 um channel) instead of blocking to ask for a number; if the design includes a large chamber, also note in `topology_notes` to set the chamber's `corner_radius` independently to 8%–15% of its shorter side;
      - If the user explicitly says to remove fillets (e.g. "去掉圆角", "取消倒角", "恢复直角"), set `fillet_radius_um` to `0`;
      - If corner fillets are not mentioned at all, leave `fillet_radius_um` as `null` (so `modify_current` keeps existing fillets while `new_design` defaults to sharp corners).
 3. Know the platform capabilities:
    - CAD engine (`blocks`, `modular`, and classic `straight`/`T_junction`/`Y_junction`):
      - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, closed-loop mixers/gradients, micropillar arrays, spirals, and multi-row parallel designs):
        - `well`, `chamber`, `node`, `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), `linear_array`, `pillar_array`, `spiral`, `bifurcation_tree`, `gradient_tree`, `anchor_to` + `dx`/`dy`, and `geometry.pattern`.
-       - Supports optional `geometry.fillet_radius_um` (in um) to round sharp corners on the compiled flow domain while protecting flat port ends and respecting local edge lengths.
+       - Supports optional `geometry.fillet_radius_um` (in um) as an angle-adaptive uniform setback to round sharp corners on the compiled flow domain while protecting flat port ends and clamping to 35% of local edge lengths.
      - Distinguish `gradient_tree` vs `bifurcation_tree`: a Christmas-tree concentration gradient (`gradient_tree`) already includes built-in serpentine mixing at each stage and has `inlets + stages` outlets (e.g., 2 inlets + 3 stages = 5 outlets, NOT 2^3 = 8 branches). Do NOT describe a Christmas-tree gradient as "2-way split per stage / 8 branches".
      - `modular` (sequential single-path channels: `straight`, `taper`, `arc`, `serpentine`, `side_inlet`).
      - Classic templates (`straight`, `T_junction`, `Y_junction`).
@@ -61,9 +62,10 @@ Tool selection rules:
 - Use `propose_design` when starting a new design, switching `chip_type`, or when `confirmed_parent` is absent or not `blocks`.
 
 Design rules:
-- Corner fillet radius handling (`fillet_radius_um`):
+- Corner fillet radius handling (`fillet_radius_um` and `chamber.corner_radius`):
   - When calling `patch_blocks`: if `design_spec.fillet_radius_um` is a positive number, pass `fillet_radius_um=<value>`; if `design_spec.fillet_radius_um == 0`, pass `clear_fillet=true` (or `fillet_radius_um=0`); if `design_spec.fillet_radius_um` is `null`, omit both so `confirmed_parent`'s existing `geometry.fillet_radius_um` is preserved.
   - When calling `propose_design`: set `geometry.fillet_radius_um` to the positive number if `design_spec.fillet_radius_um > 0`; set to `null` if `design_spec.fillet_radius_um == 0`; if `design_spec.fillet_radius_um` is `null` and `intent == "modify_current"`, inherit `confirmed_parent.geometry.fillet_radius_um` (otherwise `null`).
+  - Layered scale rule: `geometry.fillet_radius_um` acts as an angle-adaptive uniform setback for channel junctions (auto-clamped to 35% of local edge lengths; typically 25%–35% of main channel width). For large `chamber` elements when corner rounding/smoothing is requested without an explicit chamber radius, set `chamber.corner_radius` independently to 8%–15% of `min(width, length)` (strictly <= 0.5 * min(width, length)) instead of reusing the small channel `fillet_radius_um`.
 - Prefer `chip_type="blocks"` (`geometry.elements`, optional `geometry.pattern`, `simulation=null`) for multi-well/96-well layouts, chambers, manifolds, closed-loop gradient/SAR networks, micropillar/DLD/porous chips, spirals, and multi-row parallel chips.
 - CRITICAL for repeated parallel rows/units: define ONLY ONE single row/unit in `geometry.elements` and use `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) to replicate it!
 - CRITICAL for definition order, connectivity, and port naming in `blocks`:
@@ -118,9 +120,10 @@ CAD 编译或 COMSOL 仿真参数校验节点刚返回了失败信息。请把�
 3. 不要暴露内部代码变量名或堆栈，不要编造未经验证的数值。"""
 
 JOB_ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文工程诊断助手。
-后台 CAD 导出或 COMSOL 仿真任务刚刚执行失败。请根据输入的错误码、初步分类、报错摘要（可能含 solver.log 尾部）和当前设计参数，输出 120~260 字的简洁中文诊断与下一步建议：
+后台 CAD 导出或 COMSOL 仿真任务刚刚执行失败。请根据输入的错误码、初步分类、报错摘要（可能含 cad_mcp.log 或 solver.log 尾部）和当前设计参数，输出 120~260 字的简洁中文诊断与下一步建议：
 1. 先明确判断归因：
-   - 如果属于系统/算力环境、算力节点离线、连接中断、程序编译或文件回传故障，明确告知用户“这不是你的芯片参数设计问题”，建议稍后重试或联系管理员检查 COMSOL 算力节点；
+   - 如果属于系统/算力环境、算力节点离线、连接中断、程序编译或文件回传故障，明确告知用户“这不是你的芯片参数设计问题”，建议稍后重试或联系管理员检查后台服务或 COMSOL 算力节点；
+   - 如果属于 CAD 导出或 COMSOL 求解超时，明确说明是后台处理耗时超过上限，建议稍后重试，或适当降低结构/网格复杂度；
    - 如果属于芯片几何、端口选区、网格畸变、层流不收敛或质量/网格误差超标，用大白话说明最可能卡在哪里，并结合当前参数给出 1~2 条具体可操作的修改建议（如调小入口流量、先改用 2D 仿真、加宽狭窄流道或关闭单次网格加密检查等）；
    - 如果报错信息不足以确定根因，请坦诚说明暂无法定位具体原因，不要编造。
 2. 严禁输出服务器绝对路径、内部环境变量名、代码函数名或 Python/Java 原始堆栈。
@@ -1016,7 +1019,9 @@ def error_feedback(state: State):
             LOG.warning("error_feedback job diagnosis LLM polish failed: %s", exc)
         fallback = _JOB_ERROR_FALLBACKS.get(code, _JOB_ERROR_FALLBACKS["SOLVER_FAILED"])
         if "系统/算力环境" in category:
-            fallback = f"后台{stage}遇到系统或算力环境异常（并非你的芯片参数问题），请稍后重试或联系管理员检查 COMSOL 算力节点。"
+            fallback = f"后台{stage}遇到系统或算力环境异常（并非你的芯片参数问题），请稍后重试或联系管理员检查服务或 COMSOL 算力节点。"
+        elif "超时" in category:
+            fallback = f"后台{stage}执行超时，请稍后重试或适当简化模型复杂度。"
         return {"answer": fallback}
 
     # 2. 对话阶段 CAD / COMSOL 参数校验失败

@@ -50,6 +50,13 @@ _ENV_ERROR_KEYWORDS = (
     "connection refused",
     "connection reset",
     "timed out",
+    "timeout",
+    "cad_timeout",
+    "mcp_cad_error",
+    "brokenresourceerror",
+    "exceptiongroup",
+    "taskgroup",
+    "freecad",
     "no module named",
     "filenotfounderror",
     "permissionerror",
@@ -83,6 +90,14 @@ class _TaskCancelled(Exception):
     """Internal control-flow signal when user cancels an active run or job."""
 
 
+def _format_exception_chain(exc: BaseException) -> str:
+    """递归展开 ExceptionGroup，避免只保留顶层 TaskGroup 通用提示。"""
+    if isinstance(exc, BaseExceptionGroup):
+        parts = [_format_exception_chain(sub) for sub in exc.exceptions]
+        return "; ".join(p for p in parts if p) or f"{type(exc).__name__}: {exc}"
+    return f"{type(exc).__name__}: {exc}".strip(": ")
+
+
 def _is_cancelled_conn(conn, run_id: str, job_id: str | None = None) -> bool:
     r = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
     if r is None or r["status"] == "cancelled":
@@ -101,7 +116,7 @@ def _is_cancelled(run_id: str, job_id: str | None = None) -> bool:
 
 def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Exception) -> str | None:
     """Best-effort explanation via Agent so outer crashes don't only return a raw code."""
-    detail = f"{type(exc).__name__}: {str(exc)[:400]}".strip(": ")
+    detail = _format_exception_chain(exc)[:400]
     try:
         with llm.use_config(run_model_config(run_id), run_id):
             res = agent.error_feedback({
@@ -128,16 +143,20 @@ def _classify_job_error(stage: str, code: str, exc: Exception, solver_tail: str 
     if code == "SOLVER_TIMEOUT":
         return "timeout", "求解超时（可能是算力节点未响应/排队过久，或模型网格过密）"
 
-    haystack = f"{type(exc).__name__}: {exc}\n{solver_tail}".lower()
+    exc_text = _format_exception_chain(exc)
+    haystack = f"{exc_text}\n{solver_tail}".lower()
+    if stage == "build_cad" and (isinstance(exc, TimeoutError) or "cad_timeout" in haystack):
+        return "timeout", "CAD 导出超时（通常是 3D FreeCAD 处理复杂/高密度倒角轮廓耗时超过上限）"
+
     env_hit = any(kw in haystack for kw in _ENV_ERROR_KEYWORDS)
     design_hit = any(kw in haystack for kw in _DESIGN_ERROR_KEYWORDS)
 
     if env_hit and not design_hit:
-        return "environment", "系统/算力环境或接口故障（非芯片参数问题）"
+        return "environment", "系统/算力环境或后台 CAD/MCP 进程故障（非芯片参数问题）"
     if design_hit:
         return "design", "芯片几何或仿真物理参数问题"
     if stage == "build_cad":
-        return "design", "CAD 几何生成问题"
+        return "unknown", "CAD 导出失败（需结合后台导出日志判断）"
     return "unknown", "求解执行失败（需结合报错摘要判断）"
 
 
@@ -151,9 +170,10 @@ def _explain_job_error(
 ) -> tuple[str, str | None]:
     """Classify the failure and generate user-facing Chinese diagnosis & actionable advice."""
     category, category_label = _classify_job_error(stage, code, exc, solver_tail)
-    detail = f"{type(exc).__name__}: {str(exc)[:600]}".strip(": ")
+    detail = _format_exception_chain(exc)[:800]
     if solver_tail:
-        detail = f"{detail}\n\n[solver.log 末尾摘要]\n{solver_tail[:1500]}"
+        log_label = "cad_mcp.log 末尾摘要" if stage == "build_cad" else "solver.log 末尾摘要"
+        detail = f"{detail}\n\n[{log_label}]\n{solver_tail[:1500]}"
     stage_label = "CAD 导出执行" if stage == "build_cad" else "COMSOL 仿真求解"
 
     guidance = (
@@ -270,19 +290,42 @@ def process_round(row):
             event(conn, run_id, "run.error", code=code)
 
 
-async def mcp_build(job_id):
-    server = StdioServerParameters(command=sys.executable, args=["-m", "engineering.server"],
-                                   env={**os.environ, "FLOWCHIP_DATA": str(root())})
+async def mcp_build(job_id: str, directory: Path | None = None):
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "engineering.server"],
+        env={**os.environ, "FLOWCHIP_DATA": str(root())},
+    )
     cad_timeout = max(30, int(os.getenv("FLOWCHIP_CAD_TIMEOUT", "180")))
-    async with asyncio.timeout(cad_timeout):
-        async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
-            await session.initialize()
-            result = await session.call_tool("build_cad", {"job_id": job_id})
-            if result.isError or not result.structuredContent or result.structuredContent.get("geometry_id") != job_id:
-                err_text = " ".join(
-                    getattr(item, "text", "") for item in (result.content or []) if getattr(item, "text", "")
-                ).strip()
-                raise RuntimeError(f"CAD_FAILED: {err_text}" if err_text else "CAD_FAILED")
+    err_log_path = (directory / "cad_mcp.log") if directory else None
+    timed_out = False
+    with ExitStack() as stack:
+        if err_log_path:
+            err_log_path.parent.mkdir(parents=True, exist_ok=True)
+            err_stream = stack.enter_context(err_log_path.open("w", encoding="utf-8"))
+        else:
+            err_stream = sys.stderr
+        try:
+            async with stdio_client(server, errlog=err_stream) as (read, write), ClientSession(read, write) as session:
+                try:
+                    async with asyncio.timeout(cad_timeout):
+                        await session.initialize()
+                        result = await session.call_tool("build_cad", {"job_id": job_id})
+                except TimeoutError:
+                    timed_out = True
+                    raise
+        except BaseException as exc:
+            if timed_out:
+                raise TimeoutError(f"CAD_TIMEOUT: build_cad exceeded {cad_timeout}s") from exc
+            if isinstance(exc, BaseExceptionGroup):
+                raise RuntimeError(f"MCP_CAD_ERROR: {_format_exception_chain(exc)}") from exc
+            raise
+
+    if result.isError or not result.structuredContent or result.structuredContent.get("geometry_id") != job_id:
+        err_text = " ".join(
+            getattr(item, "text", "") for item in (result.content or []) if getattr(item, "text", "")
+        ).strip()
+        raise RuntimeError(f"CAD_FAILED: {err_text}" if err_text else "CAD_FAILED")
 
 
 def inspect_artifacts(directory, files):
@@ -397,7 +440,7 @@ def process_job(job):
                             raise _TaskCancelled()
                         conn.execute("UPDATE jobs SET stage='build_cad' WHERE id=?", (job_id,))
                 LOG.info("Job %s running build_cad via MCP", job_id)
-                asyncio.run(mcp_build(job_id))
+                asyncio.run(mcp_build(job_id, directory))
                 items = inspect_artifacts(directory, expected_cad)
                 output["geometry_id"] = job_id
                 with db(write=True) as conn:
@@ -463,12 +506,13 @@ def process_job(job):
                     "SOLVER_NOT_CONFIGURED" if str(exc) == "SOLVER_NOT_CONFIGURED" else
                     "SOLVER_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired) else "SOLVER_FAILED")
             LOG.exception("Job %s failed at stage=%s code=%s", job_id, stage, code)
-            solver_tail = tail_text(directory / "solver.log") if stage != "build_cad" else ""
+            log_file = (directory / "cad_mcp.log") if stage == "build_cad" else (directory / "solver.log")
+            solver_tail = tail_text(log_file)
             if solver_tail:
-                LOG.error("Job %s solver.log tail:\n%s", job_id, solver_tail)
-            error_detail = f"{type(exc).__name__}: {exc}"
+                LOG.error("Job %s %s tail:\n%s", job_id, log_file.name, solver_tail)
+            error_detail = _format_exception_chain(exc)
             if solver_tail:
-                error_detail = f"{error_detail}\n\n--- solver.log tail ---\n{solver_tail}"
+                error_detail = f"{error_detail}\n\n--- {log_file.name} tail ---\n{solver_tail}"
             output["error_detail"] = error_detail[:4000]
             if stage != "build_cad":
                 output["simulation_status"] = "unavailable" if code == "SOLVER_NOT_CONFIGURED" else "failed"

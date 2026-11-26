@@ -496,7 +496,7 @@ def _fillet_ring(
     max_corner_deg: float = 158.0,
     arc_step_deg: float = 10.0,
 ) -> list[tuple[float, float]]:
-    """对闭合轮廓中的尖角做自适应圆弧倒角（跳过离散圆弧与平口端口端面）。"""
+    """对闭合轮廓中的尖角做自适应圆弧倒角（统一退让距离 + 边长比例限幅，跳过离散圆弧与平口端口端面）。"""
     n = len(ring)
     if n < 3 or radius <= 1e-6:
         return ring
@@ -540,8 +540,8 @@ def _fillet_ring(
             out.append(p_curr)
             continue
 
-        d_max = 0.4 * min(l1, l2)
-        d = min(radius / tan_half, d_max)
+        d_max = 0.35 * min(l1, l2)
+        d = min(radius, d_max)
         r_eff = d * tan_half
         if r_eff < 0.5:
             out.append(p_curr)
