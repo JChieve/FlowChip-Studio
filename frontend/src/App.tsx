@@ -66,6 +66,7 @@ import {
   fetchArtifactJson,
   fetchAuthMode,
   fetchCapabilities,
+  fetchModelConfigModels,
   fetchModelConfigs,
   fetchModelProviders,
   fetchProjectRuns,
@@ -1150,6 +1151,32 @@ export const App: React.FC = () => {
   const [modelConfigs, setModelConfigs] = useState<ModelConfigPublic[]>([]);
   const [modelConfigsLoading, setModelConfigsLoading] = useState(false);
   const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
+  const autoDiscoveredConfigIdsRef = useRef<Set<string>>(new Set());
+
+  const autoDiscoverMissingModels = useCallback((configsList: ModelConfigPublic[]) => {
+    const missing = configsList.filter(
+      (c) =>
+        (c.has_api_key || c.provider === 'ollama') &&
+        (!c.available_models || c.available_models.length === 0) &&
+        !autoDiscoveredConfigIdsRef.current.has(c.id)
+    );
+    if (missing.length === 0) return;
+    missing.forEach((c) => autoDiscoveredConfigIdsRef.current.add(c.id));
+    void Promise.allSettled(missing.map((c) => fetchModelConfigModels(c.id))).then(
+      async (results) => {
+        const hasAny = results.some(
+          (r) => r.status === 'fulfilled' && r.value.models.length > 0
+        );
+        if (!hasAny) return;
+        try {
+          const updated = await fetchModelConfigs();
+          setModelConfigs(updated);
+        } catch {
+          // ignore
+        }
+      }
+    );
+  }, []);
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
@@ -1620,6 +1647,7 @@ export const App: React.FC = () => {
       }
       if (providersList.length > 0) setModelProviders(providersList);
       setModelConfigs(configsList);
+      autoDiscoverMissingModels(configsList);
 
       const savedRunId = localStorage.getItem(ACTIVE_RUN_STORAGE_KEY);
       if (savedRunId) {
@@ -1668,10 +1696,13 @@ export const App: React.FC = () => {
       ]);
       setModelProviders(providersList);
       setModelConfigs(configsList);
+      autoDiscoverMissingModels(configsList);
       setCapabilities(caps);
-      setSelectedModelConfigId((prev) =>
-        prev && !configsList.some((c) => c.id === prev) ? null : prev
-      );
+      setSelectedModelConfigId((prev) => {
+        if (!prev) return null;
+        const cfgId = prev.includes('::') ? prev.slice(0, prev.indexOf('::')) : prev;
+        return configsList.some((c) => c.id === cfgId) ? prev : null;
+      });
     } catch {
       // ignore
     } finally {
@@ -1839,6 +1870,16 @@ export const App: React.FC = () => {
         setLiveArtifacts([]);
         setLiveJob(null);
         setSimImageUrls({});
+        const selectedModelSep = selectedModelConfigId ? selectedModelConfigId.indexOf('::') : -1;
+        const resolvedModelConfigId = selectedModelConfigId
+          ? selectedModelSep >= 0
+            ? selectedModelConfigId.slice(0, selectedModelSep)
+            : selectedModelConfigId
+          : undefined;
+        const resolvedModelName =
+          selectedModelConfigId && selectedModelSep >= 0
+            ? selectedModelConfigId.slice(selectedModelSep + 2) || undefined
+            : undefined;
         const snap = await startAgentRun(pid, {
           message: clean,
           thread_id:
@@ -1851,7 +1892,8 @@ export const App: React.FC = () => {
           parent_version_id: isSameProject
             ? currentContextVersionId || undefined
             : undefined,
-          model_config_id: selectedModelConfigId || undefined,
+          model_config_id: resolvedModelConfigId,
+          model: resolvedModelName,
         });
         setProjectRuns((prev) => [
           {

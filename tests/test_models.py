@@ -130,6 +130,31 @@ def test_opencode_go_model_discovery(client, monkeypatch):
     result = client.get(f"/api/model-configs/{saved['id']}/models")
     assert result.status_code == 200
     assert result.json() == {"models": [{"id": "example-model"}], "has_more": False}
+    refreshed = client.get("/api/model-configs").json()[0]
+    assert refreshed["available_models"] == ["example-model"]
+
+
+def test_agent_run_model_override(client, monkeypatch):
+    saved = create(client, provider="openai", model="gpt-4o")
+    pid = project(client)
+    send(client, f"/api/projects/{pid}/agent-runs", {
+        "message": "请补充参数",
+        "model_config_id": saved["id"],
+        "model": "gpt-4.1",
+    })
+    used = []
+
+    class FakeModel:
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            used.append(llm.active_config.get())
+            return AIMessage(content="请提供通道宽度。")
+
+    monkeypatch.setattr(agent, "model", lambda: FakeModel())
+    assert worker.tick()
+    assert used[0]["provider"] == "openai" and used[0]["model"] == "gpt-4.1"
 
 
 def test_anthropic_protocol():

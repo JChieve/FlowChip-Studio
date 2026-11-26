@@ -218,11 +218,14 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
 
   // Sync editing config into form when editingId changes
   useEffect(() => {
-    setDiscoveredModels([]);
     setDiscoverError(null);
     setFormError(null);
     setShowKey(false);
-    if (!editingConfig) return;
+    if (!editingConfig) {
+      setDiscoveredModels([]);
+      return;
+    }
+    setDiscoveredModels(editingConfig.available_models || []);
     setForm({
       name: editingConfig.name,
       provider: editingConfig.provider,
@@ -348,6 +351,7 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
         onShowToast(`已添加配置「${saved.name}」`);
       }
       await onRefresh();
+      await handleDiscoverModels(saved.id, true);
       if (andTest) {
         await handleTest(saved.id);
       }
@@ -403,7 +407,7 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
     }
   };
 
-  const handleDiscoverModels = async (configId: string) => {
+  const handleDiscoverModels = async (configId: string, silentError = false) => {
     setDiscoveringId(configId);
     setDiscoverError(null);
     try {
@@ -411,9 +415,12 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
       const ids = res.models.map((m) => m.id);
       setDiscoveredModels(ids);
       if (ids.length === 0) {
-        setDiscoverError('接口返回空列表，请手动输入 Model ID');
+        if (!silentError) {
+          setDiscoverError('接口返回空列表，请手动输入 Model ID');
+        }
       } else {
-        onShowToast(`已拉取 ${ids.length} 个可用模型`);
+        await onRefresh();
+        onShowToast(`已自动拉取 ${ids.length} 个可用模型，可在对话框中切换使用`);
       }
     } catch (err) {
       const msg = err instanceof ApiError ? formatBackendError(err.detail) : String(err);

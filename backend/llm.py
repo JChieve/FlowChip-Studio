@@ -37,6 +37,7 @@ class ModelConfig(Strict):
     model: str = Field(min_length=1, max_length=200)
     base_url: str | None = Field(default=None, max_length=2000)
     api_key: SecretStr | None = None
+    available_models: list[str] = Field(default_factory=list, max_length=500)
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     max_tokens: int = Field(default=4096, ge=1, le=131072)
     timeout: float = Field(default=180, ge=1, le=600, allow_inf_nan=False)
@@ -54,6 +55,9 @@ class ModelConfig(Strict):
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or
                 parsed.username or parsed.password or parsed.query or parsed.fragment):
             raise ValueError("Provide an HTTP(S) API base URL without credentials, query or fragment")
+        self.available_models = list(dict.fromkeys(
+            m.strip() for m in self.available_models if isinstance(m, str) and m.strip()
+        ))[:500]
         return self
 
     def private_dict(self):
@@ -86,6 +90,7 @@ def decrypt(value):
 def public_config(row):
     config = decrypt(row["config"])
     has_key = bool(config.pop("api_key", ""))
+    config.setdefault("available_models", [])
     return config | {"id": row["id"], "is_default": bool(row["is_default"]),
                      "has_api_key": has_key, "created_at": row["created_at"]}
 

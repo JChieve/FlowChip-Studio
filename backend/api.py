@@ -412,6 +412,8 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
             raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND") from None
         if model_config is None:
             raise HTTPException(503, "MODEL_NOT_CONFIGURED")
+        if body.model:
+            model_config = model_config | {"model": body.model}
         if body.thread_id:
             thread = one(conn, "SELECT * FROM runs WHERE project_id=? AND thread_id=? ORDER BY created_at DESC LIMIT 1",
                          project_id, body.thread_id)

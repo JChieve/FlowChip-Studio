@@ -669,6 +669,7 @@ class RunInput(Strict):
     thread_id: ID | None = None
     parent_version_id: ID | None = None
     model_config_id: ID | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class Decision(Strict):

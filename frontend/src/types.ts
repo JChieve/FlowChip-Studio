@@ -427,6 +427,7 @@ export interface ModelConfigPublic {
   provider: string;
   model: string;
   base_url: string;
+  available_models?: string[];
   temperature: number | null;
   max_tokens: number;
   timeout: number;
@@ -442,6 +443,7 @@ export interface ModelConfigInput {
   model: string;
   base_url?: string | null;
   api_key?: string | null;
+  available_models?: string[];
   temperature?: number | null;
   max_tokens?: number;
   timeout?: number;

@@ -60,6 +60,10 @@ def register_routes(app, owner):
                 if (config["provider"], config["base_url"]) != (previous["provider"], previous["base_url"]):
                     raise HTTPException(422, "API_KEY_REQUIRED_FOR_NEW_ENDPOINT")
                 config["api_key"] = previous["api_key"]
+            if not config["available_models"] and (config["provider"], config["base_url"]) == (
+                previous["provider"], previous["base_url"]
+            ):
+                config["available_models"] = previous.get("available_models", [])
             if not config["api_key"] and config["provider"] != "ollama":
                 raise HTTPException(422, "API_KEY_REQUIRED")
             conn.execute("UPDATE model_configs SET config=? WHERE id=?", (llm.encrypt(config), config_id))
@@ -118,9 +122,23 @@ def register_routes(app, owner):
                 response = client.get(base_url + path, headers=headers)
                 response.raise_for_status()
                 data = response.json()
-            items = data["data"]
-            return {"models": [{"id": item["id"]} for item in items if isinstance(item.get("id"), str)],
-                    "has_more": bool(data.get("has_more", False))}
+            raw_items = data.get("data") if isinstance(data, dict) else data
+            if raw_items is None and isinstance(data, dict):
+                raw_items = data.get("models", [])
+            items = raw_items if isinstance(raw_items, list) else []
+            model_ids = list(dict.fromkeys(
+                item["id"].strip() for item in items
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+            ))
+            with db(write=True) as conn:
+                row = owned(conn, config_id, identity)
+                latest = llm.decrypt(row["config"])
+                latest["available_models"] = model_ids[:500]
+                conn.execute("UPDATE model_configs SET config=? WHERE id=?", (llm.encrypt(latest), config_id))
+            return {
+                "models": [{"id": mid} for mid in model_ids],
+                "has_more": bool(data.get("has_more", False)) if isinstance(data, dict) else False,
+            }
         except Exception as exc:
             # Some compatible services do not implement model discovery; IDs can be configured manually.
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None

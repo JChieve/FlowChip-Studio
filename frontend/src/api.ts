@@ -195,6 +195,7 @@ export async function startAgentRun(
     thread_id?: string | null;
     parent_version_id?: string | null;
     model_config_id?: string | null;
+    model?: string | null;
   },
   idempotencyKey?: string
 ): Promise<RunSnapshot> {
@@ -202,6 +203,7 @@ export async function startAgentRun(
   if (payload.thread_id) cleanPayload.thread_id = payload.thread_id;
   if (payload.parent_version_id) cleanPayload.parent_version_id = payload.parent_version_id;
   if (payload.model_config_id) cleanPayload.model_config_id = payload.model_config_id;
+  if (payload.model) cleanPayload.model = payload.model;
   return requestJson<RunSnapshot>(`/api/projects/${projectId}/agent-runs`, {
     method: 'POST',
     body: cleanPayload,

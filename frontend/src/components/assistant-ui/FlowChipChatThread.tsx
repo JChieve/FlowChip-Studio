@@ -423,11 +423,27 @@ const ThreadComposer: React.FC = () => {
               <option value="">
                 默认 ({modelConfigs.find((c) => c.is_default)?.model || modelConfigs[0].model})
               </option>
-              {modelConfigs.map((cfg) => (
-                <option key={cfg.id} value={cfg.id}>
-                  {cfg.name} ({cfg.model})
-                </option>
-              ))}
+              {modelConfigs.map((cfg) => {
+                const models = Array.from(
+                  new Set([cfg.model, ...(cfg.available_models || [])].filter(Boolean))
+                );
+                if (models.length <= 1) {
+                  return (
+                    <option key={cfg.id} value={`${cfg.id}::${cfg.model}`}>
+                      {cfg.name} ({cfg.model})
+                    </option>
+                  );
+                }
+                return (
+                  <optgroup key={cfg.id} label={`${cfg.name} (${models.length})`}>
+                    {models.map((modelId) => (
+                      <option key={`${cfg.id}::${modelId}`} value={`${cfg.id}::${modelId}`}>
+                        {modelId}
+                      </option>
+                    ))}
+                  </optgroup>
+                );
+              })}
             </select>
           </label>
         ) : (
