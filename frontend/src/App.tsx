@@ -90,7 +90,7 @@ import {
 import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
 import {
-  SettingsPage,
+  SettingsModal,
   type ColorSchemePref,
   type ColorThemeId,
   type SettingsTab,
@@ -1136,16 +1136,19 @@ export const App: React.FC = () => {
     localStorage.setItem('fc-theme', theme);
   }, [theme, colorScheme, colorTheme]);
 
-  const [view, setView] = useState<'home' | 'workspace' | 'settings'>(() =>
-    window.location.hash === '#workspace'
-      ? 'workspace'
-      : window.location.hash === '#models' || window.location.hash === '#settings'
-      ? 'settings'
-      : 'home'
+  const [view, setView] = useState<'home' | 'workspace'>(() =>
+    window.location.hash === '#workspace' ? 'workspace' : 'home'
+  );
+  const [showSettingsModal, setShowSettingsModal] = useState<boolean>(
+    () => window.location.hash === '#models' || window.location.hash === '#settings'
   );
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
     window.location.hash === '#models' ? 'models' : 'appearance'
   );
+  const openSettings = useCallback((tab: SettingsTab = 'appearance') => {
+    setSettingsTab(tab);
+    setShowSettingsModal(true);
+  }, []);
   const [panelWidthPct, setPanelWidthPct] = useState<number>(() => {
     const v = Number(localStorage.getItem('fc-panel-width-pct'));
     return Number.isFinite(v) && v >= 26 && v <= 76 ? v : 46;
@@ -1316,6 +1319,9 @@ export const App: React.FC = () => {
     streamlines?: string;
   }>({});
   const [simField3D, setSimField3D] = useState<SimField3DData | null>(null);
+  const [sim3DLoading, setSim3DLoading] = useState(false);
+  const previewCacheRef = useRef<Record<string, PreviewData>>({});
+  const simField3DCacheRef = useRef<Record<string, SimField3DData>>({});
   const [actionBusy, setActionBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [liveUserMessage, setLiveUserMessage] = useState<string>('');
@@ -1398,52 +1404,89 @@ export const App: React.FC = () => {
 
   const loadSimImages = useCallback(
     async (arts: ArtifactItem[], expectedProjectId?: string | null) => {
+      // 1. Fast path: load lightweight preview.json first (with in-memory cache) so Chip Preview shows immediately
       const previewArt = arts.find((a) => a.name === 'preview.json');
       if (previewArt) {
-        try {
-          const pData = await fetchArtifactJson<PreviewData>(previewArt.id);
-          if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
-          if (pData && Array.isArray(pData.outline)) {
-            setServerPreview(pData);
-          }
-        } catch {
-          // ignore
-        }
-      }
-      const field3dArt = arts.find((a) => a.name === 'sim_field_3d.json');
-      if (field3dArt) {
-        try {
-          const fData = await fetchArtifactJson<SimField3DData>(field3dArt.id);
-          if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
-          if (fData && fData.mesh && Array.isArray(fData.mesh.positions)) {
-            setSimField3D(fData);
-          }
-        } catch {
-          // ignore
-        }
-      }
-      const map: { velocity?: string; pressure?: string; streamlines?: string } = {};
-      for (const a of arts) {
-        if (a.name === 'velocity.png' || a.name === 'pressure.png' || a.name === 'streamlines.png') {
+        const cachedPreview = previewCacheRef.current[previewArt.id];
+        if (cachedPreview) {
+          setServerPreview(cachedPreview);
+        } else {
           try {
-            const blob = await fetchArtifactBlob(a.id);
+            const pData = await fetchArtifactJson<PreviewData>(previewArt.id);
             if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
-            const url = URL.createObjectURL(blob);
-            if (a.name === 'velocity.png') map.velocity = url;
-            if (a.name === 'pressure.png') map.pressure = url;
-            if (a.name === 'streamlines.png') map.streamlines = url;
+            if (pData && Array.isArray(pData.outline)) {
+              previewCacheRef.current[previewArt.id] = pData;
+              setServerPreview(pData);
+            }
           } catch {
             // ignore
           }
         }
       }
-      if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
-      if (Object.keys(map).length > 0) {
-        setSimImageUrls((prev) => ({ ...prev, ...map }));
+
+      // 2. Fast parallel path: load 2D simulation PNGs in parallel in the background (never blocks preview)
+      const imgArts = arts.filter(
+        (a) => a.name === 'velocity.png' || a.name === 'pressure.png' || a.name === 'streamlines.png'
+      );
+      if (imgArts.length > 0) {
+        void Promise.all(
+          imgArts.map(async (a) => {
+            try {
+              const blob = await fetchArtifactBlob(a.id);
+              return [a.name, URL.createObjectURL(blob)] as const;
+            } catch {
+              return null;
+            }
+          })
+        ).then((entries) => {
+          if (expectedProjectId && activeProjectIdRef.current !== expectedProjectId) return;
+          const map: { velocity?: string; pressure?: string; streamlines?: string } = {};
+          for (const entry of entries) {
+            if (!entry) continue;
+            if (entry[0] === 'velocity.png') map.velocity = entry[1];
+            if (entry[0] === 'pressure.png') map.pressure = entry[1];
+            if (entry[0] === 'streamlines.png') map.streamlines = entry[1];
+          }
+          if (Object.keys(map).length > 0) {
+            setSimImageUrls((prev) => ({ ...prev, ...map }));
+          }
+        });
+      }
+
+      // 3. Heavy artifact (sim_field_3d.json) is NOT downloaded eagerly here — only loaded on demand when clicking 3D
+      const field3dArt = arts.find((a) => a.name === 'sim_field_3d.json');
+      if (field3dArt && simField3DCacheRef.current[field3dArt.id]) {
+        setSimField3D(simField3DCacheRef.current[field3dArt.id]);
       }
     },
     []
   );
+
+  const ensureSimField3DLoaded = useCallback(async () => {
+    const field3dArt = liveArtifacts.find((a) => a.name === 'sim_field_3d.json');
+    if (!field3dArt) return;
+    const cached = simField3DCacheRef.current[field3dArt.id];
+    if (cached) {
+      setSimField3D(cached);
+      return;
+    }
+    const targetPid = activeProjectIdRef.current;
+    setSim3DLoading(true);
+    try {
+      const fData = await fetchArtifactJson<SimField3DData>(field3dArt.id);
+      if (targetPid && activeProjectIdRef.current !== targetPid) return;
+      if (fData && fData.mesh && Array.isArray(fData.mesh.positions)) {
+        simField3DCacheRef.current[field3dArt.id] = fData;
+        setSimField3D(fData);
+      }
+    } catch {
+      showToast('加载 3D 流场数据失败');
+    } finally {
+      if (!targetPid || activeProjectIdRef.current === targetPid) {
+        setSim3DLoading(false);
+      }
+    }
+  }, [liveArtifacts, showToast]);
 
   const refreshProjectsAndTitle = useCallback(async (targetProjectId?: string | null) => {
     try {
@@ -1952,10 +1995,13 @@ export const App: React.FC = () => {
       }
     }
 
-    // 2. Load right-panel versions & simulation artifacts asynchronously in the background
+    // 2. Load right-panel versions & job preview in parallel in the background
     void (async () => {
       try {
-        const vers = await fetchProjectVersions(proj.id);
+        const [vers] = await Promise.all([
+          fetchProjectVersions(proj.id),
+          latestSnap?.job_id ? syncJobAndProject(latestSnap.job_id, proj.id, false) : Promise.resolve(),
+        ]);
         if (seq !== projectSwitchSeqRef.current) return;
         setProjectVersions(vers);
         if (vers.length > 0) {
@@ -1966,9 +2012,6 @@ export const App: React.FC = () => {
           snap: latestSnap,
           versions: vers,
         };
-        if (latestSnap?.job_id) {
-          await syncJobAndProject(latestSnap.job_id, proj.id, false);
-        }
       } catch {
         // non-fatal background panel load
       } finally {
@@ -2014,7 +2057,7 @@ export const App: React.FC = () => {
       if (capabilities && !capabilities.model_configured) {
         showToast('尚未配置大模型 API，请先在「模型与 API 接入」中配置或使用参数化建模');
         setSettingsTab('models');
-        setView('settings');
+        setShowSettingsModal(true);
         return;
       }
       setActionBusy(true);
@@ -2071,7 +2114,7 @@ export const App: React.FC = () => {
         if (err instanceof ApiError && err.detail.includes('MODEL_NOT_CONFIGURED')) {
           showToast('模型未配置 (MODEL_NOT_CONFIGURED)，请先配置大模型 API');
           setSettingsTab('models');
-        setView('settings');
+        setShowSettingsModal(true);
         } else {
           showToast(err instanceof Error ? err.message : '请求失败');
         }
@@ -3663,10 +3706,10 @@ export const App: React.FC = () => {
         <div className="sidebar-foot">
           <button
             type="button"
-            className={`sidebar-settings-btn ${view === 'settings' ? 'active' : ''}`}
+            className={`sidebar-settings-btn ${showSettingsModal ? 'active' : ''}`}
             onClick={() => {
               setMobileSidebarOpen(false);
-              setView('settings');
+              openSettings('appearance');
               void refreshModelConfigs();
             }}
           >
@@ -3757,7 +3800,7 @@ export const App: React.FC = () => {
                     className="cursor-pointer border-0 bg-transparent p-0"
                     onClick={() => {
                       setSettingsTab('models');
-                      setView('settings');
+                      setShowSettingsModal(true);
                     }}
                     title="点击前往配置大模型 API"
                   >
@@ -3781,7 +3824,7 @@ export const App: React.FC = () => {
                 onSelectModelConfig={setSelectedModelConfigId}
                 onOpenModelSettings={() => {
                   setSettingsTab('models');
-                  setView('settings');
+                  setShowSettingsModal(true);
                 }}
                 autoFocus
                 placeholder="例如：设计一个 3 入口鞘流聚焦芯片，通道宽 100 μm、高 50 μm，主入口圆孔 500 μm，出口圆孔 800 μm…"
@@ -3830,56 +3873,6 @@ export const App: React.FC = () => {
               </div>
             </div>
           </section>
-        ) : view === 'settings' ? (
-          <SettingsPage
-            activeTab={settingsTab}
-            onChangeTab={(tab) => {
-              setSettingsTab(tab);
-              if (tab === 'models') void refreshModelConfigs();
-            }}
-            colorScheme={colorScheme}
-            resolvedTheme={theme}
-            onChangeColorScheme={setColorScheme}
-            colorTheme={colorTheme}
-            onChangeColorTheme={setColorTheme}
-            modelProviders={modelProviders}
-            modelConfigs={modelConfigs}
-            modelConfigsLoading={modelConfigsLoading}
-            onRefreshModels={refreshModelConfigs}
-            onShowToast={showToast}
-            authModeTab={authModeTab}
-            onChangeAuthModeTab={(v) => {
-              setAuthModeTab(v);
-              setAuthError(null);
-            }}
-            loginCodeEnabled={loginCodeEnabled}
-            loginCodeInput={loginCodeInput}
-            onChangeLoginCodeInput={(v) => {
-              setLoginCodeInput(v);
-              setAuthError(null);
-            }}
-            tokenInput={tokenInput}
-            onChangeTokenInput={setTokenInput}
-            authBusy={authBusy}
-            authError={authError}
-            apiHealthy={apiHealthy}
-            hasAuthToken={Boolean(getAuthToken())}
-            capabilities={capabilities}
-            onLoginWithCode={() => void handleLoginWithCode()}
-            onSaveToken={() => {
-              setAuthToken(tokenInput);
-              void probeBackend();
-              showToast('已保存访问令牌');
-            }}
-            onLogout={() => {
-              void logoutSession();
-              setAuthToken('');
-              setTokenInput('');
-              setLoginCodeInput('');
-              setCapabilities(null);
-              showToast('已退出登录');
-            }}
-          />
         ) : (
           <>
             <div className="mobile-pane-bar">
@@ -3941,7 +3934,7 @@ export const App: React.FC = () => {
               onSelectModelConfig={setSelectedModelConfigId}
               onOpenModelSettings={() => {
                 setSettingsTab('models');
-                setView('settings');
+                setShowSettingsModal(true);
                 void refreshModelConfigs();
               }}
             />
@@ -4116,26 +4109,41 @@ export const App: React.FC = () => {
                           <div className="canvas-loading-sub">{activeProjectName}</div>
                         </div>
                       </div>
-                    ) : simViewMode === '3d' && simConverged && simField3D ? (
-                      <React.Suspense
-                        fallback={
-                          <div className="canvas canvas-loading">
-                            <div className="canvas-loading-card">
-                              <div className="canvas-loading-ring" />
-                              <div className="canvas-loading-title">正在初始化 Three.js 3D 流场…</div>
+                    ) : simViewMode === '3d' && simConverged ? (
+                      simField3D ? (
+                        <React.Suspense
+                          fallback={
+                            <div className="canvas canvas-loading canvas-3d">
+                              <div className="canvas-loading-card">
+                                <div className="canvas-loading-ring" />
+                                <div className="canvas-loading-title">正在初始化 Three.js 3D 流场…</div>
+                              </div>
+                            </div>
+                          }
+                        >
+                          <LazySimCanvas3D
+                            fieldData={simField3D}
+                            previewData={activePreviewData}
+                            versionLabel={versionLabel}
+                            simField={simField}
+                            onChangeSimField={setSimField}
+                            onSwitchTo2D={() => setSimViewMode('2d')}
+                          />
+                        </React.Suspense>
+                      ) : (
+                        <div className="canvas canvas-loading canvas-3d">
+                          <div className="canvas-mode-switch dark">
+                            <button type="button" onClick={() => setSimViewMode('2d')}>2D</button>
+                            <button type="button" className="active">3D</button>
+                          </div>
+                          <div className="canvas-loading-card">
+                            <div className="canvas-loading-ring" />
+                            <div className="canvas-loading-title">
+                              {sim3DLoading ? '正在加载 3D 流场数据…' : '暂无 3D 流场数据'}
                             </div>
                           </div>
-                        }
-                      >
-                        <LazySimCanvas3D
-                          fieldData={simField3D}
-                          previewData={activePreviewData}
-                          versionLabel={versionLabel}
-                          simField={simField}
-                          onChangeSimField={setSimField}
-                          onSwitchTo2D={() => setSimViewMode('2d')}
-                        />
-                      </React.Suspense>
+                        </div>
+                      )
                     ) : (
                       <ChipCanvas
                         mode="simulation"
@@ -4147,7 +4155,14 @@ export const App: React.FC = () => {
                         simField={simField}
                         onChangeSimField={setSimField}
                         simImageUrls={simImageUrls}
-                        onSwitchTo3D={simField3D ? () => setSimViewMode('3d') : undefined}
+                        onSwitchTo3D={
+                          liveArtifacts.some((a) => a.name === 'sim_field_3d.json')
+                            ? () => {
+                                setSimViewMode('3d');
+                                void ensureSimField3DLoaded();
+                              }
+                            : undefined
+                        }
                       />
                     )}
                     </div>
@@ -5023,7 +5038,7 @@ export const App: React.FC = () => {
         onOpenModels={() => {
           setShowAuthModal(false);
           setSettingsTab('models');
-        setView('settings');
+        setShowSettingsModal(true);
         }}
       />
 
@@ -5485,6 +5500,58 @@ export const App: React.FC = () => {
           },
           ...STANDARD_CHIP_TEMPLATES,
         ]}
+      />
+
+      <SettingsModal
+        isOpen={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        activeTab={settingsTab}
+        onChangeTab={(tab) => {
+          setSettingsTab(tab);
+          if (tab === 'models') void refreshModelConfigs();
+        }}
+        colorScheme={colorScheme}
+        resolvedTheme={theme}
+        onChangeColorScheme={setColorScheme}
+        colorTheme={colorTheme}
+        onChangeColorTheme={setColorTheme}
+        modelProviders={modelProviders}
+        modelConfigs={modelConfigs}
+        modelConfigsLoading={modelConfigsLoading}
+        onRefreshModels={refreshModelConfigs}
+        onShowToast={showToast}
+        authModeTab={authModeTab}
+        onChangeAuthModeTab={(v) => {
+          setAuthModeTab(v);
+          setAuthError(null);
+        }}
+        loginCodeEnabled={loginCodeEnabled}
+        loginCodeInput={loginCodeInput}
+        onChangeLoginCodeInput={(v) => {
+          setLoginCodeInput(v);
+          setAuthError(null);
+        }}
+        tokenInput={tokenInput}
+        onChangeTokenInput={setTokenInput}
+        authBusy={authBusy}
+        authError={authError}
+        apiHealthy={apiHealthy}
+        hasAuthToken={Boolean(getAuthToken())}
+        capabilities={capabilities}
+        onLoginWithCode={() => void handleLoginWithCode()}
+        onSaveToken={() => {
+          setAuthToken(tokenInput);
+          void probeBackend();
+          showToast('已保存访问令牌');
+        }}
+        onLogout={() => {
+          void logoutSession();
+          setAuthToken('');
+          setTokenInput('');
+          setLoginCodeInput('');
+          setCapabilities(null);
+          showToast('已退出登录');
+        }}
       />
 
       {toast && <div className="toast fade-in">{toast}</div>}

@@ -1,23 +1,49 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Cpu,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
   Moon,
   Palette,
+  Plus,
+  RefreshCw,
+  Server,
+  Sparkles,
+  Star,
   Sun,
+  Trash2,
+  Wrench,
+  X,
+  Zap,
 } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
-import { Card } from '@astryxdesign/core/Card';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
-import { ModelSettingsPage } from './ModelSettingsPage';
-import type { Capabilities, ModelConfigPublic, ModelProviderInfo } from '../types';
+import {
+  ApiError,
+  createModelConfig,
+  deleteModelConfig,
+  fetchModelConfigModels,
+  setDefaultModelConfig,
+  testModelConfig,
+  updateModelConfig,
+} from '../api';
+import type {
+  Capabilities,
+  ModelConfigInput,
+  ModelConfigPublic,
+  ModelProviderInfo,
+  ModelTestResult,
+} from '../types';
 
 export type ColorSchemePref = 'system' | 'light' | 'dark';
-export type ColorThemeId = 'default' | 'ocean' | 'grove' | 'ember' | 'iris' | 'rose';
+export type ColorThemeId = 'default' | 'rose' | 'grove' | 'ocean' | 'ember' | 'iris';
 export type SettingsTab = 'appearance' | 'models' | 'connection';
 
 interface ThemeCardDef {
@@ -25,6 +51,9 @@ interface ThemeCardDef {
   name: string;
   lightOrb: string;
   darkOrb: string;
+  lightSidebar: string;
+  darkSidebar: string;
+  lightAccent: string;
 }
 
 const THEME_CARDS: ThemeCardDef[] = [
@@ -33,40 +62,138 @@ const THEME_CARDS: ThemeCardDef[] = [
     name: 'FlowChip 默认',
     lightOrb: 'radial-gradient(circle at 30% 30%, #ffffff 0%, #dbeafe 48%, #2f6bff 100%)',
     darkOrb: 'radial-gradient(circle at 30% 30%, #3b4b75 0%, #161d2e 55%, #090b12 100%)',
-  },
-  {
-    id: 'ocean',
-    name: 'Ocean',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #e0f2fe 0%, #7dd3fc 45%, #0284c7 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #38bdf8 0%, #0e4a63 52%, #071924 100%)',
-  },
-  {
-    id: 'grove',
-    name: 'Grove',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #ecfdf5 0%, #86efac 45%, #15803d 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #4ade80 0%, #14532d 55%, #081910 100%)',
-  },
-  {
-    id: 'ember',
-    name: 'Ember',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #fff7ed 0%, #fdba74 45%, #c2410c 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #fb923c 0%, #7c2d12 55%, #1c0c06 100%)',
-  },
-  {
-    id: 'iris',
-    name: 'Iris',
-    lightOrb: 'radial-gradient(circle at 30% 30%, #f5f3ff 0%, #c4b5fd 45%, #7c3aed 100%)',
-    darkOrb: 'radial-gradient(circle at 30% 30%, #a78bfa 0%, #4c1d95 55%, #130922 100%)',
+    lightSidebar: '#f2f4f8',
+    darkSidebar: '#0b0c10',
+    lightAccent: '#2f6bff',
   },
   {
     id: 'rose',
     name: 'Rose',
     lightOrb: 'radial-gradient(circle at 30% 30%, #fdf2f8 0%, #f9a8d4 45%, #be185d 100%)',
     darkOrb: 'radial-gradient(circle at 30% 30%, #f472b6 0%, #831843 55%, #1f0812 100%)',
+    lightSidebar: '#f2dfec',
+    darkSidebar: '#1f1019',
+    lightAccent: '#be185d',
+  },
+  {
+    id: 'grove',
+    name: 'Grove',
+    lightOrb: 'radial-gradient(circle at 30% 30%, #ecfdf5 0%, #86efac 45%, #15803d 100%)',
+    darkOrb: 'radial-gradient(circle at 30% 30%, #4ade80 0%, #14532d 55%, #081910 100%)',
+    lightSidebar: '#e3f1e8',
+    darkSidebar: '#0d1c14',
+    lightAccent: '#15803d',
+  },
+  {
+    id: 'ocean',
+    name: 'Ocean',
+    lightOrb: 'radial-gradient(circle at 30% 30%, #e0f2fe 0%, #7dd3fc 45%, #0284c7 100%)',
+    darkOrb: 'radial-gradient(circle at 30% 30%, #38bdf8 0%, #0e4a63 52%, #071924 100%)',
+    lightSidebar: '#e3eff8',
+    darkSidebar: '#0c1a25',
+    lightAccent: '#0284c7',
+  },
+  {
+    id: 'ember',
+    name: 'Ember',
+    lightOrb: 'radial-gradient(circle at 30% 30%, #fff7ed 0%, #fdba74 45%, #c2410c 100%)',
+    darkOrb: 'radial-gradient(circle at 30% 30%, #fb923c 0%, #7c2d12 55%, #1c0c06 100%)',
+    lightSidebar: '#f5e8dc',
+    darkSidebar: '#1f140d',
+    lightAccent: '#c2410c',
+  },
+  {
+    id: 'iris',
+    name: 'Iris',
+    lightOrb: 'radial-gradient(circle at 30% 30%, #f5f3ff 0%, #c4b5fd 45%, #7c3aed 100%)',
+    darkOrb: 'radial-gradient(circle at 30% 30%, #a78bfa 0%, #4c1d95 55%, #130922 100%)',
+    lightSidebar: '#ebe4f7',
+    darkSidebar: '#171024',
+    lightAccent: '#7c3aed',
   },
 ];
 
-export interface SettingsPageProps {
+const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
+  { id: 'openai', name: 'OpenAI', protocol: 'openai', base_url: 'https://api.openai.com/v1' },
+  { id: 'anthropic', name: 'Anthropic Claude', protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
+  { id: 'gemini', name: 'Google Gemini', protocol: 'openai', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  { id: 'qwen', name: '通义千问 / 百炼', protocol: 'openai', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', base_url: 'https://api.deepseek.com' },
+  { id: 'moonshot', name: 'Moonshot / Kimi', protocol: 'openai', base_url: 'https://api.moonshot.cn/v1' },
+  { id: 'glm', name: '智谱 GLM', protocol: 'openai', base_url: 'https://open.bigmodel.cn/api/paas/v4' },
+  { id: 'doubao', name: '豆包 / 火山方舟', protocol: 'openai', base_url: 'https://ark.cn-beijing.volces.com/api/v3' },
+  { id: 'siliconflow', name: '硅基流动', protocol: 'openai', base_url: 'https://api.siliconflow.cn/v1' },
+  { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', base_url: 'https://openrouter.ai/api/v1' },
+  { id: 'opencode_go', name: 'OpenCode Go', protocol: 'openai', base_url: 'https://opencode.ai/inference/go/openai/v1' },
+  { id: 'azure', name: 'Azure OpenAI v1', protocol: 'openai', base_url: null },
+  { id: 'ollama', name: 'Ollama', protocol: 'openai', base_url: 'http://localhost:11434/v1' },
+  { id: 'custom', name: '自定义 OpenAI 兼容', protocol: 'openai', base_url: null },
+];
+
+const SUGGESTED_MODELS: Record<string, string[]> = {
+  openai: ['gpt-4o', 'gpt-4.1', 'o4-mini'],
+  anthropic: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest'],
+  gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  qwen: ['qwen-plus', 'qwen-max', 'qwen3-235b-a22b'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  moonshot: ['kimi-k2-0711-preview', 'moonshot-v1-8k'],
+  glm: ['glm-4-plus', 'glm-4-air'],
+  doubao: ['doubao-1-5-pro-32k-250115'],
+  siliconflow: ['Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+  openrouter: ['openai/gpt-4o', 'anthropic/claude-sonnet-4'],
+  opencode_go: ['deepseek-v4-pro', 'glm-5.3', 'kimi-k3', 'qwen4-max'],
+  azure: ['gpt-4o'],
+  ollama: ['qwen2.5:14b', 'llama3.3'],
+  custom: ['gpt-4o'],
+};
+
+function formatBackendError(codeOrDetail: string): string {
+  const map: Record<string, string> = {
+    MODEL_AUTH_FAILED: '鉴权失败 (401/403)，请检查 API Key',
+    MODEL_RATE_LIMITED: '触发限流 (429)，请稍后重试',
+    MODEL_OR_ENDPOINT_NOT_FOUND: '模型或接口地址不存在 (404)',
+    MODEL_TIMEOUT: '请求超时，请检查网络或增大 Timeout',
+    MODEL_TOOL_CALLING_UNSUPPORTED: '模型未通过 Tool Calling 检查',
+    MODEL_REQUEST_FAILED: '模型请求失败，请检查地址与网络',
+    MODEL_LIST_UNAVAILABLE: '该接口未提供 /models 列表，请手动填写模型 ID',
+    API_KEY_REQUIRED: '当前供应商需要填写 API Key',
+    API_KEY_REQUIRED_FOR_NEW_ENDPOINT: '修改供应商或地址后需重新填写 API Key',
+    MODEL_CONFIG_LIMIT_REACHED: '最多保存 50 个模型配置',
+    MODEL_CONFIG_NOT_FOUND: '配置不存在或已被删除',
+  };
+  return map[codeOrDetail] || codeOrDetail;
+}
+
+interface ModelFormState {
+  name: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key: string;
+  temperature: string;
+  max_tokens: string;
+  timeout: string;
+  max_retries: string;
+}
+
+function makeEmptyForm(providerList: ModelProviderInfo[], providerId = 'deepseek'): ModelFormState {
+  const p = providerList.find((item) => item.id === providerId) || providerList[0];
+  return {
+    name: p.id === 'custom' ? '自定义网关' : p.name,
+    provider: p.id,
+    model: SUGGESTED_MODELS[p.id]?.[0] || '',
+    base_url: p.base_url || '',
+    api_key: '',
+    temperature: '',
+    max_tokens: '4096',
+    timeout: '60',
+    max_retries: '1',
+  };
+}
+
+export interface SettingsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
   activeTab: SettingsTab;
   onChangeTab: (tab: SettingsTab) => void;
   colorScheme: ColorSchemePref;
@@ -98,7 +225,10 @@ export interface SettingsPageProps {
   onLogout: () => void;
 }
 
-const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ variant }) => {
+const SchemeWireframe: React.FC<{
+  variant: 'system' | 'light' | 'dark';
+  themeCard: ThemeCardDef;
+}> = ({ variant, themeCard }) => {
   const renderPane = (mode: 'light' | 'dark') => {
     const isDark = mode === 'dark';
     return (
@@ -106,14 +236,14 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
         style={{
           flex: 1,
           display: 'flex',
-          background: isDark ? '#18181f' : '#f8fafc',
+          background: isDark ? '#14141b' : '#ffffff',
           height: '100%',
         }}
       >
         <div
           style={{
             width: '28%',
-            background: isDark ? '#111118' : '#eef2f7',
+            background: isDark ? themeCard.darkSidebar : themeCard.lightSidebar,
             borderRight: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}`,
             padding: 8,
             display: 'flex',
@@ -121,9 +251,9 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
             gap: 5,
           }}
         >
-          <div style={{ height: 8, borderRadius: 4, background: isDark ? '#262632' : '#ffffff' }} />
-          <div style={{ height: 5, width: '75%', borderRadius: 3, background: isDark ? '#2f2f3d' : '#dbe3ee' }} />
-          <div style={{ height: 5, width: '60%', borderRadius: 3, background: isDark ? '#252532' : '#e2e8f0' }} />
+          <div style={{ height: 8, borderRadius: 4, background: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.9)' }} />
+          <div style={{ height: 5, width: '75%', borderRadius: 3, background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.12)' }} />
+          <div style={{ height: 5, width: '60%', borderRadius: 3, background: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.08)' }} />
         </div>
         <div
           style={{
@@ -144,7 +274,7 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
                 width: 34,
                 height: 44,
                 borderRadius: 6,
-                background: isDark ? '#22222c' : '#ffffff',
+                background: isDark ? '#22222c' : '#f8fafc',
                 border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'}`,
                 padding: 5,
                 display: 'flex',
@@ -153,7 +283,7 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
               }}
             >
               <div style={{ height: 3, borderRadius: 2, background: '#14b8a6' }} />
-              <div style={{ height: 3, borderRadius: 2, background: '#f43f5e' }} />
+              <div style={{ height: 3, borderRadius: 2, background: themeCard.lightAccent }} />
               <div style={{ height: 3, borderRadius: 2, background: '#eab308' }} />
             </div>
           </div>
@@ -161,7 +291,7 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
             style={{
               height: 16,
               borderRadius: 6,
-              background: isDark ? '#22222c' : '#ffffff',
+              background: isDark ? '#22222c' : '#f8fafc',
               border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.1)'}`,
               padding: '0 6px',
               display: 'flex',
@@ -170,7 +300,7 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
             }}
           >
             <div style={{ height: 4, width: '40%', borderRadius: 2, background: isDark ? '#3a3a4a' : '#cbd5e1' }} />
-            <div style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} />
+            <div style={{ width: 8, height: 8, borderRadius: '50%', background: themeCard.lightAccent }} />
           </div>
         </div>
       </div>
@@ -179,7 +309,7 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
 
   if (variant === 'system') {
     return (
-      <div style={{ position: 'relative', height: 96, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
+      <div style={{ position: 'relative', height: 92, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)' }}>
         <div style={{ position: 'absolute', inset: 0, display: 'flex' }}>{renderPane('light')}</div>
         <div style={{ position: 'absolute', inset: 0, clipPath: 'inset(0 0 0 50%)', display: 'flex' }}>
           {renderPane('dark')}
@@ -189,13 +319,15 @@ const SchemeWireframe: React.FC<{ variant: 'system' | 'light' | 'dark' }> = ({ v
   }
 
   return (
-    <div style={{ height: 96, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)', display: 'flex' }}>
+    <div style={{ height: 92, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--border)', display: 'flex' }}>
       {renderPane(variant)}
     </div>
   );
 };
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  onClose,
   activeTab,
   onChangeTab,
   colorScheme,
@@ -224,360 +356,833 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onSaveToken,
   onLogout,
 }) => {
+  const providerList = modelProviders.length > 0 ? modelProviders : FALLBACK_PROVIDERS;
+  const activeThemeCard = useMemo(
+    () => THEME_CARDS.find((c) => c.id === colorTheme) || THEME_CARDS[0],
+    [colorTheme]
+  );
+
+  // Model editor state
+  const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
+  const [form, setForm] = useState<ModelFormState>(() => makeEmptyForm(providerList, 'deepseek'));
+  const [showKey, setShowKey] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, ModelTestResult>>({});
+  const [discoveringId, setDiscoveringId] = useState<string | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+
+  const editingConfig = useMemo(
+    () => modelConfigs.find((c) => c.id === editingId) || null,
+    [modelConfigs, editingId]
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
+      setEditingId(modelConfigs[0].id);
+    }
+  }, [modelConfigs, editingId]);
+
+  useEffect(() => {
+    setFormError(null);
+    setDiscoverError(null);
+    setShowKey(false);
+    if (!editingConfig) {
+      setDiscoveredModels([]);
+      return;
+    }
+    setDiscoveredModels(editingConfig.available_models || []);
+    setForm({
+      name: editingConfig.name,
+      provider: editingConfig.provider,
+      model: editingConfig.model,
+      base_url: editingConfig.base_url || '',
+      api_key: '',
+      temperature: editingConfig.temperature !== null ? String(editingConfig.temperature) : '',
+      max_tokens: String(editingConfig.max_tokens ?? 4096),
+      timeout: String(editingConfig.timeout ?? 60),
+      max_retries: String(editingConfig.max_retries ?? 1),
+    });
+  }, [editingConfig]);
+
+  if (!isOpen) return null;
+
+  const needsAuth = !apiHealthy || !hasAuthToken;
+  const activeTest = editingId ? testResults[editingId] : undefined;
+
+  const startCreateModel = (providerId = 'deepseek') => {
+    setEditingId(null);
+    setDiscoveredModels([]);
+    setDiscoverError(null);
+    setFormError(null);
+    setShowKey(false);
+    setForm(makeEmptyForm(providerList, providerId));
+  };
+
+  const handleSelectProvider = (providerId: string) => {
+    const target = providerList.find((p) => p.id === providerId);
+    if (!target) return;
+    const prevProvider = providerList.find((p) => p.id === form.provider);
+    const shouldReplaceName =
+      !editingId && (!form.name.trim() || form.name === prevProvider?.name || form.name === '自定义网关');
+    const suggested = SUGGESTED_MODELS[providerId]?.[0] || '';
+    const prevSuggested = SUGGESTED_MODELS[form.provider] || [];
+    const shouldReplaceModel = !editingId && (!form.model.trim() || prevSuggested.includes(form.model));
+    setForm((prev) => ({
+      ...prev,
+      provider: providerId,
+      name: shouldReplaceName ? (providerId === 'custom' ? '自定义网关' : target.name) : prev.name,
+      base_url: target.base_url || '',
+      model: shouldReplaceModel ? suggested : prev.model,
+    }));
+    setFormError(null);
+  };
+
+  const handleDiscoverModels = async (configId: string, silentError = false) => {
+    setDiscoveringId(configId);
+    setDiscoverError(null);
+    try {
+      const res = await fetchModelConfigModels(configId);
+      const ids = res.models.map((m) => m.id);
+      setDiscoveredModels(ids);
+      if (ids.length === 0) {
+        if (!silentError) setDiscoverError('接口返回空列表，请手动输入模型 ID');
+      } else {
+        await onRefreshModels();
+        onShowToast(`已拉取 ${ids.length} 个可用模型`);
+      }
+    } catch (err) {
+      const msg = err instanceof ApiError ? formatBackendError(err.detail) : String(err);
+      if (!silentError) setDiscoverError(msg);
+    } finally {
+      setDiscoveringId(null);
+    }
+  };
+
+  const handleTestModel = async (configId: string) => {
+    setTestingId(configId);
+    try {
+      const res = await testModelConfig(configId);
+      setTestResults((prev) => ({ ...prev, [configId]: res }));
+      if (res.ok) onShowToast(`连通测试通过 (${res.latency_ms}ms)`);
+      else onShowToast(`测试未通过: ${formatBackendError(res.error)}`);
+    } catch (err) {
+      const msg = err instanceof ApiError ? formatBackendError(err.detail) : String(err);
+      setTestResults((prev) => ({ ...prev, [configId]: { ok: false, error: msg } }));
+      onShowToast(`测试失败: ${msg}`);
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleSaveModel = async (andTest = false) => {
+    setFormError(null);
+    const name = form.name.trim();
+    const model = form.model.trim();
+    const baseUrl = form.base_url.trim();
+    const apiKey = form.api_key.trim();
+
+    if (!name) return setFormError('请填写配置名称');
+    if (!model) return setFormError('请填写默认模型 ID');
+    if (!baseUrl) return setFormError('请填写 API Base URL');
+    if (!editingId && !apiKey && form.provider !== 'ollama') return setFormError('请填写 API Key');
+
+    const tempVal = form.temperature.trim() === '' ? null : Number(form.temperature);
+    const payload: ModelConfigInput = {
+      name,
+      provider: form.provider,
+      model,
+      base_url: baseUrl,
+      api_key: apiKey ? apiKey : null,
+      temperature: tempVal,
+      max_tokens: Number(form.max_tokens || 4096),
+      timeout: Number(form.timeout || 60),
+      max_retries: Number(form.max_retries || 1),
+    };
+
+    setSaving(true);
+    try {
+      let saved: ModelConfigPublic;
+      if (editingId) {
+        saved = await updateModelConfig(editingId, payload);
+        onShowToast(`已更新「${saved.name}」`);
+      } else {
+        saved = await createModelConfig(payload);
+        setEditingId(saved.id);
+        onShowToast(`已添加「${saved.name}」`);
+      }
+      await onRefreshModels();
+      await handleDiscoverModels(saved.id, true);
+      if (andTest) await handleTestModel(saved.id);
+    } catch (err) {
+      setFormError(err instanceof ApiError ? formatBackendError(err.detail) : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteModel = async (cfg: ModelConfigPublic) => {
+    try {
+      await deleteModelConfig(cfg.id);
+      if (editingId === cfg.id) startCreateModel(cfg.provider);
+      await onRefreshModels();
+      onShowToast(`已删除「${cfg.name}」`);
+    } catch (err) {
+      onShowToast(err instanceof ApiError ? formatBackendError(err.detail) : '删除失败');
+    }
+  };
+
+  const handleSetDefaultModel = async (configId: string) => {
+    try {
+      const updated = await setDefaultModelConfig(configId);
+      await onRefreshModels();
+      onShowToast(`已将「${updated.name}」设为默认`);
+    } catch (err) {
+      onShowToast(err instanceof ApiError ? formatBackendError(err.detail) : '设置失败');
+    }
+  };
+
+  const tabTitle =
+    activeTab === 'appearance'
+      ? '外观'
+      : activeTab === 'models'
+      ? '模型服务与 API 接入'
+      : '连接后端与登录';
+
   return (
-    <div className="scroll" style={{ flex: 1, minHeight: 0, padding: '20px 28px 36px' }}>
-      <div style={{ maxWidth: 1080, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
-        {/* Settings Header & Tab Bar */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-          <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>设置</h1>
-          <div style={{ display: 'inline-flex', gap: 6, padding: 4, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-            {(
-              [
-                { id: 'appearance', label: '外观', icon: Palette },
-                { id: 'models', label: '模型服务与 API 接入', icon: Cpu },
-                { id: 'connection', label: '连接后端与登录', icon: KeyRound },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onChangeTab(item.id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    height: 32,
-                    padding: '0 14px',
-                    borderRadius: 7,
-                    border: 0,
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    fontWeight: isActive ? 600 : 500,
-                    background: isActive ? 'var(--surface)' : 'transparent',
-                    color: isActive ? 'var(--text)' : 'var(--text-2)',
-                    boxShadow: isActive ? 'var(--shadow-sm)' : 'none',
-                  }}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
+    <div
+      className="settings-modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="settings-modal-shell" role="dialog" aria-modal="true" aria-label="设置">
+        {/* Left Navigation Sidebar */}
+        <aside className="settings-modal-sidebar">
+          <div className="settings-nav-group">常规</div>
+          <button
+            type="button"
+            className={`settings-nav-item ${activeTab === 'appearance' ? 'active' : ''}`}
+            onClick={() => onChangeTab('appearance')}
+          >
+            <Palette className="h-4 w-4" />
+            <span>外观</span>
+          </button>
+
+          <div className="settings-nav-group">模型与连接</div>
+          <button
+            type="button"
+            className={`settings-nav-item ${activeTab === 'models' ? 'active' : ''}`}
+            onClick={() => {
+              onChangeTab('models');
+              void onRefreshModels();
+            }}
+          >
+            <Cpu className="h-4 w-4" />
+            <span>模型与 API</span>
+            {modelConfigs.length > 0 && (
+              <span className="settings-nav-badge">{modelConfigs.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${activeTab === 'connection' ? 'active' : ''}`}
+            onClick={() => onChangeTab('connection')}
+          >
+            <KeyRound className="h-4 w-4" />
+            <span>连接与登录</span>
+            <span
+              className="settings-status-dot"
+              style={{
+                background: apiHealthy && capabilities ? 'var(--success)' : 'var(--warning)',
+              }}
+            />
+          </button>
+        </aside>
+
+        {/* Right Content Pane */}
+        <div className="settings-modal-main">
+          <header className="settings-modal-header">
+            <div className="settings-breadcrumb">
+              <span style={{ color: 'var(--text-3)' }}>设置</span>
+              <span style={{ color: 'var(--text-3)' }}>/</span>
+              <strong>{tabTitle}</strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              onClick={onClose}
+              aria-label="关闭设置"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </header>
+
+          <div className="settings-modal-body scroll">
+            {/* 1. Appearance */}
+            {activeTab === 'appearance' && (
+              <div className="settings-section-stack">
+                <section>
+                  <h3 className="settings-section-title">外观模式</h3>
+                  <div className="settings-scheme-grid">
+                    {(
+                      [
+                        { id: 'system', label: '跟随系统' },
+                        { id: 'light', label: '浅色' },
+                        { id: 'dark', label: '深色' },
+                      ] as const
+                    ).map((opt) => {
+                      const selected = colorScheme === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeColorScheme(opt.id)}
+                          className={`settings-scheme-card ${selected ? 'active' : ''}`}
+                        >
+                          <SchemeWireframe variant={opt.id} themeCard={activeThemeCard} />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="settings-section-title">主题配色</h3>
+                  <div className="settings-theme-grid">
+                    {THEME_CARDS.map((t) => {
+                      const isSelected = colorTheme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => onChangeColorTheme(t.id)}
+                          className={`settings-theme-card ${isSelected ? 'active' : ''}`}
+                        >
+                          <div className="settings-theme-orbs">
+                            <span
+                              className={`settings-theme-orb ${isSelected && resolvedTheme === 'light' ? 'ring' : ''}`}
+                              style={{ background: t.lightOrb }}
+                            >
+                              {isSelected && resolvedTheme === 'light' && (
+                                <span className="settings-orb-badge">
+                                  <Sun className="h-3 w-3" />
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`settings-theme-orb ${isSelected && resolvedTheme === 'dark' ? 'ring' : ''}`}
+                              style={{ background: t.darkOrb }}
+                            >
+                              {isSelected && resolvedTheme === 'dark' && (
+                                <span className="settings-orb-badge">
+                                  <Moon className="h-3 w-3" />
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="settings-theme-label">
+                            <span>{t.name}</span>
+                            {isSelected && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {/* 2. Models & API */}
+            {activeTab === 'models' && (
+              <div className="settings-section-stack">
+                {needsAuth && (
+                  <Banner
+                    status="warning"
+                    container="card"
+                    icon={<KeyRound className="h-4 w-4" />}
+                    title={!apiHealthy ? '后端未连接' : '尚未登录'}
+                    description="请先完成后端登录，再管理模型 API Key。"
+                    endContent={
+                      <Button variant="primary" size="sm" label="前往登录" onClick={() => onChangeTab('connection')} />
+                    }
+                  />
+                )}
+
+                {/* Configured Key Pills */}
+                <div className="settings-card">
+                  <div className="settings-card-head">
+                    <span>已接入配置 ({modelConfigs.length})</span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        isLoading={modelConfigsLoading}
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        label="刷新"
+                        onClick={() => void onRefreshModels()}
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<Plus className="h-3.5 w-3.5" />}
+                        label="添加配置"
+                        onClick={() => startCreateModel('deepseek')}
+                      />
+                    </div>
+                  </div>
+                  {modelConfigs.length === 0 ? (
+                    <div style={{ fontSize: 13, color: 'var(--text-3)', padding: '6px 0' }}>
+                      暂无模型配置，在下方选择供应商并填写 API Key 保存后会自动拉取可用模型。
+                    </div>
+                  ) : (
+                    <div className="settings-config-chips">
+                      {modelConfigs.map((cfg) => (
+                        <button
+                          key={cfg.id}
+                          type="button"
+                          className={`settings-config-chip ${editingId === cfg.id ? 'active' : ''}`}
+                          onClick={() => setEditingId(cfg.id)}
+                        >
+                          <span style={{ fontWeight: 500 }}>{cfg.name}</span>
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                            {cfg.available_models && cfg.available_models.length > 0
+                              ? `${cfg.available_models.length} 模型`
+                              : cfg.model}
+                          </span>
+                          {cfg.is_default && <Star className="h-3 w-3 text-[var(--accent)] fill-current" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Editor Card */}
+                <div className="settings-card">
+                  <div className="settings-card-head">
+                    <span>{editingConfig ? `编辑配置 · ${editingConfig.name}` : '新建模型配置'}</span>
+                    {editingConfig && (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {!editingConfig.is_default && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<Star className="h-3.5 w-3.5" />}
+                            label="设为默认"
+                            onClick={() => void handleSetDefaultModel(editingConfig.id)}
+                          />
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Trash2 className="h-3.5 w-3.5" />}
+                          label="删除"
+                          onClick={() => void handleDeleteModel(editingConfig)}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="provider-pills" style={{ marginBottom: 14 }}>
+                    {providerList.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`provider-pill ${form.provider === p.id ? 'active' : ''}`}
+                        onClick={() => handleSelectProvider(p.id)}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="form-row-2">
+                    <div className="form-field">
+                      <label>配置名称</label>
+                      <div className="input">
+                        <input
+                          type="text"
+                          value={form.name}
+                          onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                          placeholder="例如：DeepSeek / OpenAI"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="form-field">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label>API Key</label>
+                        {editingConfig?.has_api_key && (
+                          <span style={{ fontSize: 11, color: 'var(--success)' }}>● 已加密保存</span>
+                        )}
+                      </div>
+                      <div className="input">
+                        <input
+                          type={showKey ? 'text' : 'password'}
+                          className="mono"
+                          value={form.api_key}
+                          onChange={(e) => setForm((f) => ({ ...f, api_key: e.target.value }))}
+                          placeholder={editingConfig ? '留空保持原密钥不变' : 'sk-...'}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-sm"
+                          onClick={() => setShowKey((s) => !s)}
+                        >
+                          {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="form-row-2" style={{ marginTop: 10 }}>
+                    <div className="form-field">
+                      <label>Base URL</label>
+                      <div className="input">
+                        <input
+                          type="text"
+                          className="mono"
+                          value={form.base_url}
+                          onChange={(e) => setForm((f) => ({ ...f, base_url: e.target.value }))}
+                          placeholder="https://api.example.com/v1"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="form-field">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label>默认模型 ID</label>
+                        {editingConfig && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                            disabled={discoveringId === editingConfig.id}
+                            onClick={() => void handleDiscoverModels(editingConfig.id, false)}
+                          >
+                            <RefreshCw className={`h-3 w-3 ${discoveringId === editingConfig.id ? 'spin' : ''}`} />
+                            刷新列表
+                          </button>
+                        )}
+                      </div>
+                      <div className="input">
+                        <Sparkles className="icon icon-sm" style={{ color: 'var(--accent)' }} />
+                        <input
+                          type="text"
+                          className="mono"
+                          value={form.model}
+                          onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+                          placeholder="输入或点击下方模型"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {discoveredModels.length > 0 && (
+                    <div className="discovered-models" style={{ marginTop: 10 }}>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginBottom: 6 }}>
+                        可用模型 ({discoveredModels.length})：
+                      </div>
+                      <div className="discovered-models-list scroll" style={{ maxHeight: 110 }}>
+                        {discoveredModels.slice(0, 80).map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`model-tag ${form.model === id ? 'active' : ''}`}
+                            onClick={() => setForm((f) => ({ ...f, model: id }))}
+                          >
+                            {id}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {discoverError && (
+                    <div className="form-hint" style={{ color: 'var(--warning)', marginTop: 6 }}>
+                      {discoverError}
+                    </div>
+                  )}
+
+                  {/* Collapsible Advanced */}
+                  <div style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="inspector-collapse-btn"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                    >
+                      {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                      <Wrench className="h-3.5 w-3.5" />
+                      <span>高级参数</span>
+                    </button>
+                    {showAdvanced && (
+                      <div className="form-row-4" style={{ marginTop: 8 }}>
+                        <div className="form-field">
+                          <label>Temperature</label>
+                          <div className="input">
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              max="2"
+                              value={form.temperature}
+                              onChange={(e) => setForm((f) => ({ ...f, temperature: e.target.value }))}
+                              placeholder="默认"
+                            />
+                          </div>
+                        </div>
+                        <div className="form-field">
+                          <label>Max Tokens</label>
+                          <div className="input">
+                            <input
+                              type="number"
+                              value={form.max_tokens}
+                              onChange={(e) => setForm((f) => ({ ...f, max_tokens: e.target.value }))}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-field">
+                          <label>Timeout (s)</label>
+                          <div className="input">
+                            <input
+                              type="number"
+                              value={form.timeout}
+                              onChange={(e) => setForm((f) => ({ ...f, timeout: e.target.value }))}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-field">
+                          <label>重试次数</label>
+                          <div className="input">
+                            <input
+                              type="number"
+                              value={form.max_retries}
+                              onChange={(e) => setForm((f) => ({ ...f, max_retries: e.target.value }))}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {formError && (
+                    <div style={{ marginTop: 10 }}>
+                      <Banner status="error" container="card" title="校验未通过" description={formError} />
+                    </div>
+                  )}
+
+                  {activeTest && (
+                    <div style={{ marginTop: 10 }}>
+                      <Banner
+                        status={activeTest.ok ? 'success' : 'error'}
+                        container="card"
+                        title={activeTest.ok ? `连通通过 (${activeTest.latency_ms}ms)` : '连通测试未通过'}
+                        description={activeTest.ok ? activeTest.model : formatBackendError(activeTest.error)}
+                      />
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={saving || needsAuth}
+                      icon={<Check className="h-3.5 w-3.5" />}
+                      label={saving ? '保存中…' : editingConfig ? '保存修改' : '保存配置'}
+                      onClick={() => void handleSaveModel(false)}
+                    />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      isLoading={saving || testingId !== null}
+                      isDisabled={needsAuth}
+                      icon={<Zap className="h-3.5 w-3.5" />}
+                      label="保存并测试"
+                      onClick={() => void handleSaveModel(true)}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Connection & Auth */}
+            {activeTab === 'connection' && (
+              <div className="settings-section-stack">
+                <section>
+                  <h3 className="settings-section-title">服务状态</h3>
+                  <div className="settings-rows-card">
+                    <div className="settings-row">
+                      <div className="settings-row-info">
+                        <Server className="h-4 w-4 text-[var(--text-2)]" />
+                        <span>后端 API 服务</span>
+                      </div>
+                      <Badge
+                        variant={apiHealthy ? 'success' : 'warning'}
+                        label={apiHealthy ? '在线' : '未连接'}
+                      />
+                    </div>
+                    <div className="settings-row">
+                      <div className="settings-row-info">
+                        <Cpu className="h-4 w-4 text-[var(--text-2)]" />
+                        <span>默认大模型</span>
+                      </div>
+                      <Badge
+                        variant={capabilities?.model_configured ? 'success' : 'warning'}
+                        label={
+                          capabilities?.active_model
+                            ? capabilities.active_model.model
+                            : capabilities?.model_configured
+                            ? '已配置'
+                            : '未配置'
+                        }
+                      />
+                    </div>
+                    <div className="settings-row">
+                      <div className="settings-row-info">
+                        <Zap className="h-4 w-4 text-[var(--text-2)]" />
+                        <span>COMSOL 仿真算力</span>
+                      </div>
+                      <Badge
+                        variant={
+                          capabilities?.solver_configured
+                            ? capabilities.solver_mode === 'relay' &&
+                              (capabilities.compute_nodes_online ?? 0) === 0
+                              ? 'warning'
+                              : 'success'
+                            : 'neutral'
+                        }
+                        label={
+                          !capabilities?.solver_configured
+                            ? '未配置'
+                            : capabilities.solver_mode === 'relay'
+                            ? (capabilities.compute_nodes_online ?? 0) > 0
+                              ? `在线 (${capabilities.compute_nodes_online} 节点)`
+                              : '等待算力节点上线'
+                            : capabilities.solver_mode || '已就绪'
+                        }
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="settings-section-title">身份认证</h3>
+                  <div className="settings-card">
+                    <div style={{ marginBottom: 14 }}>
+                      <SegmentedControl
+                        value={authModeTab}
+                        onChange={(v) => onChangeAuthModeTab(v as 'code' | 'token')}
+                        label="认证方式"
+                        size="sm"
+                        layout="fill"
+                      >
+                        <SegmentedControlItem value="code" label="登录码登录" />
+                        <SegmentedControlItem value="token" label="Bearer Token" />
+                      </SegmentedControl>
+                    </div>
+
+                    {authModeTab === 'code' ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {loginCodeEnabled === false && (
+                          <Banner
+                            status="warning"
+                            container="card"
+                            title="未启用登录码"
+                            description="请切换至 Bearer Token 或在后端配置 FLOWCHIP_LOGIN_CODE。"
+                          />
+                        )}
+                        <div className="form-field">
+                          <label>登录码</label>
+                          <div className="input" style={{ height: 38 }}>
+                            <input
+                              type="password"
+                              value={loginCodeInput}
+                              onChange={(e) => onChangeLoginCodeInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !authBusy) {
+                                  e.preventDefault();
+                                  onLoginWithCode();
+                                }
+                              }}
+                              placeholder="输入后端登录码…"
+                            />
+                          </div>
+                        </div>
+                        {authError && (
+                          <Banner status="error" container="card" title="登录失败" description={authError} />
+                        )}
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            isLoading={authBusy}
+                            icon={<Check className="h-3.5 w-3.5" />}
+                            label="登录并连接"
+                            onClick={onLoginWithCode}
+                          />
+                          {hasAuthToken && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<LogOut className="h-3.5 w-3.5" />}
+                              label="退出登录"
+                              onClick={onLogout}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        <div className="form-field">
+                          <label>Bearer Token</label>
+                          <div className="input" style={{ height: 38 }}>
+                            <input
+                              type="password"
+                              value={tokenInput}
+                              onChange={(e) => onChangeTokenInput(e.target.value)}
+                              placeholder="输入访问令牌…"
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            icon={<Check className="h-3.5 w-3.5" />}
+                            label="保存令牌"
+                            onClick={onSaveToken}
+                          />
+                          {hasAuthToken && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon={<LogOut className="h-3.5 w-3.5" />}
+                              label="退出登录"
+                              onClick={onLogout}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            )}
           </div>
         </div>
-
-        {/* Appearance Tab */}
-        {activeTab === 'appearance' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 28, maxWidth: 820 }}>
-            <div>
-              <h2 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 600 }}>外观模式</h2>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 14 }}>
-                {(
-                  [
-                    { id: 'system', label: '跟随系统' },
-                    { id: 'light', label: '浅色' },
-                    { id: 'dark', label: '深色' },
-                  ] as const
-                ).map((opt) => {
-                  const selected = colorScheme === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onChangeColorScheme(opt.id)}
-                      style={{
-                        padding: 10,
-                        borderRadius: 12,
-                        border: selected ? '2px solid var(--accent)' : '1px solid var(--border-strong)',
-                        background: 'var(--surface)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <SchemeWireframe variant={opt.id} />
-                      <span
-                        style={{
-                          fontSize: 13,
-                          fontWeight: selected ? 600 : 500,
-                          color: selected ? 'var(--text)' : 'var(--text-2)',
-                        }}
-                      >
-                        {opt.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <h2 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 600 }}>主题配色</h2>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-                {THEME_CARDS.map((t) => {
-                  const isSelected = colorTheme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => onChangeColorTheme(t.id)}
-                      style={{
-                        padding: '18px 16px 14px',
-                        borderRadius: 12,
-                        border: isSelected ? '2px solid var(--accent)' : '1px solid var(--border-strong)',
-                        background: 'var(--surface)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 14,
-                        textAlign: 'left',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 18 }}>
-                        <span
-                          style={{
-                            position: 'relative',
-                            width: 48,
-                            height: 48,
-                            borderRadius: '50%',
-                            background: t.lightOrb,
-                            boxShadow:
-                              isSelected && resolvedTheme === 'light'
-                                ? '0 0 0 3px var(--surface), 0 0 0 5px var(--accent)'
-                                : 'inset 0 0 0 1px rgba(0,0,0,0.08)',
-                          }}
-                        >
-                          {isSelected && resolvedTheme === 'light' && (
-                            <span
-                              style={{
-                                position: 'absolute',
-                                right: -3,
-                                bottom: -3,
-                                width: 18,
-                                height: 18,
-                                borderRadius: '50%',
-                                background: 'var(--surface)',
-                                border: '1px solid var(--border-strong)',
-                                display: 'grid',
-                                placeItems: 'center',
-                                color: 'var(--accent)',
-                              }}
-                            >
-                              <Sun className="h-3 w-3" />
-                            </span>
-                          )}
-                        </span>
-                        <span
-                          style={{
-                            position: 'relative',
-                            width: 48,
-                            height: 48,
-                            borderRadius: '50%',
-                            background: t.darkOrb,
-                            boxShadow:
-                              isSelected && resolvedTheme === 'dark'
-                                ? '0 0 0 3px var(--surface), 0 0 0 5px var(--accent)'
-                                : 'inset 0 0 0 1px rgba(255,255,255,0.12)',
-                          }}
-                        >
-                          {isSelected && resolvedTheme === 'dark' && (
-                            <span
-                              style={{
-                                position: 'absolute',
-                                right: -3,
-                                bottom: -3,
-                                width: 18,
-                                height: 18,
-                                borderRadius: '50%',
-                                background: 'var(--surface)',
-                                border: '1px solid var(--border-strong)',
-                                display: 'grid',
-                                placeItems: 'center',
-                                color: 'var(--accent)',
-                              }}
-                            >
-                              <Moon className="h-3 w-3" />
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 13.5, fontWeight: isSelected ? 600 : 500, color: 'var(--text)' }}>
-                          {t.name}
-                        </span>
-                        {isSelected && <Check className="h-4 w-4 text-[var(--accent)]" />}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Models Tab */}
-        {activeTab === 'models' && (
-          <div style={{ margin: '-12px -28px 0' }}>
-            <ModelSettingsPage
-              providers={modelProviders}
-              configs={modelConfigs}
-              loading={modelConfigsLoading}
-              apiHealthy={apiHealthy}
-              hasAuthToken={hasAuthToken}
-              onRefresh={onRefreshModels}
-              onOpenAuthModal={() => onChangeTab('connection')}
-              onShowToast={onShowToast}
-            />
-          </div>
-        )}
-
-        {/* Connection & Auth Tab */}
-        {activeTab === 'connection' && (
-          <div style={{ maxWidth: 560, display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <Card padding={5} elevation="low" className="rounded-xl">
-              <div className="flex flex-col gap-4">
-                <SegmentedControl
-                  value={authModeTab}
-                  onChange={(v) => onChangeAuthModeTab(v as 'code' | 'token')}
-                  label="认证方式"
-                  size="sm"
-                  layout="fill"
-                >
-                  <SegmentedControlItem value="code" label="登录码快速登录" />
-                  <SegmentedControlItem value="token" label="Bearer Token（高级）" />
-                </SegmentedControl>
-
-                {authModeTab === 'code' ? (
-                  <div className="flex flex-col gap-3">
-                    {loginCodeEnabled === false && (
-                      <Banner
-                        status="warning"
-                        container="card"
-                        title="未检测到登录码配置"
-                        description="当前后端未启用 FLOWCHIP_LOGIN_CODE，请切换到 Bearer Token。"
-                      />
-                    )}
-                    <div>
-                      <div className="form-group-title">后端登录码</div>
-                      <label className="input" style={{ height: 38 }}>
-                        <input
-                          type="password"
-                          value={loginCodeInput}
-                          onChange={(e) => onChangeLoginCodeInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !authBusy) {
-                              e.preventDefault();
-                              onLoginWithCode();
-                            }
-                          }}
-                          placeholder="输入后端设置的登录码…"
-                        />
-                      </label>
-                    </div>
-                    {authError && (
-                      <Banner status="error" container="card" title="登录失败" description={authError} />
-                    )}
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <Button
-                        variant="primary"
-                        size="md"
-                        isLoading={authBusy}
-                        icon={<Check className="h-4 w-4" />}
-                        label="登录并连接"
-                        onClick={onLoginWithCode}
-                      />
-                      {hasAuthToken && (
-                        <Button
-                          variant="secondary"
-                          size="md"
-                          icon={<LogOut className="h-4 w-4" />}
-                          label="退出登录"
-                          onClick={onLogout}
-                        />
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <div>
-                      <div className="form-group-title">服务访问令牌 (Bearer Token)</div>
-                      <label className="input" style={{ height: 38 }}>
-                        <input
-                          type="password"
-                          value={tokenInput}
-                          onChange={(e) => onChangeTokenInput(e.target.value)}
-                          placeholder="输入至少 24 字符的 FLOWCHIP_TOKENS 访问令牌…"
-                        />
-                      </label>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <Button
-                        variant="primary"
-                        size="md"
-                        icon={<Check className="h-4 w-4" />}
-                        label="保存令牌"
-                        onClick={onSaveToken}
-                      />
-                      {hasAuthToken && (
-                        <Button
-                          variant="secondary"
-                          size="md"
-                          icon={<LogOut className="h-4 w-4" />}
-                          label="退出登录"
-                          onClick={onLogout}
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </Card>
-
-            <Card variant="muted" padding={4} className="rounded-xl">
-              <div className="form-group-title mb-2">服务状态</div>
-              <div className="flex flex-wrap gap-2">
-                <Badge
-                  variant={apiHealthy ? 'success' : 'warning'}
-                  label={`后端: ${apiHealthy ? '在线' : '未连接'}`}
-                />
-                <Badge
-                  variant={capabilities?.model_configured ? 'success' : 'warning'}
-                  label={`模型: ${
-                    capabilities?.active_model
-                      ? capabilities.active_model.model
-                      : capabilities?.model_configured
-                      ? '已配置'
-                      : '未配置'
-                  }`}
-                />
-                <Badge
-                  variant={
-                    capabilities?.solver_configured
-                      ? capabilities.solver_mode === 'relay' &&
-                        (capabilities.compute_nodes_online ?? 0) === 0
-                        ? 'warning'
-                        : 'success'
-                      : 'neutral'
-                  }
-                  label={`COMSOL: ${
-                    !capabilities?.solver_configured
-                      ? '未配置'
-                      : capabilities.solver_mode === 'relay'
-                      ? (capabilities.compute_nodes_online ?? 0) > 0
-                        ? `在线 (${capabilities.compute_nodes_online} 节点)`
-                        : '等待节点上线'
-                      : capabilities.solver_mode || '已就绪'
-                  }`}
-                />
-              </div>
-            </Card>
-          </div>
-        )}
       </div>
     </div>
   );
