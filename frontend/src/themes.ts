@@ -497,8 +497,8 @@ export function applyAppearanceToDOM(
   const root = document.documentElement;
   root.dataset.theme = resolvedTheme;
   root.dataset.colorTheme = preset.id;
-  document.body.dataset.theme = resolvedTheme;
-  document.body.dataset.colorTheme = preset.id;
+  delete document.body.dataset.theme;
+  delete document.body.dataset.colorTheme;
 
   const vars: Record<string, string> = {
     '--bg': p.bg,
