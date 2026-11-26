@@ -22,6 +22,8 @@ import {
   PanelRight,
   Download,
   Maximize2,
+  Minimize2,
+  Settings,
   SquarePen,
   Trash2,
   KeyRound,
@@ -87,7 +89,12 @@ import {
 } from './api';
 import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
-import { ModelSettingsPage } from './components/ModelSettingsPage';
+import {
+  SettingsPage,
+  type ColorSchemePref,
+  type ColorThemeId,
+  type SettingsTab,
+} from './components/SettingsPage';
 import {
   Composer,
   FileRow,
@@ -1087,24 +1094,129 @@ function designToParamRows(design: Design, isAiProposal = true): ParamRow[] {
 }
 
 export const App: React.FC = () => {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const saved = localStorage.getItem('fc-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const [colorScheme, setColorScheme] = useState<ColorSchemePref>(() => {
+    const saved = localStorage.getItem('fc-color-scheme') || localStorage.getItem('fc-theme');
+    if (saved === 'system' || saved === 'light' || saved === 'dark') return saved;
+    return 'system';
   });
+  const [colorTheme, setColorTheme] = useState<ColorThemeId>(() => {
+    const saved = localStorage.getItem('fc-color-theme');
+    if (
+      saved === 'default' ||
+      saved === 'ocean' ||
+      saved === 'grove' ||
+      saved === 'ember' ||
+      saved === 'iris' ||
+      saved === 'rose'
+    ) {
+      return saved;
+    }
+    return 'default';
+  });
+  const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(() =>
+    window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemTheme(e.matches ? 'dark' : 'light');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const theme: 'light' | 'dark' = colorScheme === 'system' ? systemTheme : colorScheme;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.body.dataset.theme = theme;
+    document.documentElement.dataset.colorTheme = colorTheme;
+    document.body.dataset.colorTheme = colorTheme;
+    localStorage.setItem('fc-color-scheme', colorScheme);
+    localStorage.setItem('fc-color-theme', colorTheme);
     localStorage.setItem('fc-theme', theme);
-  }, [theme]);
+  }, [theme, colorScheme, colorTheme]);
 
-  const [view, setView] = useState<'home' | 'workspace' | 'models'>(() =>
+  const [view, setView] = useState<'home' | 'workspace' | 'settings'>(() =>
     window.location.hash === '#workspace'
       ? 'workspace'
-      : window.location.hash === '#models'
-      ? 'models'
+      : window.location.hash === '#models' || window.location.hash === '#settings'
+      ? 'settings'
       : 'home'
+  );
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(() =>
+    window.location.hash === '#models' ? 'models' : 'appearance'
+  );
+  const [panelWidthPct, setPanelWidthPct] = useState<number>(() => {
+    const v = Number(localStorage.getItem('fc-panel-width-pct'));
+    return Number.isFinite(v) && v >= 26 && v <= 76 ? v : 46;
+  });
+  const [simCanvasHeight, setSimCanvasHeight] = useState<number>(() => {
+    const v = Number(localStorage.getItem('fc-sim-canvas-h'));
+    return Number.isFinite(v) && v >= 200 && v <= 760 ? v : 340;
+  });
+  const [resizingWorkspace, setResizingWorkspace] = useState(false);
+  const [resizingSim, setResizingSim] = useState(false);
+  const workspaceRef = useRef<HTMLElement | null>(null);
+  const projectChatCacheRef = useRef<
+    Record<
+      string,
+      {
+        runs: { id: string; message: string; answer: string | null; status: string; version_id?: string | null; created_at: string }[];
+        snap: RunSnapshot | null;
+        versions: VersionRecord[];
+      }
+    >
+  >({});
+
+  const startWorkspaceResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const el = workspaceRef.current;
+    if (!el) return;
+    setResizingWorkspace(true);
+    const rect = el.getBoundingClientRect();
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev: MouseEvent) => {
+      const rightPx = rect.right - ev.clientX;
+      const pct = Math.max(26, Math.min(76, (rightPx / rect.width) * 100));
+      setPanelWidthPct(pct);
+      localStorage.setItem('fc-panel-width-pct', String(Math.round(pct)));
+    };
+    const onUp = () => {
+      setResizingWorkspace(false);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, []);
+
+  const startSimVerticalResize = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      setResizingSim(true);
+      const startY = e.clientY;
+      const startH = simCanvasHeight;
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'row-resize';
+      const onMove = (ev: MouseEvent) => {
+        const nextH = Math.max(200, Math.min(760, startH + (ev.clientY - startY)));
+        setSimCanvasHeight(nextH);
+        localStorage.setItem('fc-sim-canvas-h', String(Math.round(nextH)));
+      };
+      const onUp = () => {
+        setResizingSim(false);
+        document.body.style.userSelect = '';
+        document.body.style.cursor = '';
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [simCanvasHeight]
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -1801,7 +1913,6 @@ export const App: React.FC = () => {
   const handleSelectProject = async (proj: ProjectSummary) => {
     clearWorkspace();
     const seq = projectSwitchSeqRef.current;
-    setProjectSwitching(true);
     activeProjectIdRef.current = proj.id;
     setActiveProjectId(proj.id);
     setActiveProjectName(proj.name);
@@ -1810,35 +1921,62 @@ export const App: React.FC = () => {
     setMobilePane('chat');
     setView('workspace');
 
+    // Immediately restore cached chat if available for zero-latency switch
+    const cached = projectChatCacheRef.current[proj.id];
+    if (cached) {
+      setProjectRuns(cached.runs);
+      setProjectVersions(cached.versions);
+      if (cached.versions.length > 0) setFormDesign(cached.versions[0].parameters);
+      if (cached.snap) setLiveRun(cached.snap);
+    }
+
+    // Decouple right-panel loading from chat loading
+    setProjectSwitching(true);
+
+    // 1. Load chat conversation first so the chat pane switches immediately
+    let latestSnap: RunSnapshot | null = null;
+    let runsList: { id: string; message: string; answer: string | null; status: string; version_id?: string | null; created_at: string }[] = [];
     try {
-      const [vers, runsList] = await Promise.all([
-        fetchProjectVersions(proj.id),
-        fetchProjectRuns(proj.id),
-      ]);
+      runsList = await fetchProjectRuns(proj.id);
       if (seq !== projectSwitchSeqRef.current) return;
-      setProjectVersions(vers);
       setProjectRuns(runsList);
-      if (vers.length > 0) {
-        setFormDesign(vers[0].parameters);
-      }
       if (runsList.length > 0) {
-        const snap = await fetchRunSnapshot(runsList[0].id);
+        latestSnap = await fetchRunSnapshot(runsList[0].id);
         if (seq !== projectSwitchSeqRef.current) return;
-        if (snap.job_id) {
-          await syncJobAndProject(snap.job_id, proj.id, false);
-          if (seq !== projectSwitchSeqRef.current) return;
-        }
-        attachRunSSE(snap);
+        // Render chat immediately without waiting for heavy right-panel artifacts
+        attachRunSSE(latestSnap);
       }
     } catch {
       if (seq === projectSwitchSeqRef.current) {
-        showToast('加载项目记录失败');
-      }
-    } finally {
-      if (seq === projectSwitchSeqRef.current) {
-        setProjectSwitching(false);
+        showToast('加载对话记录失败');
       }
     }
+
+    // 2. Load right-panel versions & simulation artifacts asynchronously in the background
+    void (async () => {
+      try {
+        const vers = await fetchProjectVersions(proj.id);
+        if (seq !== projectSwitchSeqRef.current) return;
+        setProjectVersions(vers);
+        if (vers.length > 0) {
+          setFormDesign(vers[0].parameters);
+        }
+        projectChatCacheRef.current[proj.id] = {
+          runs: runsList,
+          snap: latestSnap,
+          versions: vers,
+        };
+        if (latestSnap?.job_id) {
+          await syncJobAndProject(latestSnap.job_id, proj.id, false);
+        }
+      } catch {
+        // non-fatal background panel load
+      } finally {
+        if (seq === projectSwitchSeqRef.current) {
+          setProjectSwitching(false);
+        }
+      }
+    })();
   };
 
   const handleDeleteProject = async (proj: ProjectSummary) => {
@@ -1875,7 +2013,8 @@ export const App: React.FC = () => {
     if (apiHealthy && getAuthToken()) {
       if (capabilities && !capabilities.model_configured) {
         showToast('尚未配置大模型 API，请先在「模型与 API 接入」中配置或使用参数化建模');
-        setView('models');
+        setSettingsTab('models');
+        setView('settings');
         return;
       }
       setActionBusy(true);
@@ -1931,7 +2070,8 @@ export const App: React.FC = () => {
       } catch (err) {
         if (err instanceof ApiError && err.detail.includes('MODEL_NOT_CONFIGURED')) {
           showToast('模型未配置 (MODEL_NOT_CONFIGURED)，请先配置大模型 API');
-          setView('models');
+          setSettingsTab('models');
+        setView('settings');
         } else {
           showToast(err instanceof Error ? err.message : '请求失败');
         }
@@ -3476,34 +3616,12 @@ export const App: React.FC = () => {
           >
             <LayoutGrid className="icon" />
             结构模板库
-            <span className="count">{5 + STANDARD_CHIP_TEMPLATES.length} 已就绪</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${view === 'models' ? 'active' : ''}`}
-            onClick={() => {
-              setMobileSidebarOpen(false);
-              setView('models');
-              void refreshModelConfigs();
-            }}
-          >
-            <Cpu className="icon" />
-            模型与 API 接入
-            <span className="count">
-              {modelConfigs.length > 0
-                ? `${modelConfigs.length} 个`
-                : capabilities?.active_model
-                ? capabilities.active_model.model
-                : capabilities?.model_configured
-                ? '后端预设'
-                : '未配置'}
-            </span>
+            <span className="count">{5 + STANDARD_CHIP_TEMPLATES.length}</span>
           </button>
         </nav>
 
         <div className="section-label">
-          <span>{projects.length > 0 ? '云端项目' : '最近'}</span>
-          {apiHealthy && <Badge variant="success" label="API 在线" />}
+          <span>{projects.length > 0 ? '项目列表' : '最近'}</span>
         </div>
         <div className="history scroll">
           {projects.length > 0
@@ -3545,42 +3663,16 @@ export const App: React.FC = () => {
         <div className="sidebar-foot">
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            style={{ width: '100%', justifyContent: 'space-between' }}
+            className={`sidebar-settings-btn ${view === 'settings' ? 'active' : ''}`}
             onClick={() => {
-              setAuthError(null);
-              setShowAuthModal(true);
+              setMobileSidebarOpen(false);
+              setView('settings');
+              void refreshModelConfigs();
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <KeyRound className="icon icon-sm" />
-              {apiHealthy && capabilities ? '已连接后端' : getAuthToken() ? '检查后端连接' : '登录码快速登录'}
-            </span>
-            <StatusDot
-              variant={apiHealthy && capabilities ? 'success' : apiHealthy ? 'warning' : 'neutral'}
-              label={apiHealthy && capabilities ? '后端已连接' : apiHealthy ? '待认证' : '未连接'}
-            />
+            <Settings className="icon" />
+            <span>设置</span>
           </button>
-          <div className="user">
-            <span className="avatar">用</span>
-            <div className="user-meta">
-              <div className="user-name">当前用户</div>
-              <div className="user-plan">
-                {apiHealthy && capabilities
-                  ? capabilities.model_configured
-                    ? '后端与大模型已连接'
-                    : '已连接后端 (未配模型)'
-                  : '点击上方输入登录码'}
-              </div>
-            </div>
-            <IconButton
-              variant="ghost"
-              size="sm"
-              label="切换浅色/深色主题"
-              icon={theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            />
-          </div>
         </div>
       </aside>
 
@@ -3663,7 +3755,10 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="cursor-pointer border-0 bg-transparent p-0"
-                    onClick={() => setView('models')}
+                    onClick={() => {
+                      setSettingsTab('models');
+                      setView('settings');
+                    }}
                     title="点击前往配置大模型 API"
                   >
                     <Badge variant="warning" label="LLM 未配置 · 点击接入" />
@@ -3684,7 +3779,10 @@ export const App: React.FC = () => {
                 modelConfigs={modelConfigs}
                 selectedModelConfigId={selectedModelConfigId}
                 onSelectModelConfig={setSelectedModelConfigId}
-                onOpenModelSettings={() => setView('models')}
+                onOpenModelSettings={() => {
+                  setSettingsTab('models');
+                  setView('settings');
+                }}
                 autoFocus
                 placeholder="例如：设计一个 3 入口鞘流聚焦芯片，通道宽 100 μm、高 50 μm，主入口圆孔 500 μm，出口圆孔 800 μm…"
               />
@@ -3730,20 +3828,57 @@ export const App: React.FC = () => {
                   </button>
                 ))}
               </div>
-
-              <div className="home-foot">仿真需要已配置的求解器，结果通过验证后显示。</div>
             </div>
           </section>
-        ) : view === 'models' ? (
-          <ModelSettingsPage
-            providers={modelProviders}
-            configs={modelConfigs}
-            loading={modelConfigsLoading}
+        ) : view === 'settings' ? (
+          <SettingsPage
+            activeTab={settingsTab}
+            onChangeTab={(tab) => {
+              setSettingsTab(tab);
+              if (tab === 'models') void refreshModelConfigs();
+            }}
+            colorScheme={colorScheme}
+            resolvedTheme={theme}
+            onChangeColorScheme={setColorScheme}
+            colorTheme={colorTheme}
+            onChangeColorTheme={setColorTheme}
+            modelProviders={modelProviders}
+            modelConfigs={modelConfigs}
+            modelConfigsLoading={modelConfigsLoading}
+            onRefreshModels={refreshModelConfigs}
+            onShowToast={showToast}
+            authModeTab={authModeTab}
+            onChangeAuthModeTab={(v) => {
+              setAuthModeTab(v);
+              setAuthError(null);
+            }}
+            loginCodeEnabled={loginCodeEnabled}
+            loginCodeInput={loginCodeInput}
+            onChangeLoginCodeInput={(v) => {
+              setLoginCodeInput(v);
+              setAuthError(null);
+            }}
+            tokenInput={tokenInput}
+            onChangeTokenInput={setTokenInput}
+            authBusy={authBusy}
+            authError={authError}
             apiHealthy={apiHealthy}
             hasAuthToken={Boolean(getAuthToken())}
-            onRefresh={refreshModelConfigs}
-            onOpenAuthModal={() => setShowAuthModal(true)}
-            onShowToast={showToast}
+            capabilities={capabilities}
+            onLoginWithCode={() => void handleLoginWithCode()}
+            onSaveToken={() => {
+              setAuthToken(tokenInput);
+              void probeBackend();
+              showToast('已保存访问令牌');
+            }}
+            onLogout={() => {
+              void logoutSession();
+              setAuthToken('');
+              setTokenInput('');
+              setLoginCodeInput('');
+              setCapabilities(null);
+              showToast('已退出登录');
+            }}
           />
         ) : (
           <>
@@ -3771,6 +3906,8 @@ export const App: React.FC = () => {
               </button>
             </div>
             <section
+              ref={workspaceRef}
+              style={{ '--panel-w': `${panelWidthPct}%` } as React.CSSProperties}
               className={`workspace ${panelHidden ? 'panel-hidden' : ''} ${
                 panelFullscreen ? 'panel-fullscreen' : ''
               } mobile-show-${mobilePane}`}
@@ -3802,7 +3939,17 @@ export const App: React.FC = () => {
               modelConfigs={modelConfigs}
               selectedModelConfigId={selectedModelConfigId}
               onSelectModelConfig={setSelectedModelConfigId}
-              onOpenModelSettings={() => setView('models')}
+              onOpenModelSettings={() => {
+                setSettingsTab('models');
+                setView('settings');
+                void refreshModelConfigs();
+              }}
+            />
+
+            <div
+              className={`workspace-resizer ${resizingWorkspace ? 'dragging' : ''}`}
+              onMouseDown={startWorkspaceResize}
+              title="拖动调整对话与工作台宽度"
             />
 
             <aside className="panel">
@@ -3899,8 +4046,8 @@ export const App: React.FC = () => {
                   <IconButton
                     variant="ghost"
                     size="sm"
-                    label="全屏/还原产物面板"
-                    icon={<Maximize2 className="h-4 w-4" />}
+                    label={panelFullscreen ? '还原工作台' : '全屏展开工作台'}
+                    icon={panelFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                     onClick={() => setPanelFullscreen((f) => !f)}
                   />
                 </div>
@@ -3959,7 +4106,8 @@ export const App: React.FC = () => {
                 )}
 
                 {activeTab === 'sim' && (
-                  <div className="pane scroll">
+                  <div className="pane">
+                    <div className="sim-canvas-wrap" style={{ height: simCanvasHeight }}>
                     {projectSwitching ? (
                       <div className="canvas canvas-loading">
                         <div className="canvas-loading-card">
@@ -4002,6 +4150,15 @@ export const App: React.FC = () => {
                         onSwitchTo3D={simField3D ? () => setSimViewMode('3d') : undefined}
                       />
                     )}
+                    </div>
+
+                    <div
+                      className={`sim-v-resizer ${resizingSim ? 'dragging' : ''}`}
+                      onMouseDown={startSimVerticalResize}
+                      title="拖动调整仿真画布与下方选项高度"
+                    />
+
+                    <div className="sim-bottom-scroll scroll">
 
                     <div className="pane-section">
                       <div className="pane-section-title">
@@ -4198,18 +4355,16 @@ export const App: React.FC = () => {
                           <span className="sim-control-hint">
                             {liveRun?.status === 'engineering'
                               ? isSimStageActive
-                                ? `正在执行 ${versionLabel} 对应的 COMSOL ${
+                                ? `正在执行 COMSOL ${
                                     activeRunDesign?.simulation?.dimension ||
                                     formDesign.simulation?.dimension ||
                                     '2D'
-                                  } 层流求解…`
-                                : `正在执行 ${versionLabel} 的 CAD 几何生成…`
-                              : !formDesign.simulation
-                              ? `当前配置为「仅生成 CAD（否）」；点击右侧按钮将启用并提交 COMSOL 2D 仿真。`
+                                  } 求解…`
+                                : '正在生成 CAD 几何…'
                               : capabilities?.solver_mode === 'relay' &&
                                 (capabilities.compute_nodes_online ?? 0) === 0
-                              ? '当前无在线算力节点，提交后将排队等待 COMSOL 电脑接单。'
-                              : `参考版本 ${versionLabel}：若几何未变更将复用已有 CAD 产物，修改几何则会重新生成 CAD。`}
+                              ? '无在线算力节点，提交后将排队等待接单'
+                              : ''}
                           </span>
                           <Button
                             variant="primary"
@@ -4232,6 +4387,7 @@ export const App: React.FC = () => {
                           />
                         </div>
                       </div>
+                    </div>
                     </div>
                   </div>
                 )}
@@ -4866,7 +5022,8 @@ export const App: React.FC = () => {
         }}
         onOpenModels={() => {
           setShowAuthModal(false);
-          setView('models');
+          setSettingsTab('models');
+        setView('settings');
         }}
       />
 

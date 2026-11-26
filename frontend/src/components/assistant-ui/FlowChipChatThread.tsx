@@ -777,9 +777,6 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
 
           <div className="shrink-0 px-4 pt-1 pb-3.5 sm:px-6">
             <ThreadComposer />
-            <div className="disclaimer">
-              AI 建议须经仿真验证。物理参数来源可在“参数”面板中追溯。
-            </div>
           </div>
         </ThreadPrimitive.Root>
       </AssistantRuntimeProvider>
