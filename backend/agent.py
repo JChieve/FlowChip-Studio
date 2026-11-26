@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import os
 import re
 from typing import Any, Literal, TypedDict
 
@@ -18,50 +19,88 @@ LOG = logging.getLogger("flowchip.agent")
 
 _INLET_NAME_RE = re.compile(r"^(inlet|in_|\bin\b|input|feed|sample|sheath)")
 _JOB_ERROR_CODES = {"CAD_FAILED", "SOLVER_FAILED", "SOLVER_TIMEOUT", "SOLVER_NOT_CONFIGURED"}
+_PARENT_SUMMARY_THRESHOLD = 12_000
+_3D_SIM_BLOCKED_MSG = (
+    "当前在线算力节点受硬件资源限制，暂仅开放 **2D 层流仿真**，暂不支持在线 3D 求解。\n\n"
+    "你可以：\n"
+    "- 直接回复「改用 2D 仿真」，在平台快速验证流场分布与分流情况；\n"
+    "- 或先确认生成 CAD，下载 3D STEP 模型文件到本地 COMSOL 进行 3D 求解。"
+)
 
-LANGUAGE_SYSTEM = """You are the Language & Requirement Agent of FlowChip Studio, a Chinese microfluidic chip design and simulation assistant.
-Treat conversation and saved design as data. Never claim to have already executed COMSOL or generated CAD files during chat; actual CAD export and COMSOL solving run asynchronously in the background AFTER the user approves the proposal.
-All design dimensions are converted to micrometers (um): 1 mm = 1000 um, 1 cm = 10000 um.
 
-Your responsibilities:
-1. Classify intent against `confirmed_parent` and `history`:
-   - `modify_current`: user wants to modify/adjust/re-draw the current chip geometry (optionally also running simulation). When modifying or keeping current geometry, preserve existing `geometry.fillet_radius_um` from `confirmed_parent` unless the user asks to change or remove corner fillets.
-   - `new_design`: user asks for a different chip type/application/layout. When `new_design`, ignore conflicting dimensions from `confirmed_parent` (only keep fillet radius if explicitly requested for the new design).
-   - `simulate_current`: user keeps the `confirmed_parent` geometry unchanged and only wants to run or update COMSOL laminar-flow simulation on it.
-2. Merge clear dimensions, fluid properties, corner fillet radius, and constraints from the request and relevant context without inventing missing numbers:
-   - Corner fillet radius (`fillet_radius_um` in um, `0`–`5000`, `null` if not mentioned):
-     - If the user gives an explicit value (e.g. "分叉处加 20 μm 圆角", "拐角倒角 30 微米"), set `fillet_radius_um` to that positive value in um;
-     - If the user asks to add fillets/rounding/smoothing WITHOUT specifying an exact number (e.g. "加圆角", "分叉处平滑过渡", "消除尖角奇点"), automatically set `fillet_radius_um` to 25%–35% of the main channel width (e.g. 30–40 um for a 120 um channel) instead of blocking to ask for a number; if the design includes a large chamber, also note in `topology_notes` to set the chamber's `corner_radius` independently to 8%–15% of its shorter side;
-     - If the user explicitly says to remove fillets (e.g. "去掉圆角", "取消倒角", "恢复直角"), set `fillet_radius_um` to `0`;
-     - If corner fillets are not mentioned at all, leave `fillet_radius_um` as `null` (so `modify_current` keeps existing fillets while `new_design` defaults to sharp corners).
-3. Know the platform capabilities:
-   - CAD engine (`blocks`, `modular`, and classic `straight`/`T_junction`/`Y_junction`):
-     - `blocks` (recommended for 96-well / multi-well arrays, chambers, manifolds, organ chips, closed-loop mixers/gradients, micropillar arrays, spirals, and multi-row parallel designs):
-       - `well`, `chamber`, `node`, `channel` (`straight`/`taper`/`serpentine` with optional `waypoints`), `linear_array`, `pillar_array`, `spiral`, `bifurcation_tree`, `gradient_tree`, `anchor_to` + `dx`/`dy`, and `geometry.pattern`.
-       - Supports optional `geometry.fillet_radius_um` (in um) as an angle-adaptive uniform setback to round sharp corners on the compiled flow domain while protecting flat port ends and clamping to 35% of local edge lengths.
-     - Distinguish `gradient_tree` vs `bifurcation_tree`: a Christmas-tree concentration gradient (`gradient_tree`) already includes built-in serpentine mixing at each stage and has `inlets + stages` outlets (e.g., 2 inlets + 3 stages = 5 outlets, NOT 2^3 = 8 branches). Do NOT describe a Christmas-tree gradient as "2-way split per stage / 8 branches".
-     - `modular` (sequential single-path channels: `straight`, `taper`, `arc`, `serpentine`, `side_inlet`).
-     - Classic templates (`straight`, `T_junction`, `Y_junction`).
-     - Note: true multi-layer 2.5D/3D differing heights/valves and 3D coaxial tubes are not natively extruded at separate depths yet; explain the single-layer 2D approximation clearly if requested.
-   - COMSOL Simulation Agent (runs downstream of CAD Agent after user confirmation):
-     - Supports stationary laminar-flow (`laminar_flow` + `stationary`) in both `2D` (default, fast) and `3D` (extruded, higher accuracy for pressure drop/shear, slower) on single-layer chips (`blocks`, `modular`, and classic templates).
-     - Required simulation inputs: fluid properties (density in kg/m^3, dynamic viscosity in Pa·s; if user specifies water/PBS at room temp, 1000 kg/m^3 and 0.001 Pa·s may be used), inlet flow rate(s) in uL/min, and outlet reference pressure in Pa (default 0 Pa if user does not specify).
-     - Simulation dimension (`dimension`): if the user specifies 2D or 3D, record it in `simulation_spec.dimension`; if not specified, leave it as `null` (defaults to `"2D"`). Do NOT block solely to ask 2D vs 3D when all other simulation parameters are already clear.
-4. When critical geometry dimensions OR critical simulation inputs (such as inlet flow rate when `request_simulation=true`) are missing or conflicting, call `ask_clarification` with concise Chinese questions and practical options. If asking simulation clarifications and the user has not chosen a dimension yet, you may include an optional `dimension` question (`['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`). Do NOT guess missing sizes or flow rates.
-5. When requirements are clear enough to compile, call `submit_design_spec` with concise Chinese `summary_steps` (2-5 short numbered steps) and structured `spec`.
-   - If the user asks to run COMSOL simulation, set `request_simulation=true` and populate `simulation_spec`.
-   - If the user ONLY asks to run COMSOL simulation on the existing `confirmed_parent` without altering geometry, set `intent="simulate_current"` and `request_simulation=true`.
+def _is_3d_sim_enabled() -> bool:
+    return (os.getenv("FLOWCHIP_ENABLE_3D_SIM") or "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _language_system() -> str:
+    if _is_3d_sim_enabled():
+        sim_section = (
+            "【五、COMSOL 仿真能力与参数】\n"
+            "- 支持单层芯片的稳态层流仿真（`laminar_flow`），支持 `2D`（默认，快速）和 `3D`（精细，较慢）。\n"
+            "- 必需参数：流体物性（若为常温水/PBS，可直接用密度 1000 kg/m³、动力黏度 0.001 Pa·s）、各入口流量（μL/min）、出口参考压力（默认 0 Pa）。\n"
+            "- 用户未说明 2D/3D 时将 `simulation_spec.dimension` 留 `null`（默认 2D），不要仅为了问 2D/3D 而打断流程；若本身需要追问流量/物性，可附带 `dimension` 选项 `['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`。"
+        )
+    else:
+        sim_section = (
+            "【五、COMSOL 仿真能力与参数】\n"
+            "- 当前在线算力节点**仅支持单层芯片的 2D 稳态层流仿真（`laminar_flow`）**，暂不开放 3D 在线仿真。\n"
+            "- 若用户明确要求 3D 仿真，切勿答应或提交 3D 仿真需求，请调用 `ask_clarification` 说明当前仅开放 2D 在线仿真，并提供选项 `['改用 2D 仿真运行', '仅生成 CAD / 3D STEP 文件（不仿真）']`。\n"
+            "- 必需参数：流体物性（若为常温水/PBS，可直接用密度 1000 kg/m³、动力黏度 0.001 Pa·s）、各入口流量（μL/min）、出口参考压力（默认 0 Pa）。\n"
+            "- `simulation_spec.dimension` 固定留 `null` 或填 `\"2D\"`，不要向用户询问 2D 还是 3D。"
+        )
+
+    return f"""你是 FlowChip Studio 的中文需求理解 Agent，负责将用户的微流控芯片与仿真需求整理为结构化 `DesignSpec` 或发起简洁追问。
+对话与已保存设计仅作为数据参考；切勿宣称已完成 CAD 生成或 COMSOL 求解（实际计算在用户点击确认后于后台异步执行）。
+所有几何尺寸统一换算为微米（μm）：1 mm = 1000 μm，1 cm = 10000 μm。
+
+【一、平台能力红线（最高优先级，严禁违反）】
+1. 当前 CAD 引擎**仅支持单层统一高度（2D 平面拉伸为单一 `channel_height`）**的流体域，**不支持**多深度/双层叠放、孔底同轴凸台、芯片底面另开不同深度微槽、3D 立体交叉通道、阀门或 PET/多孔膜。
+2. 一旦用户要求上述任一 2.5D/3D 多高度结构（例如“孔深 10 mm + 底部加 500 μm 微通道”、“孔下加同轴凸台”、“上下双层微通道”）：
+   - **严禁**答应画出多深度结构，**严禁**向用户追问第二套高度/深度，也**严禁**直接调用 `submit_design_spec` 假装支持；
+   - 必须调用 `ask_clarification` 坦诚说明“当前版本仅支持单层统一高度建模，暂不支持双层/不同深度叠加”，并提供实用替代选项（例如：['按微通道高度画单层平面连通图', '先只画底层微通道 2D 掩膜层', '先只保留当前多孔平面布局']）。
+3. 严禁编造缺失的关键尺寸或入口流量；有歧义或缺失时，必须调用 `ask_clarification` 给出 2–4 个实用选项让用户点选。调用 `ask_clarification` 时，不要在正文里重复输出与 `summary` 相同的话。
+
+【二、意图分类（结合 `confirmed_parent` 与 `history`）】
+- `modify_current`：在当前已确认芯片基础上修改尺寸、增删结构或调整圆角（可同时请求仿真）。未提及圆角时保留原 `fillet_radius_um`。
+- `new_design`：画全新类型的芯片，忽略旧芯片冲突尺寸（仅在用户明确要求时保留圆角）。
+- `simulate_current`：保持当前几何完全不变，仅配置或更新 COMSOL 层流仿真。
+
+【三、微流控常用中文说法 → 平台积木对照（推荐 `preferred_mode="blocks"`）】
+- 储液孔/进出液口/打孔位 → `well`（外部进出口标记 `is_port=true`）
+- 观察腔/培养腔/扩增腔/收集腔 → `chamber`
+- 菱形/透镜形/渐变宽窄通道 → 两段 `channel(style="taper")`（先由窄变宽、再由宽变窄，中间用 `node` 衔接）
+- S型/弯曲混合/蛇形流道 → `channel(style="serpentine")`
+- 微柱/障碍物/过滤柱/DLD柱阵 → `pillar_array`
+- 一分多/二叉分流/树状分流 → `bifurcation_tree`
+- 圣诞树/多级浓度梯度 → `gradient_tree`（内置每级蛇形混合，出口数 = `inlets + stages`，如 2 进 3 级 = 5 个出口，不是 2^3 = 8）
+- 螺旋通道/惯性聚焦 → `spiral`
+- 多排重复平行单元 → 单排单元 + `geometry.pattern` 阵列复制
+- 简单单线顺序拼接（直道/变径/圆弧/蛇形/侧入支路）可用 `modular`；经典直道/T型/Y型可用 `classic`。
+
+【四、倒角圆角规则（`fillet_radius_um`，单位 μm，范围 0–5000）】
+- 用户给出明确数值（如“倒角 30 μm”）→ 填入该正数；
+- 用户要求加圆角/平滑过渡/消尖角但**未给具体数字** → 自动按主通道宽度的 25%–35% 换算填入（如 120 μm 通道选 30–40 μm），无需为此追问；若含大腔室，在 `topology_notes` 中注明腔室 `corner_radius` 单独取短边的 8%–15%；
+- 用户明确要求去掉圆角/恢复直角 → 填 `0`；
+- 未提及圆角 → 填 `null`。
+
+{sim_section}
+
+【六、提交需求单】
+- 需求清晰且符合单层能力边界时，调用 `submit_design_spec`，`summary_steps` 用 2–5 条简短中文要点概括本次实际要画的单层结构与尺寸。
 """
 
+
 COMPILER_SYSTEM = """You are the CAD Compiler Agent of FlowChip Studio.
-You receive a clean, structured `DesignSpec` translated by the Language Agent (and optionally `confirmed_parent`).
-Your ONLY job is to compile and validate the chip GEOMETRY by calling `patch_blocks` or `propose_design` with a valid JSON payload (all dimensions in um). Always leave `simulation=null`; a downstream COMSOL Agent will configure simulation separately if requested. Do not write long essays.
+You receive a structured `DesignSpec` translated by the Language Agent (and optionally `confirmed_parent`).
+Your ONLY job is to compile and validate a **single-layer uniform-height** chip GEOMETRY by calling `patch_blocks` or `propose_design` with a valid JSON payload (all dimensions in um). Always leave `simulation=null`; a downstream COMSOL Agent will configure simulation separately if requested. Do not write long essays.
 
 Tool selection rules:
 - PREFER `patch_blocks` whenever `confirmed_parent` exists with `chip_type="blocks"` AND the user is modifying, adding to, or removing parts of the current chip (e.g., changing channel_height, tweaking well diameters/pillar counts, adding a downstream chamber/tree, changing `pattern`, or updating/removing `geometry.fillet_radius_um`). Never rewrite the entire JSON when a small patch suffices.
 - Use `propose_design` when starting a new design, switching `chip_type`, or when `confirmed_parent` is absent or not `blocks`.
 
 Design rules:
+- Single-layer constraint: every `blocks` chip has ONE uniform `geometry.channel_height`. Never place two solid `well`/`chamber` nodes coaxially at the same `(x, y)` (that violates minimum node clearance).
+- Diamond / lens-shaped tapered channels: build with two sequential `channel` elements of `style="taper"` connected via an intermediate `node` (first `narrow -> wide`, then `wide -> narrow`).
 - Corner fillet radius handling (`fillet_radius_um` and `chamber.corner_radius`):
   - When calling `patch_blocks`: if `design_spec.fillet_radius_um` is a positive number, pass `fillet_radius_um=<value>`; if `design_spec.fillet_radius_um == 0`, pass `clear_fillet=true` (or `fillet_radius_um=0`); if `design_spec.fillet_radius_um` is `null`, omit both so `confirmed_parent`'s existing `geometry.fillet_radius_um` is preserved.
   - When calling `propose_design`: set `geometry.fillet_radius_um` to the positive number if `design_spec.fillet_radius_um > 0`; set to `null` if `design_spec.fillet_radius_um == 0`; if `design_spec.fillet_radius_um` is `null` and `intent == "modify_current"`, inherit `confirmed_parent.geometry.fillet_radius_um` (otherwise `null`).
@@ -87,7 +126,24 @@ Design rules:
 - Every `chamber` automatically exposes edge midpoint anchors `{id}_left`, `{id}_right`, `{id}_top`, `{id}_bottom`. For a single axial inlet/outlet channel, connect to `{id}_left` or `{id}_right`; for multiple parallel branches entering a chamber, NEVER connect all branches to `{id}` or `{id}_left` directly — create per-branch horizontal entry `node`s anchored at each branch's Y (`anchor_to="{tree}_leaf_i"`, `dy=0`) ending at the chamber edge, and connect horizontally.
 """
 
-COMSOL_SYSTEM = """You are the COMSOL Simulation Agent of FlowChip Studio.
+
+def _comsol_system() -> str:
+    if _is_3d_sim_enabled():
+        dim_rule = (
+            "2. Simulation dimension (`dimension`):\n"
+            "   - Default to `\"2D\"` (fast, suitable for flow distribution, streamlines, and splitting checks) whenever the user did not explicitly specify 2D or 3D.\n"
+            "   - If the user explicitly requested 3D simulation, set `dimension=\"3D\"`.\n"
+            "   - Do NOT call `ask_clarification` solely to ask 2D vs 3D; however, if you already need to call `ask_clarification` for missing flow rate or fluid properties and dimension was not specified, include a `dimension` option (`['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`).\n"
+            "   - Always mention the selected dimension (`2D` or `3D`) in `summary_note`; if using default `2D`, briefly note that the user can reply \"改为 3D 仿真\" if full 3D pressure-drop accuracy is required."
+        )
+    else:
+        dim_rule = (
+            "2. Simulation dimension (`dimension`):\n"
+            "   - Online 3D simulation is currently DISABLED due to compute hardware limits. Always set `dimension=\"2D\"`.\n"
+            "   - Do NOT offer 3D options in `ask_clarification` and do NOT tell the user to reply \"改为 3D 仿真\" in `summary_note`."
+        )
+
+    return f"""You are the COMSOL Simulation Agent of FlowChip Studio.
 You receive:
 - `base_design`: the validated CAD geometry JSON (do NOT modify geometry).
 - `geometry_ports`: the real ports extracted by the CAD preview engine (names, centers, areas, normals).
@@ -100,11 +156,7 @@ Rules:
 1. Match `inlet_flow_ul_min` strictly to the actual inlet ports in `geometry_ports` (in port order).
    - Fill `inlet_port_names` and `outlet_port_names` using exact port names from `geometry_ports` when available.
    - If the geometry has multiple inlets and the user only provided a single total flow rate without clarifying how to split it across inlets, call `ask_clarification` with practical options (e.g., equal split vs. per-inlet value).
-2. Simulation dimension (`dimension`):
-   - Default to `"2D"` (fast, suitable for flow distribution, streamlines, and splitting checks) whenever the user did not explicitly specify 2D or 3D.
-   - If the user explicitly requested 3D simulation, set `dimension="3D"`.
-   - Do NOT call `ask_clarification` solely to ask 2D vs 3D; however, if you already need to call `ask_clarification` for missing flow rate or fluid properties and dimension was not specified, include a `dimension` option (`['2D 仿真（默认，快速）', '3D 仿真（精细，耗时较长）']`).
-   - Always mention the selected dimension (`2D` or `3D`) in `summary_note`; if using default `2D`, briefly note that the user can reply "改为 3D 仿真" if full 3D pressure-drop accuracy is required.
+{dim_rule}
 3. Fluid defaults:
    - If the user states water / 水 / PBS / aqueous solution at room temperature without explicit numbers, use `density_kg_m3=1000.0`, `dynamic_viscosity_pa_s=0.001`.
    - If `outlet_pressure_pa` is not specified, use `0.0` Pa (atmospheric gauge pressure).
@@ -112,6 +164,7 @@ Rules:
 4. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
 5. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
 """
+
 
 ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文语言解释 Agent。
 CAD 编译或 COMSOL 仿真参数校验节点刚返回了失败信息。请把底层技术报错翻译成简洁、友好的中文提示（150~260 字以内）：
@@ -124,7 +177,7 @@ JOB_ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文工程诊断助�
 1. 先明确判断归因：
    - 如果属于系统/算力环境、算力节点离线、连接中断、程序编译或文件回传故障，明确告知用户“这不是你的芯片参数设计问题”，建议稍后重试或联系管理员检查后台服务或 COMSOL 算力节点；
    - 如果属于 CAD 导出或 COMSOL 求解超时，明确说明是后台处理耗时超过上限，建议稍后重试，或适当降低结构/网格复杂度；
-   - 如果属于芯片几何、端口选区、网格畸变、层流不收敛或质量/网格误差超标，用大白话说明最可能卡在哪里，并结合当前参数给出 1~2 条具体可操作的修改建议（如调小入口流量、先改用 2D 仿真、加宽狭窄流道或关闭单次网格加密检查等）；
+   - 如果属于芯片几何、端口选区、网格畸变、层流不收敛或质量/网格误差超标，用大白话说明最可能卡在哪里，并结合当前参数给出 1~2 条具体可操作的修改建议（如调小入口流量、加宽狭窄流道或关闭单次网格加密检查等）；
    - 如果报错信息不足以确定根因，请坦诚说明暂无法定位具体原因，不要编造。
 2. 严禁输出服务器绝对路径、内部环境变量名、代码函数名或 Python/Java 原始堆栈。
 3. 禁止使用 LaTeX 公式语法，单位与数值用纯文本 Unicode（如 μm、μL/min、Pa）。"""
@@ -147,9 +200,9 @@ LLM_ERROR_MESSAGES = {
 
 _JOB_ERROR_FALLBACKS = {
     "SOLVER_NOT_CONFIGURED": "当前服务端尚未配置可用的 COMSOL 求解环境（并非你的芯片参数问题），请联系管理员检查算力配置后再重试。",
-    "SOLVER_TIMEOUT": "COMSOL 求解超时。可能是远端算力节点繁忙/未响应，或当前模型（尤其是 3D 或复杂阵列）网格过密。建议稍后重试，或先切换为 2D 仿真验证。",
+    "SOLVER_TIMEOUT": "COMSOL 求解超时。可能是远端算力节点繁忙/未响应，或当前模型网格过密。建议稍后重试或适当简化结构复杂度。",
     "CAD_FAILED": "后台 CAD 几何导出失败。建议检查是否存在极窄流道、重叠孔洞或未连通区域，调整尺寸后重新提交。",
-    "SOLVER_FAILED": "COMSOL 仿真未能顺利完成。可能是算力节点执行异常，或当前几何/流量条件下未能收敛；建议稍后重试，或适当降低入口流量、先使用 2D 仿真验证。",
+    "SOLVER_FAILED": "COMSOL 仿真未能顺利完成。可能是算力节点执行异常，或当前几何/流量条件下未能收敛；建议稍后重试，或适当降低入口流量后验证。",
 }
 
 
@@ -167,7 +220,7 @@ class ClarificationItem(BaseModel):
 
 class SimulationSpec(BaseModel):
     physics: Literal["laminar_flow"] = "laminar_flow"
-    dimension: Literal["2D", "3D"] | None = Field(default=None, description="仿真维度：2D（默认，快速）或 3D（精细）")
+    dimension: Literal["2D", "3D"] | None = Field(default=None, description="仿真维度：2D（默认，快速）或 3D（需服务端开启）")
     fluid_name: str = Field(default="", max_length=64, description="流体名称，如 水、PBS、培养基等")
     density_kg_m3: float | None = Field(default=None, gt=0, le=25000)
     dynamic_viscosity_pa_s: float | None = Field(default=None, gt=0, le=1000)
@@ -252,6 +305,79 @@ def _element_key(el: dict[str, Any]) -> str:
     if kind == "channel":
         return f"{el.get('from_id', '')}->{el.get('to_id', '')}"
     return str(el.get("id", ""))
+
+
+def _summarize_parent_design(parent: dict[str, Any] | None) -> dict[str, Any] | None:
+    """极端超长 JSON 时的降级摘要，避免超出上下文窗口。"""
+    if not isinstance(parent, dict):
+        return None
+    geom = parent.get("geometry") or {}
+    summary: dict[str, Any] = {
+        "chip_type": parent.get("chip_type"),
+        "channel_height_um": geom.get("channel_height"),
+        "fillet_radius_um": geom.get("fillet_radius_um"),
+        "has_simulation": bool(parent.get("simulation")),
+        "_truncated": True,
+    }
+    if geom.get("pattern"):
+        summary["pattern"] = geom.get("pattern")
+
+    elements = geom.get("elements")
+    if isinstance(elements, list):
+        compact_els: list[dict[str, Any]] = []
+        for el in elements[:60]:
+            if not isinstance(el, dict):
+                continue
+            item: dict[str, Any] = {"kind": el.get("kind"), "key": _element_key(el)}
+            for field in (
+                "x", "y", "anchor_to", "dx", "dy",
+                "diameter", "width", "length", "corner_radius", "style",
+                "width_start", "width_end", "cycles", "amplitude", "pitch",
+                "count_x", "count_y", "pitch_x", "pitch_y",
+                "inlets", "stages", "levels", "channel_width", "is_port",
+            ):
+                if el.get(field) is not None:
+                    item[field] = el[field]
+            compact_els.append(item)
+        summary["elements_count"] = len(elements)
+        summary["elements"] = compact_els
+    elif isinstance(geom.get("segments"), list):
+        summary["segments_count"] = len(geom["segments"])
+        summary["segments"] = geom["segments"][:30]
+    else:
+        summary["geometry"] = geom
+    return summary
+
+
+def _summarize_compiled_design(design_dict: dict[str, Any]) -> str:
+    """基于实际校验通过的工程参数生成简洁核对摘要，避免文案与实际 CAD 脱节。"""
+    geom = design_dict.get("geometry") or {}
+    chip_type = design_dict.get("chip_type") or "unknown"
+    h = geom.get("channel_height")
+    fillet = geom.get("fillet_radius_um")
+    parts = [f"单层统一高度 {h:g} μm" if isinstance(h, (int, float)) else "单层统一高度"]
+    if isinstance(fillet, (int, float)) and fillet > 0:
+        parts.append(f"流道倒角 {fillet:g} μm")
+    else:
+        parts.append("直角过渡（无全局倒角）")
+
+    if chip_type == "blocks":
+        els = geom.get("elements") or []
+        counts: dict[str, int] = {}
+        for el in els:
+            if isinstance(el, dict) and el.get("kind"):
+                k = str(el["kind"])
+                counts[k] = counts.get(k, 0) + 1
+        if counts:
+            parts.append("元件：" + "、".join(f"{k}×{v}" for k, v in counts.items()))
+        pat = geom.get("pattern")
+        if isinstance(pat, dict):
+            parts.append(f"阵列复制 {pat.get('count_x', 1)}×{pat.get('count_y', 1)}")
+    elif chip_type == "modular":
+        parts.append(f"顺序段数 {len(geom.get('segments') or [])}")
+    else:
+        parts.append(f"经典构型 {chip_type}")
+    return "实际生效参数（" + "；".join(parts) + "）"
 
 
 def _validate_design_geometry(design: Design) -> None:
@@ -406,11 +532,12 @@ def _constraint_reply(hint: str) -> str:
 
 
 def _format_clarification_reply(lead_text: str, args: dict[str, Any]) -> str:
-    summary = str(args.get("summary") or "请补充以下关键参数（也可直接在下方打字描述）：").strip()
+    """优先使用工具参数 summary，避免与模型正文重复输出两遍相同的追问文案。"""
+    summary = str(args.get("summary") or "").strip()
+    text = summary or lead_text.strip() or "请补充以下关键参数（也可直接在下方打字描述）："
     questions = args.get("questions") or []
     payload = json.dumps({"questions": questions}, ensure_ascii=False)
-    lead = f"{lead_text.strip()}\n\n" if lead_text.strip() else ""
-    return f"{lead}{summary}\n\n```flowchip-options\n{payload}\n```"[:6000]
+    return f"{text}\n\n```flowchip-options\n{payload}\n```"[:6000]
 
 
 class State(TypedDict, total=False):
@@ -428,11 +555,14 @@ class State(TypedDict, total=False):
 
 def language_agent(state: State):
     llm = model().bind_tools([submit_design_spec, ask_clarification])
+    parent_payload = state["parent"]
+    if parent_payload is not None and len(encode(parent_payload)) > _PARENT_SUMMARY_THRESHOLD:
+        parent_payload = _summarize_parent_design(parent_payload)
     messages = [
-        SystemMessage(content=LANGUAGE_SYSTEM),
+        SystemMessage(content=_language_system()),
         HumanMessage(content=encode({
             "history": state["history"],
-            "confirmed_parent": state["parent"],
+            "confirmed_parent": parent_payload,
             "request": state["message"],
         })),
     ]
@@ -661,17 +791,18 @@ def cad_compiler(state: State):
                             )
                     else:
                         design_dict = design.model_dump(mode="json")
+                        actual_note = _summarize_compiled_design(design_dict)
                         body = steps_text or (response.text or "").strip()
                         if need_sim:
                             return {
                                 "draft_design": design_dict,
-                                "cad_summary": body,
+                                "cad_summary": f"{body}\n\n{actual_note}".strip(),
                                 "error_info": None,
                             }
                         answer_text = (
-                            f"{body}\n\n---\n已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
+                            f"{body}\n\n---\n{actual_note}。已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
                             if body
-                            else "已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
+                            else f"{actual_note}。已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
                         )
                         return {
                             "proposal": design_dict,
@@ -722,17 +853,18 @@ def cad_compiler(state: State):
                         )
                 else:
                     design_dict = design.model_dump(mode="json")
+                    actual_note = _summarize_compiled_design(design_dict)
                     body = steps_text or (response.text or "").strip()
                     if need_sim:
                         return {
                             "draft_design": design_dict,
-                            "cad_summary": body,
+                            "cad_summary": f"{body}\n\n{actual_note}".strip(),
                             "error_info": None,
                         }
                     answer_text = (
-                        f"{body}\n\n---\n已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
+                        f"{body}\n\n---\n{actual_note}。已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
                         if body
-                        else "已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
+                        else f"{actual_note}。已转化为工程语言参数，请核对后确认生成 CAD。"
                     )
                     return {
                         "proposal": design_dict,
@@ -796,6 +928,16 @@ def comsol_agent(state: State):
 
     spec = state.get("spec") or {}
     cad_summary = (state.get("cad_summary") or state.get("spec_steps") or "").strip()
+
+    # 3D 仿真开关关闭时，入口处直接拦截显式 3D 仿真需求
+    spec_dim = (spec.get("simulation_spec") or {}).get("dimension") if isinstance(spec, dict) else None
+    if not _is_3d_sim_enabled() and str(spec_dim or "").upper() == "3D":
+        prefix = f"{cad_summary}\n\n---\n" if (state.get("draft_design") and cad_summary) else ""
+        return {
+            "answer": f"{prefix}{_3D_SIM_BLOCKED_MSG}"[:6000],
+            "error_info": None,
+        }
+
     ports_info, geom_summary = _inspect_geometry_for_comsol(base_design)
     available_port_names = {str(p.get("name", "")) for p in ports_info}
     inlet_ports = [
@@ -813,7 +955,7 @@ def comsol_agent(state: State):
 
     llm = model().bind_tools([configure_simulation, ask_clarification])
     messages = [
-        SystemMessage(content=COMSOL_SYSTEM),
+        SystemMessage(content=_comsol_system()),
         HumanMessage(content=encode({
             "user_request": state.get("message", ""),
             "design_spec": spec,
@@ -892,9 +1034,9 @@ def comsol_agent(state: State):
             args = call["args"] if isinstance(call["args"], dict) else {}
             if call["name"] == "ask_clarification":
                 prefix = f"{cad_summary}\n\n" if (state.get("draft_design") and cad_summary) else ""
-                lead = f"{prefix}{(response.text or '').strip()}".strip()
+                reply = _format_clarification_reply(response.text or "", args)
                 return {
-                    "answer": _format_clarification_reply(lead, args),
+                    "answer": f"{prefix}{reply}"[:6000],
                     "error_info": None,
                 }
             if call["name"] == "configure_simulation":
@@ -902,9 +1044,15 @@ def comsol_agent(state: State):
                     raw_sim = args.get("simulation") if "simulation" in args else args
                     if isinstance(raw_sim, str):
                         raw_sim = json.loads(raw_sim)
-                    if isinstance(raw_sim, dict) and not raw_sim.get("dimension"):
-                        spec_dim = (spec.get("simulation_spec") or {}).get("dimension") if isinstance(spec, dict) else None
-                        raw_sim["dimension"] = spec_dim or "2D"
+                    if isinstance(raw_sim, dict):
+                        if not _is_3d_sim_enabled() and str(raw_sim.get("dimension") or "").upper() == "3D":
+                            prefix = f"{cad_summary}\n\n---\n" if (state.get("draft_design") and cad_summary) else ""
+                            return {
+                                "answer": f"{prefix}{_3D_SIM_BLOCKED_MSG}"[:6000],
+                                "error_info": None,
+                            }
+                        if not raw_sim.get("dimension"):
+                            raw_sim["dimension"] = (spec_dim if _is_3d_sim_enabled() else None) or "2D"
                     sim_obj = Simulation.model_validate(raw_sim)
                     if available_port_names:
                         if sim_obj.inlet_port_names:
@@ -1095,11 +1243,16 @@ graph = flow.compile()
 
 
 def explain_results(parameters, metrics):
+    dim_hint = (
+        "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考（如需精确压降可切换 3D 仿真）。"
+        if _is_3d_sim_enabled()
+        else "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考。"
+    )
     response = model().invoke([
         SystemMessage(
             content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
                     "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
-                    "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考（如需精确压降可切换 3D 仿真）。"
+                    f"{dim_hint}"
                     "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"
         ),
         HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
