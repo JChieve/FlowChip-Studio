@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   ActionBarPrimitive,
   AssistantRuntimeProvider,
@@ -49,6 +49,9 @@ export interface ProjectRunSummary {
 }
 
 export interface FlowChipChatThreadProps {
+  draftKey: string;
+  getDraft: (key: string) => string;
+  onDraftChange: (key: string, text: string) => void;
   projectRuns: ProjectRunSummary[];
   liveRun: RunSnapshot | null;
   liveRunDesign?: Design | null;
@@ -471,6 +474,9 @@ const ThreadComposer: React.FC = () => {
 
 export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => {
   const {
+    draftKey,
+    getDraft,
+    onDraftChange,
     projectRuns,
     liveRun,
     liveRunDesign = null,
@@ -644,6 +650,34 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       }
     },
   });
+
+  const activeDraftKeyRef = useRef(draftKey);
+  const isSyncingDraftRef = useRef(false);
+  const getDraftRef = useRef(getDraft);
+  const onDraftChangeRef = useRef(onDraftChange);
+  getDraftRef.current = getDraft;
+  onDraftChangeRef.current = onDraftChange;
+
+  useLayoutEffect(() => {
+    isSyncingDraftRef.current = true;
+    activeDraftKeyRef.current = draftKey;
+    try {
+      const saved = getDraftRef.current(draftKey);
+      if (runtime.thread.composer.getState().text !== saved) {
+        runtime.thread.composer.setText(saved);
+      }
+    } finally {
+      isSyncingDraftRef.current = false;
+    }
+  }, [draftKey, runtime]);
+
+  useEffect(() => {
+    return runtime.thread.composer.subscribe(() => {
+      if (isSyncingDraftRef.current) return;
+      const text = runtime.thread.composer.getState().text;
+      onDraftChangeRef.current(activeDraftKeyRef.current, text);
+    });
+  }, [runtime]);
 
   const extrasValue = useMemo<LiveExtrasContextValue>(
     () => ({

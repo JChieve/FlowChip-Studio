@@ -1184,6 +1184,15 @@ export const App: React.FC = () => {
   }, [activeProjectId]);
 
   const [homeInput, setHomeInput] = useState('');
+  const chatDraftsRef = useRef<Record<string, string>>({});
+  const getChatDraft = useCallback((key: string) => chatDraftsRef.current[key] ?? '', []);
+  const setChatDraft = useCallback((key: string, text: string) => {
+    if (text) {
+      chatDraftsRef.current[key] = text;
+    } else {
+      delete chatDraftsRef.current[key];
+    }
+  }, []);
   const [formDesign, setFormDesign] = useState<Design>(DEFAULT_DESIGN);
   const [changedFields, setChangedFields] = useState<Set<string>>(() => new Set());
   const changedFieldsRef = useRef<Set<string>>(changedFields);
@@ -1216,39 +1225,17 @@ export const App: React.FC = () => {
     localStorage.removeItem(ACTIVE_RUN_STORAGE_KEY);
   }, []);
 
-  const startNewDesign = useCallback(async () => {
+  const startNewDesign = useCallback(() => {
     if (actionBusy) return;
-    if (!apiHealthy || !getAuthToken()) {
-      setShowAuthModal(true);
-      showToast('请先输入登录码或配置访问令牌连接后端');
-      return;
-    }
-
-    setActionBusy(true);
-    try {
-      const timeLabel = new Date().toLocaleTimeString('zh-CN', {
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-      const created = await createProject(`新建芯片 ${timeLabel}`);
-      activeProjectIdRef.current = created.id;
-      clearWorkspace();
-      setProjects((prev) => [created, ...prev]);
-      setActiveProjectId(created.id);
-      setActiveProjectName(created.name);
-      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, created.id);
-      setMobileSidebarOpen(false);
-      setMobilePane('chat');
-      setView('workspace');
-      showToast(`已新建项目：${created.name}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '新建项目失败');
-    } finally {
-      setActionBusy(false);
-    }
-  }, [actionBusy, apiHealthy, clearWorkspace, showToast]);
+    activeProjectIdRef.current = null;
+    clearWorkspace();
+    setActiveProjectId(null);
+    setActiveProjectName('新建设计');
+    localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    setMobileSidebarOpen(false);
+    setMobilePane('chat');
+    setView('workspace');
+  }, [actionBusy, clearWorkspace]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1808,6 +1795,7 @@ export const App: React.FC = () => {
     }
     try {
       await deleteProject(proj.id);
+      delete chatDraftsRef.current[proj.id];
       setProjects((prev) => prev.filter((p) => p.id !== proj.id));
       if (activeProjectIdRef.current === proj.id) {
         activeProjectIdRef.current = null;
@@ -3723,6 +3711,9 @@ export const App: React.FC = () => {
               } mobile-show-${mobilePane}`}
             >
             <FlowChipChatThread
+              draftKey={activeProjectId ?? '__new_design__'}
+              getDraft={getChatDraft}
+              onDraftChange={setChatDraft}
               projectRuns={projectRuns}
               liveRun={liveRun}
               liveRunDesign={activeRunDesign}
