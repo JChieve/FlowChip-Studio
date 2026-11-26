@@ -230,6 +230,7 @@ def _prepare_reusable_cad(conn, project_id: str, parent_id: str | None, new_job_
             target_dir.mkdir(parents=True, exist_ok=True)
             for fname in expected_files:
                 shutil.copy2(src_dir / fname, target_dir / fname)
+            (target_dir / "parameters.json").write_text(encode(parameters), encoding="utf-8")
             return True
         except Exception:
             LOG.warning("Failed to reuse CAD from job %s for %s", cand["job_id"], new_job_id, exc_info=True)
