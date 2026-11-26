@@ -31,7 +31,7 @@ def export_freecad(target: Path):
     script = Path(__file__).with_name("freecad_export.py").resolve()
     env = {name: os.environ[name] for name in ("HOME", "PATH", "SYSTEMROOT") if name in os.environ}
     env["PYTHONPATH"] = str(python.parent.parent / "lib")
-    freecad_timeout = max(30, int(os.getenv("FLOWCHIP_FREECAD_TIMEOUT", "180")))
+    freecad_timeout = max(30, int(os.getenv("FLOWCHIP_FREECAD_TIMEOUT", "600")))
     proc = subprocess.run(
         [str(python), str(script), str(target.resolve())],
         cwd=target,
