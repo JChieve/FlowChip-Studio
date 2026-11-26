@@ -985,21 +985,23 @@ public class FlowChipSim {{
       model.result().export().create("exp_field", "Data");
       model.result().export("exp_field").set("expr", new String[]{{"spf.U", "p"}});
       model.result().export("exp_field").set("unit", new String[]{{"m/s", "Pa"}});
-      model.result().export("exp_field").set("struct", "section");
+      try {{
+        model.result().export("exp_field").set("struct", "sectionwise");
+      }} catch (Exception ignored) {{
+        try {{ model.result().export("exp_field").set("dataformat", "sectionwise"); }} catch (Exception ignored2) {{}}
+      }}
       model.result().export("exp_field").set("filename", outDir + "/field_raw.txt");
       model.result().export("exp_field").run();
     }} catch (Exception ex) {{
-      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.getMessage());
+      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.toString());
     }}
     try {{
-      model.result().export().create("exp_str", "Plot");
-      model.result().export("exp_str").set("plotgroup", "pg_str");
-      model.result().export("exp_str").set("plot", "str1");
-      model.result().export("exp_str").set("struct", "section");
+      model.result().export().create("exp_str", "pg_str", "str1", "Plot");
+      model.result().export("exp_str").set("exporttype", "text");
       model.result().export("exp_str").set("filename", outDir + "/streamlines_raw.txt");
       model.result().export("exp_str").run();
     }} catch (Exception ex) {{
-      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.getMessage());
+      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.toString());
     }}
 
     try {{
@@ -1295,21 +1297,23 @@ public class FlowChipSim {{
       model.result().export("exp_field").set("data", "cpl_mid");
       model.result().export("exp_field").set("expr", new String[]{{"spf.U", "p"}});
       model.result().export("exp_field").set("unit", new String[]{{"m/s", "Pa"}});
-      model.result().export("exp_field").set("struct", "section");
+      try {{
+        model.result().export("exp_field").set("struct", "sectionwise");
+      }} catch (Exception ignored) {{
+        try {{ model.result().export("exp_field").set("dataformat", "sectionwise"); }} catch (Exception ignored2) {{}}
+      }}
       model.result().export("exp_field").set("filename", outDir + "/field_raw.txt");
       model.result().export("exp_field").run();
     }} catch (Exception ex) {{
-      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.getMessage());
+      System.err.println("FLOWCHIP_3D_FIELD_WARN:" + ex.toString());
     }}
     try {{
-      model.result().export().create("exp_str", "Plot");
-      model.result().export("exp_str").set("plotgroup", "pg_str");
-      model.result().export("exp_str").set("plot", "str1");
-      model.result().export("exp_str").set("struct", "section");
+      model.result().export().create("exp_str", "pg_str", "str1", "Plot");
+      model.result().export("exp_str").set("exporttype", "text");
       model.result().export("exp_str").set("filename", outDir + "/streamlines_raw.txt");
       model.result().export("exp_str").run();
     }} catch (Exception ex) {{
-      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.getMessage());
+      System.err.println("FLOWCHIP_3D_STREAM_WARN:" + ex.toString());
     }}
 
     try {{
@@ -1669,11 +1673,37 @@ def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None
 
     streamlines: list[list[list[float]]] = []
     if stream_path.is_file():
-        parsed_s = _parse_comsol_sectionwise(stream_path.read_text("utf-8", errors="replace"))
-        vel_s = parsed_s["data"][0] if parsed_s["data"] else []
-        streamlines = _chain_line_segments(
-            parsed_s["coords"], parsed_s["elements"], vel_s, default_z=mid_z
-        )
+        raw_s = stream_path.read_text("utf-8", errors="replace")
+        parsed_s = _parse_comsol_sectionwise(raw_s)
+        if parsed_s["elements"]:
+            vel_s = parsed_s["data"][0] if parsed_s["data"] else []
+            streamlines = _chain_line_segments(
+                parsed_s["coords"], parsed_s["elements"], vel_s, default_z=mid_z
+            )
+        else:
+            # Fallback for COMSOL Plot tabular text export (x y [z] vel blocks separated by blank lines)
+            cur_line: list[list[float]] = []
+            for raw_line in raw_s.splitlines():
+                s = raw_line.strip()
+                if not s or s.startswith("%"):
+                    if len(cur_line) >= 2:
+                        streamlines.append(cur_line)
+                    cur_line = []
+                    continue
+                parts = s.split()
+                try:
+                    nums = [float(p) for p in parts]
+                except ValueError:
+                    continue
+                if len(nums) >= 4 and dimension == "3D":
+                    cur_line.append([round(nums[0], 2), round(nums[1], 2), round(nums[2], 2), round(nums[3], 6)])
+                elif len(nums) >= 3:
+                    vel_val = nums[2] if dimension == "2D" else (nums[3] if len(nums) >= 4 else 0.0)
+                    z_val = mid_z if dimension == "2D" else nums[2]
+                    cur_line.append([round(nums[0], 2), round(nums[1], 2), round(z_val, 2), round(vel_val, 6)])
+            if len(cur_line) >= 2:
+                streamlines.append(cur_line)
+            streamlines = streamlines[:40]
         for line in streamlines:
             for pt in line:
                 if pt[0] < min_xyz[0]: min_xyz[0] = pt[0]
