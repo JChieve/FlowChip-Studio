@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -33,6 +34,7 @@ import {
   ApiError,
   createModelConfig,
   deleteModelConfig,
+  downloadComputeClientBundle,
   fetchModelConfigModels,
   fetchMyComputeNodes,
   getApiBase,
@@ -333,6 +335,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Personal COMSOL compute relay state
   const [computeNodes, setComputeNodes] = useState<ComputeNodeInfo[]>([]);
   const [hasPersonalComputeToken, setHasPersonalComputeToken] = useState(false);
+  const [clientBundleReady, setClientBundleReady] = useState(false);
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [computeLoading, setComputeLoading] = useState(false);
   const [computeBusy, setComputeBusy] = useState(false);
   const [computeError, setComputeError] = useState<string | null>(null);
@@ -350,6 +354,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const res = await fetchMyComputeNodes();
       setHasPersonalComputeToken(res.has_personal_token);
+      setClientBundleReady(Boolean(res.client_bundle_ready));
       setComputeNodes(res.nodes || []);
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : String(err);
@@ -375,6 +380,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!hasAuthToken) {
       setComputeNodes([]);
       setHasPersonalComputeToken(false);
+      setClientBundleReady(false);
       setFreshComputeToken(null);
       setComputeError(null);
     }
@@ -466,6 +472,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onShowToast(`吊销失败: ${msg}`);
     } finally {
       setComputeBusy(false);
+    }
+  };
+
+  const handleDownloadClientBundle = async () => {
+    setDownloadingBundle(true);
+    setComputeError(null);
+    try {
+      const { blob, filename, tokenRotated } = await downloadComputeClientBundle({
+        server_url: effectiveServerUrl,
+        token: freshComputeToken,
+        work_dir: 'C:\\FlowChipWork',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onShowToast(
+        tokenRotated
+          ? '已下载客户端压缩包（已自动写入新专属 Token），解压后双击 start.bat 即可运行'
+          : '已下载客户端压缩包，解压后双击 start.bat 即可运行'
+      );
+      await refreshComputeNodes();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : String(err);
+      setComputeError(msg);
+      onShowToast(`下载失败: ${msg}`);
+    } finally {
+      setDownloadingBundle(false);
     }
   };
 
@@ -1320,7 +1358,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     {needsAuth ? (
                       <div style={{ fontSize: 13, color: 'var(--text-3)' }}>
-                        请先完成下方登录，再生成个人 COMSOL 算力 Token。
+                        请先完成下方登录，再下载客户端或生成个人 COMSOL 算力 Token。
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1337,7 +1375,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <Button
                             variant="primary"
                             size="sm"
+                            isLoading={downloadingBundle}
+                            isDisabled={computeBusy || !clientBundleReady}
+                            icon={<Download className="h-3.5 w-3.5" />}
+                            label={clientBundleReady ? '下载 Windows 客户端 (.zip)' : '客户端打包未上传'}
+                            onClick={() => void handleDownloadClientBundle()}
+                          />
+                          <Button
+                            variant={clientBundleReady ? 'secondary' : 'primary'}
+                            size="sm"
                             isLoading={computeBusy}
+                            isDisabled={downloadingBundle}
                             icon={<KeyRound className="h-3.5 w-3.5" />}
                             label={hasPersonalComputeToken ? '重置专属 Token' : '生成专属 Token'}
                             onClick={() => void handleRotateComputeToken()}
@@ -1346,12 +1394,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <Button
                               variant="ghost"
                               size="sm"
-                              isDisabled={computeBusy}
+                              isDisabled={computeBusy || downloadingBundle}
                               icon={<Trash2 className="h-3.5 w-3.5" />}
                               label="吊销 Token"
                               onClick={() => void handleRevokeComputeToken()}
                             />
                           )}
+                        </div>
+
+                        <div style={{ fontSize: 12, color: 'var(--text-3)', lineHeight: 1.5 }}>
+                          免 Python 环境：点击下载后会打包独立程序与预填好个人 Token 的启动脚本，解压到纯英文目录（如{' '}
+                          <span className="mono">C:\FlowChipRelay</span>）并双击{' '}
+                          <span className="mono">start.bat</span> 即可运行。若 Windows 弹出 SmartScreen 提示，点「更多信息 → 仍要运行」。
                         </div>
 
                         {freshComputeToken && (
@@ -1374,7 +1428,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                         <div className="form-field">
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <label>本地 Windows 启动命令</label>
+                            <label>命令行启动方式（开发者可选）</label>
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -1414,7 +1468,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
                           {computeNodes.length === 0 ? (
                             <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
-                              暂无在线 COMSOL 节点。在本地电脑运行上方命令后，点击「刷新状态」即可看到节点上线。
+                              暂无在线 COMSOL 节点。在本地电脑运行客户端后，点击「刷新状态」即可看到节点上线。
                             </div>
                           ) : (
                             <div className="settings-rows-card">

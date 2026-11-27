@@ -33,6 +33,7 @@ export interface ComputeTokenResponse {
 
 export interface MyComputeNodesResponse {
   has_personal_token: boolean;
+  client_bundle_ready?: boolean;
   nodes: ComputeNodeInfo[];
 }
 
@@ -663,4 +664,30 @@ export async function revokeComputeToken(): Promise<{ revoked: boolean }> {
   return requestJson<{ revoked: boolean }>('/api/compute/token', {
     method: 'DELETE',
   });
+}
+export async function downloadComputeClientBundle(payload: {
+  server_url?: string;
+  token?: string | null;
+  work_dir?: string;
+} = {}): Promise<{ blob: Blob; filename: string; tokenRotated: boolean }> {
+  const res = await fetch(`${getApiBase()}/api/compute/client-bundle`, {
+    method: 'POST',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `无法下载客户端 (${res.status})`;
+    try {
+      const errBody = await res.json();
+      if (typeof errBody?.detail === 'string' && errBody.detail) {
+        detail = errBody.detail;
+      }
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, detail);
+  }
+  const blob = await res.blob();
+  const tokenRotated = res.headers.get('X-FlowChip-Token-Rotated') === '1';
+  return { blob, filename: 'FlowChip-COMSOL-Client.zip', tokenRotated };
 }

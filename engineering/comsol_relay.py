@@ -6,11 +6,11 @@ or SSH tunnel is required — all connections are outbound HTTPS to the server.
 
 Usage:
   python -m engineering.comsol_relay --server https://your-server --token <FLOWCHIP_COMPUTE_TOKEN>
+  FlowChipRelay.exe --server https://your-server --token <FLOWCHIP_COMPUTE_TOKEN>
 """
 from __future__ import annotations
 
 import argparse
-import asyncio
 import base64
 import json
 import logging
@@ -26,10 +26,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
-from engineering.comsol_solver import detect_comsol
+from engineering.comsol_solver import (
+    OPTIONAL_RESULT_FILES,
+    REQUIRED_RESULT_FILES,
+    detect_comsol,
+    run_comsol_job_dir,
+)
 
 LOG = logging.getLogger("flowchip.comsol_relay")
 _MAX_FAILURE_LOG_BYTES = 512 * 1024
@@ -37,17 +40,28 @@ _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _configure_logging() -> None:
-    try:
-        from backend.logging_setup import setup_logging
+    fmt = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
+    if not getattr(sys, "frozen", False):
+        try:
+            from backend.logging_setup import setup_logging
 
-        log_path = setup_logging("comsol-relay")
-        LOG.info("COMSOL Relay logging initialized (log_file=%s)", log_path)
-    except Exception:
-        logging.basicConfig(
-            level=logging.INFO,
-            stream=sys.stderr,
-            format="%(asctime)s | %(levelname)-7s | pid=%(process)d | %(name)s | %(message)s",
-        )
+            log_path = setup_logging("comsol-relay")
+            root_logger = logging.getLogger()
+            if not any(isinstance(h, logging.StreamHandler) for h in root_logger.handlers):
+                sh = logging.StreamHandler(sys.stdout)
+                sh.setFormatter(logging.Formatter(fmt))
+                root_logger.addHandler(sh)
+            LOG.info("COMSOL Relay logging initialized (log_file=%s)", log_path)
+            return
+        except Exception:
+            pass
+
+    logging.basicConfig(
+        level=logging.INFO,
+        stream=sys.stdout,
+        format=fmt,
+        force=True,
+    )
 
 
 def _format_exception(exc: BaseException) -> str:
@@ -104,24 +118,38 @@ def _prepare_job_dir(work_root: Path, job_id: str) -> Path:
     return candidate
 
 
-def _heartbeat_loop(
-    *,
-    base: str,
-    headers: dict[str, str],
-    payload: dict[str, Any],
-    interval: float,
-    stop_event: threading.Event,
-) -> None:
-    """Continuously send node heartbeats in a background thread so long simulations never mark the node offline."""
-    with httpx.Client(headers=headers, timeout=30.0) as hb_client:
-        while not stop_event.is_set():
-            try:
-                hb = hb_client.post(f"{base}/api/compute/nodes/heartbeat", json=payload)
-                hb.raise_for_status()
-            except Exception as exc:
-                LOG.warning("Heartbeat failed: %s", exc)
-            if stop_event.wait(interval):
-                break
+def _prepare_inputs(work_dir: Path, payload: dict[str, Any]) -> None:
+    parameters = payload["parameters"]
+    ports = payload["ports"]
+    outline = payload.get("outline")
+    geometry_dxf_b64 = payload.get("geometry_dxf_b64")
+
+    if not (work_dir / "parameters.json").is_file():
+        (work_dir / "parameters.json").write_text(
+            json.dumps(parameters, ensure_ascii=False), encoding="utf-8"
+        )
+    if not (work_dir / "ports.json").is_file():
+        (work_dir / "ports.json").write_text(
+            json.dumps({"unit": "um", "ports": ports}, ensure_ascii=False), encoding="utf-8"
+        )
+    if outline and not (work_dir / "preview.json").is_file():
+        (work_dir / "preview.json").write_text(
+            json.dumps({"unit": "um", "outline": outline, "ports": ports}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    if geometry_dxf_b64 and not (work_dir / "geometry.dxf").is_file():
+        (work_dir / "geometry.dxf").write_bytes(base64.b64decode(geometry_dxf_b64))
+
+
+def _encode_artifacts(work_dir: Path, *, include_mph: bool = False) -> dict[str, str]:
+    encoded: dict[str, str] = {}
+    for name in (*REQUIRED_RESULT_FILES, *OPTIONAL_RESULT_FILES):
+        if name == "solution.mph" and not include_mph:
+            continue
+        path = work_dir / name
+        if path.is_file() and path.stat().st_size > 0:
+            encoded[name] = base64.b64encode(path.read_bytes()).decode("ascii")
+    return encoded
 
 
 def _encode_failure_solver_log(work_dir: Path) -> dict[str, str]:
@@ -139,38 +167,161 @@ def _encode_failure_solver_log(work_dir: Path) -> dict[str, str]:
         return {}
 
 
-async def _run_local_mcp_simulation(
+def _run_local_simulation(
     payload: dict[str, Any],
     template_version: str,
     timeout: int,
-    job_dir: str | None = None,
+    job_dir: Path,
 ) -> dict[str, Any]:
-    server = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "engineering.comsol_mcp"],
-        env=dict(os.environ),
+    include_mph = os.getenv("FLOWCHIP_UPLOAD_MPH", "0").strip().lower() in {"1", "true", "yes"}
+    _prepare_inputs(job_dir, payload)
+    result = run_comsol_job_dir(
+        job_dir,
+        template_version=template_version,
+        timeout=timeout,
     )
-    tool_args: dict[str, Any] = {
-        "parameters": payload["parameters"],
-        "ports": payload["ports"],
-        "outline": payload.get("outline"),
-        "geometry_dxf_b64": payload.get("geometry_dxf_b64"),
-        "template_version": template_version,
-        "include_artifacts": True,
+    return {
+        "result": result,
+        "artifacts_b64": _encode_artifacts(job_dir, include_mph=include_mph),
     }
-    if job_dir:
-        tool_args["job_dir"] = job_dir
 
-    async with asyncio.timeout(timeout + 60):
-        async with stdio_client(server) as (read, write), ClientSession(read, write) as session:
-            await session.initialize()
-            res = await session.call_tool("run_comsol_simulation", tool_args)
-            if res.isError:
-                err_txt = getattr(res.content[0], "text", "COMSOL MCP error") if res.content else "COMSOL MCP error"
-                raise RuntimeError(err_txt)
-            if res.structuredContent:
-                return dict(res.structuredContent)
-            return json.loads(res.content[0].text)
+
+def _heartbeat_loop(
+    *,
+    base: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    interval: float,
+    verify_ssl: bool,
+    stop_event: threading.Event,
+) -> None:
+    """Continuously send node heartbeats in a background thread so long simulations never mark the node offline."""
+    connected_once = False
+    with httpx.Client(headers=headers, timeout=30.0, verify=verify_ssl) as hb_client:
+        while not stop_event.is_set():
+            try:
+                hb = hb_client.post(f"{base}/api/compute/nodes/heartbeat", json=payload)
+                hb.raise_for_status()
+                if not connected_once:
+                    connected_once = True
+                    LOG.info("Connected to server successfully. Waiting for simulation tasks...")
+            except Exception as exc:
+                LOG.warning("Heartbeat failed: %s", exc)
+            if stop_event.wait(interval):
+                break
+
+
+def _saved_comsol_path_file() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "comsol_path.txt"
+    return Path.cwd() / "comsol_path.txt"
+
+
+def _extract_install_dir() -> Path:
+    """获取客户端解压目录（打包后为 FlowChipRelay.exe 所在目录）。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd().resolve()
+
+
+def _choose_work_dir_dialog(fallback_dir: Path) -> Path:
+    """启动后先给提示，再弹出系统文件夹选择框；默认定位到解压目录。"""
+    extract_dir = _extract_install_dir()
+    cfg_file = extract_dir / "work_dir.txt"
+
+    initial = extract_dir
+    if cfg_file.is_file():
+        saved = cfg_file.read_text(encoding="utf-8", errors="ignore").strip().strip('"')
+        if saved:
+            initial = Path(saved)
+    elif fallback_dir:
+        initial = Path(fallback_dir)
+
+    try:
+        initial.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        initial = extract_dir
+
+    print("\n[提示] 即将弹出文件夹选择窗口，用于存放 COMSOL 仿真临时文件与计算结果。")
+    print(f"[提示] 默认定位在解压目录（{initial}），直接点“选择文件夹”确认即可，也可切换到其他目录。")
+
+    if sys.stdin and sys.stdin.isatty():
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(
+                title="选择 FlowChip COMSOL 工作目录（默认解压目录）",
+                initialdir=str(initial),
+                mustexist=False,
+            )
+            root.destroy()
+
+            if selected:
+                chosen = Path(selected).resolve()
+                chosen.mkdir(parents=True, exist_ok=True)
+                try:
+                    cfg_file.write_text(str(chosen), encoding="utf-8")
+                except OSError:
+                    pass
+                print(f"[已选定工作目录] {chosen}\n")
+                return chosen
+        except Exception as exc:
+            LOG.warning("Folder dialog unavailable, using %s: %s", initial, exc)
+
+    initial.mkdir(parents=True, exist_ok=True)
+    print(f"[使用默认工作目录] {initial}\n")
+    return initial
+
+
+def _ensure_comsol_install():
+    # 1. 先尝试直接自动探测
+    install = detect_comsol()
+    if install is not None:
+        return install
+
+    # 2. 尝试读取上次手动保存过的路径
+    cfg_file = _saved_comsol_path_file()
+    if cfg_file.is_file():
+        saved = cfg_file.read_text(encoding="utf-8", errors="ignore").strip().strip('"')
+        if saved:
+            os.environ["FLOWCHIP_COMSOL_BATCH"] = saved
+            install = detect_comsol()
+            if install is not None:
+                LOG.info("Loaded saved COMSOL path from %s", cfg_file)
+                return install
+
+    # 3. 交互式引导用户输入或拖入路径（仅在有控制台窗口时触发）
+    if sys.stdin and sys.stdin.isatty():
+        print("\n[提示] 未能自动检测到本机的 COMSOL Multiphysics 安装目录。")
+        print("请粘贴 COMSOL 安装目录（或 comsol.exe / comsolbatch.exe 路径），")
+        print("也可以直接把 COMSOL 文件夹或程序拖进此窗口后按回车（直接回车退出）：")
+        while True:
+            try:
+                raw = input("> ").strip().strip('"').strip("'")
+            except EOFError:
+                break
+            if not raw:
+                break
+            os.environ["FLOWCHIP_COMSOL_BATCH"] = raw
+            os.environ["FLOWCHIP_COMSOL_ROOT"] = raw
+            install = detect_comsol()
+            if install is not None:
+                os.environ["FLOWCHIP_COMSOL_BATCH"] = str(install.batch_exe)
+                try:
+                    cfg_file.write_text(str(install.batch_exe), encoding="utf-8")
+                    print(f"[成功] 已识别 {install.version}，路径已保存到 {cfg_file.name}。\n")
+                except OSError:
+                    print(f"[成功] 已识别 {install.version}。\n")
+                return install
+            print("[未识别] 该路径下未找到 comsolbatch.exe 与 comsolcompile.exe，请重新输入（直接回车退出）：")
+
+    raise RuntimeError(
+        "Local COMSOL installation not found. Set FLOWCHIP_COMSOL_ROOT or FLOWCHIP_COMSOL_BATCH."
+    )
 
 
 def run_relay(
@@ -183,18 +334,20 @@ def run_relay(
     poll_interval: float = 3.0,
     heartbeat_interval: float = 30.0,
     timeout: int = 1800,
+    verify_ssl: bool = True,
     once: bool = False,
+    prompt_work_dir: bool = True,
 ) -> None:
-    install = detect_comsol()
-    if install is None:
-        raise RuntimeError(
-            "Local COMSOL installation not found. Set FLOWCHIP_COMSOL_ROOT or FLOWCHIP_COMSOL_BATCH."
-        )
-
-    work_root = Path(work_dir) if work_dir else _default_work_root()
-    work_root.mkdir(parents=True, exist_ok=True)
+    base_dir = Path(work_dir) if work_dir else _default_work_root()
+    if prompt_work_dir and not once:
+        work_root = _choose_work_dir_dialog(base_dir)
+    else:
+        work_root = base_dir
+        work_root.mkdir(parents=True, exist_ok=True)
     work_root = work_root.resolve()
     _warn_if_risky_path(work_root)
+
+    install = _ensure_comsol_install()
 
     base = server_url.rstrip("/")
     hostname = socket.gethostname()
@@ -223,6 +376,7 @@ def run_relay(
             "headers": headers,
             "payload": hb_payload,
             "interval": max(5.0, float(heartbeat_interval)),
+            "verify_ssl": verify_ssl,
             "stop_event": stop_event,
         },
         name="comsol-relay-heartbeat",
@@ -231,7 +385,7 @@ def run_relay(
     hb_thread.start()
 
     try:
-        with httpx.Client(headers=headers, timeout=60.0) as client:
+        with httpx.Client(headers=headers, timeout=60.0, verify=verify_ssl) as client:
             while True:
                 try:
                     resp = client.post(
@@ -259,13 +413,11 @@ def run_relay(
                 LOG.info("Claimed simulation task %s (job %s, dir=%s)", task_id, job_id, job_dir)
 
                 try:
-                    output = asyncio.run(
-                        _run_local_mcp_simulation(
-                            task["payload"],
-                            template_version,
-                            timeout,
-                            job_dir=str(job_dir),
-                        )
+                    output = _run_local_simulation(
+                        task["payload"],
+                        template_version,
+                        timeout,
+                        job_dir=job_dir,
                     )
                     complete_body: dict[str, Any] = {
                         "node_id": eff_node_id,
@@ -346,21 +498,30 @@ def main() -> None:
     parser.add_argument("--poll-interval", type=float, default=3.0)
     parser.add_argument("--heartbeat-interval", type=float, default=30.0)
     parser.add_argument("--timeout", type=int, default=int(os.getenv("FLOWCHIP_SOLVER_TIMEOUT", "1800")))
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification (only for self-signed test servers)",
+    )
     args = parser.parse_args()
 
     _configure_logging()
     if not args.server or not args.token:
         raise SystemExit("Both --server (or FLOWCHIP_REMOTE_SERVER) and --token (or FLOWCHIP_COMPUTE_TOKEN) are required")
-    run_relay(
-        server_url=args.server,
-        token=args.token,
-        node_id=args.node_id or None,
-        work_dir=args.work_dir or None,
-        cleanup_work_dir=args.cleanup_work_dir,
-        poll_interval=args.poll_interval,
-        heartbeat_interval=args.heartbeat_interval,
-        timeout=args.timeout,
-    )
+    try:
+        run_relay(
+            server_url=args.server,
+            token=args.token,
+            node_id=args.node_id or None,
+            work_dir=args.work_dir or None,
+            cleanup_work_dir=args.cleanup_work_dir,
+            poll_interval=args.poll_interval,
+            heartbeat_interval=args.heartbeat_interval,
+            timeout=args.timeout,
+            verify_ssl=not args.insecure,
+        )
+    except KeyboardInterrupt:
+        LOG.info("COMSOL Compute Relay stopped by user.")
 
 
 if __name__ == "__main__":

@@ -467,6 +467,7 @@ class Simulation(Strict):
         min_length=1, max_length=16
     )
     outlet_pressure_pa: float = Field(ge=-1e7, le=1e7, allow_inf_nan=False)
+    compute_node_id: str | None = Field(default=None, max_length=128)
     inlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
     outlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
     dimension: Literal["2D", "3D"] = "2D"

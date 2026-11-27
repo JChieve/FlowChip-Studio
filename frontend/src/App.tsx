@@ -4,6 +4,7 @@ import { neutralTheme } from '@astryxdesign/theme-neutral/built';
 import { Button } from '@astryxdesign/core/Button';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
@@ -72,6 +73,7 @@ import {
   fetchModelConfigModels,
   fetchModelConfigs,
   fetchModelProviders,
+  fetchMyComputeNodes,
   fetchProjectRuns,
   fetchProjects,
   fetchProjectVersions,
@@ -86,6 +88,7 @@ import {
   startDesignRun,
   submitDecision,
   subscribeRunEvents,
+  type ComputeNodeInfo,
 } from './api';
 import { STANDARD_CHIP_TEMPLATES } from './presets/standardChips';
 import { ChipCanvas } from './components/ChipCanvas';
@@ -111,6 +114,7 @@ type ExtendedSimulation = Simulation & {
   inlet_port_names?: string[] | null;
   outlet_port_names?: string[] | null;
   single_unit_only?: boolean | null;
+  compute_node_id?: string | null;
 };
 
 const BLOCKS_INLET_RE = /^(?:w_)?(?:inlet|input|in|feed|sample|sheath)(?:$|[_-]|\d)/i;
@@ -622,6 +626,9 @@ function sanitizeSimulationForDesign(design: Design): Simulation | null {
     inlet_flow_ul_min: rawSim.inlet_flow_ul_min || [2],
     outlet_pressure_pa: finiteOr(rawSim.outlet_pressure_pa, 0),
     ...(rawSim.mesh_level != null ? { mesh_level: rawSim.mesh_level } : {}),
+    ...(rawSim.compute_node_id && rawSim.compute_node_id !== 'auto'
+      ? { compute_node_id: rawSim.compute_node_id }
+      : {}),
   };
 
   if (design.chip_type === 'blocks') {
@@ -1254,6 +1261,7 @@ export const App: React.FC = () => {
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [capabilitiesRefreshing, setCapabilitiesRefreshing] = useState(false);
+  const [computeNodes, setComputeNodes] = useState<ComputeNodeInfo[]>([]);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [rollingBackVersionId, setRollingBackVersionId] = useState<string | null>(null);
@@ -1812,6 +1820,9 @@ export const App: React.FC = () => {
     try {
       const caps = await fetchCapabilities();
       setCapabilities(caps);
+      fetchMyComputeNodes()
+        .then((res) => setComputeNodes(res.nodes || []))
+        .catch(() => setComputeNodes([]));
       const [projs, providersList, configsList] = await Promise.all([
         fetchProjects(),
         fetchModelProviders().catch(() => [] as ModelProviderInfo[]),
@@ -2229,8 +2240,14 @@ export const App: React.FC = () => {
     if (!getAuthToken()) return;
     setCapabilitiesRefreshing(true);
     try {
-      const caps = await fetchCapabilities();
+      const [caps, myNodes] = await Promise.all([
+        fetchCapabilities(),
+        fetchMyComputeNodes().catch(() => null),
+      ]);
       setCapabilities(caps);
+      if (myNodes) {
+        setComputeNodes(myNodes.nodes || []);
+      }
       if (!silent) {
         if (!caps.solver_configured) {
           showToast('后端尚未配置 COMSOL 求解器');
@@ -3813,6 +3830,18 @@ export const App: React.FC = () => {
                     <Badge variant="warning" label="LLM 未配置 · 点击接入" />
                   </button>
                 )}
+                {capabilities?.solver_configured &&
+                  capabilities.solver_mode === 'relay' &&
+                  (capabilities.compute_nodes_online ?? 0) === 0 && (
+                    <button
+                      type="button"
+                      className="cursor-pointer border-0 bg-transparent p-0"
+                      onClick={() => openSettings('connection')}
+                      title="点击前往下载本地 COMSOL Windows 客户端"
+                    >
+                      <Badge variant="warning" label="COMSOL 算力离线 · 下载客户端" />
+                    </button>
+                  )}
               </div>
               <h1>今天想设计什么芯片？</h1>
               <p className="lead">
@@ -4260,6 +4289,30 @@ export const App: React.FC = () => {
                         </div>
                       </div>
 
+                      {apiHealthy &&
+                        Boolean(getAuthToken()) &&
+                        capabilities?.solver_configured &&
+                        capabilities.solver_mode === 'relay' &&
+                        (capabilities.compute_nodes_online ?? 0) === 0 && (
+                          <div style={{ marginBottom: 10 }}>
+                            <Banner
+                              status="warning"
+                              container="card"
+                              title="尚未连接本地 COMSOL 算力节点"
+                              description="仿真求解需要连接装有 COMSOL 的本地电脑（免 Python 环境，下载压缩包解压双击 start.bat 即可上线）。"
+                              endContent={
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  icon={<Download className="h-3.5 w-3.5" />}
+                                  label="去下载客户端"
+                                  onClick={() => openSettings('connection')}
+                                />
+                              }
+                            />
+                          </div>
+                        )}
+
                       <div className="sim-control-card">
                         <div className="sim-control-grid">
                           <div className="sim-field">
@@ -4356,20 +4409,53 @@ export const App: React.FC = () => {
                                 type="number"
                                 step={10}
                                 value={formDesign.simulation?.outlet_pressure_pa ?? 0}
-                                onChange={(e) => {
-                                  const v = Number(e.target.value) || 0;
-                                  setFormDesign((prev) => ({
-                                    ...prev,
-                                    simulation: {
-                                      ...(prev.simulation || buildDefaultSimForDesign(prev)),
-                                      outlet_pressure_pa: v,
-                                    },
-                                  }));
-                                }}
                               />
                               <span className="unit">Pa</span>
                             </label>
                           </div>
+
+                          {capabilities?.solver_mode === 'relay' && (
+                            <div className="sim-field" style={{ gridColumn: '1 / -1' }}>
+                              <span className="sim-field-label">运行算力节点</span>
+                              <label className="input">
+                                <select
+                                  value={
+                                    (formDesign.simulation as ExtendedSimulation | null)
+                                      ?.compute_node_id || 'auto'
+                                  }
+                                  onChange={(e) => {
+                                    const nodeVal = e.target.value;
+                                    setFormDesign((prev) => {
+                                      const base = (prev.simulation ||
+                                        buildDefaultSimForDesign(prev)) as ExtendedSimulation;
+                                      return {
+                                        ...prev,
+                                        simulation: {
+                                          ...base,
+                                          compute_node_id: nodeVal === 'auto' ? null : nodeVal,
+                                        } as Simulation,
+                                      };
+                                    });
+                                  }}
+                                >
+                                  <option value="auto">自动分配（优先我的个人节点）</option>
+                                  <option value="personal">仅我的个人节点（不走公共节点）</option>
+                                  <option value="public">仅公共节点</option>
+                                  {computeNodes.length > 0 && (
+                                    <optgroup label="指定在线机器">
+                                      {computeNodes.map((node) => (
+                                        <option key={node.id} value={node.id}>
+                                          {node.hostname}（
+                                          {node.owner ? '个人节点' : '公共节点'} · {node.cpu_count}{' '}
+                                          核）
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                              </label>
+                            </div>
+                          )}
                         </div>
 
                         <div className="sim-control-foot">
@@ -5036,6 +5122,7 @@ export const App: React.FC = () => {
           setLoginCodeInput('');
           setAuthToken('');
           setCapabilities(null);
+          setComputeNodes([]);
           setProjects([]);
           setModelConfigs([]);
           setAuthError(null);
@@ -5510,7 +5597,12 @@ export const App: React.FC = () => {
 
       <SettingsModal
         isOpen={showSettingsModal}
-        onClose={() => setShowSettingsModal(false)}
+        onClose={() => {
+          setShowSettingsModal(false);
+          if (apiHealthy && getAuthToken()) {
+            void refreshCapabilities(true);
+          }
+        }}
         activeTab={settingsTab}
         onChangeTab={(tab) => {
           setSettingsTab(tab);
@@ -5557,6 +5649,7 @@ export const App: React.FC = () => {
           setTokenInput('');
           setLoginCodeInput('');
           setCapabilities(null);
+          setComputeNodes([]);
           showToast('已退出登录');
         }}
       />
