@@ -2,7 +2,7 @@
 
 Supports four execution modes in priority order:
   1. Remote COMSOL MCP over Streamable HTTP (`FLOWCHIP_COMSOL_MCP_URL`)
-  2. Remote Pull-based Compute Relay (`FLOWCHIP_COMSOL_MODE=relay` + `FLOWCHIP_COMPUTE_TOKEN`)
+  2. Remote Pull-based Compute Relay (`FLOWCHIP_COMSOL_MODE=relay`)
   3. Local COMSOL MCP over stdio (`FLOWCHIP_COMSOL_MODE=local`, `FLOWCHIP_COMSOL_ROOT`, or `FLOWCHIP_COMSOL_BATCH`)
   4. Legacy local executable (`FLOWCHIP_SOLVER_EXECUTABLE` + `FLOWCHIP_SOLVER_TEMPLATE_VERSION`)
 """
@@ -42,7 +42,7 @@ def active_solver_mode() -> str | None:
         return "mcp_http"
     mode = os.getenv("FLOWCHIP_COMSOL_MODE", "").strip().lower()
     if mode == "relay":
-        return "relay" if os.getenv("FLOWCHIP_COMPUTE_TOKEN", "").strip() else None
+        return "relay"
     if mode == "local" or os.getenv("FLOWCHIP_COMSOL_ROOT", "").strip() or os.getenv("FLOWCHIP_COMSOL_BATCH", "").strip():
         return "mcp_local"
     if os.getenv("FLOWCHIP_SOLVER_EXECUTABLE", "").strip() and os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION", "").strip():
@@ -54,7 +54,7 @@ def effective_template_version() -> str:
     return os.getenv("FLOWCHIP_SOLVER_TEMPLATE_VERSION", "").strip() or DEFAULT_TEMPLATE_VERSION
 
 
-def solver_capabilities(conn=None) -> dict[str, Any]:
+def solver_capabilities(conn=None, identity: str | None = None) -> dict[str, Any]:
     """Return capability metadata for `/api/capabilities`."""
     mode = active_solver_mode()
     info: dict[str, Any] = {
@@ -64,7 +64,19 @@ def solver_capabilities(conn=None) -> dict[str, Any]:
         "compute_nodes_online": 0,
     }
     if mode == "relay" and conn is not None:
-        rows = conn.execute("SELECT id, hostname, version, cpu_count, last_seen FROM compute_nodes").fetchall()
+        cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(compute_nodes)").fetchall()
+        }
+        if identity and "owner" in cols:
+            rows = conn.execute(
+                "SELECT id, hostname, version, cpu_count, last_seen FROM compute_nodes WHERE owner=? OR owner IS NULL",
+                (identity,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, hostname, version, cpu_count, last_seen FROM compute_nodes"
+            ).fetchall()
         online = _filter_online_nodes(rows)
         info["compute_nodes_online"] = len(online)
     elif mode == "mcp_local":

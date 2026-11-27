@@ -77,7 +77,7 @@ def _prune_failures(client_key: str, current: float) -> list[float]:
 
 def capabilities_payload(conn, identity: str):
     active = llm.selected_config_summary(conn, identity)
-    solver = solver_capabilities(conn)
+    solver = solver_capabilities(conn, identity)
     return {
         "model_configured": active is not None,
         "active_model": active,
@@ -142,7 +142,7 @@ Owner = Annotated[str, Depends(owner)]
 Key = Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=128)]
 
 register_routes(app, owner)
-register_compute_routes(app)
+register_compute_routes(app, owner)
 
 
 def one(conn, sql, *args):

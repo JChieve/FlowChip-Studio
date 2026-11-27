@@ -28,10 +28,10 @@ LOG = logging.getLogger("flowchip.worker")
 MODES = ("all", "runs", "jobs")
 CAD = {"geometry.dxf": "application/dxf", "parameters.json": "application/json",
        "ports.json": "application/json", "preview.json": "application/json"}
-RESULTS = {"result.json": "application/json", "solver.log": "text/plain", "solution.mph": "application/octet-stream",
+RESULTS = {"result.json": "application/json", "solver.log": "text/plain",
            "metrics.csv": "text/csv", "velocity.png": "image/png", "pressure.png": "image/png",
            "streamlines.png": "image/png"}
-OPTIONAL_RESULTS = {"sim_field_3d.json": "application/json"}
+OPTIONAL_RESULTS = {"sim_field_3d.json": "application/json", "solution.mph": "application/octet-stream"}
 
 _ENV_ERROR_KEYWORDS = (
     "solver_not_configured",
@@ -297,7 +297,7 @@ async def mcp_build(job_id: str, directory: Path | None = None):
         args=["-m", "engineering.server"],
         env={**os.environ, "FLOWCHIP_DATA": str(root())},
     )
-    cad_timeout = max(30, int(os.getenv("FLOWCHIP_CAD_TIMEOUT", "180")))
+    cad_timeout = max(30, int(os.getenv("FLOWCHIP_CAD_TIMEOUT", "660")))
     err_log_path = (directory / "cad_mcp.log") if directory else None
     timed_out = False
     with ExitStack() as stack:

@@ -97,6 +97,7 @@ def run_comsol_simulation(
     template_version: str = DEFAULT_TEMPLATE_VERSION,
     job_dir: str | None = None,
     include_artifacts: bool = True,
+    include_mph: bool | None = None,
     mesh_level: int | None = None,
     enable_mesh_check: bool | None = None,
 ) -> dict[str, Any]:
@@ -106,10 +107,15 @@ def run_comsol_simulation(
     over Streamable HTTP (self-contained inputs + base64-encoded output artifacts).
     """
     dim = str((parameters.get("simulation") or {}).get("dimension", "2D"))
+    eff_include_mph = (
+        include_mph
+        if include_mph is not None
+        else os.getenv("FLOWCHIP_UPLOAD_MPH", "0").strip().lower() in {"1", "true", "yes"}
+    )
     start = time.monotonic()
     LOG.info(
-        "run_comsol_simulation queued (dim=%s, template=%s, has_job_dir=%s, include_artifacts=%s)",
-        dim, template_version, bool(job_dir), include_artifacts,
+        "run_comsol_simulation queued (dim=%s, template=%s, has_job_dir=%s, include_artifacts=%s, include_mph=%s)",
+        dim, template_version, bool(job_dir), include_artifacts, eff_include_mph,
     )
 
     def _execute(work_dir: Path) -> dict[str, Any]:
@@ -125,7 +131,7 @@ def run_comsol_simulation(
             if job_dir:
                 payload["job_dir"] = str(work_dir)
             if include_artifacts:
-                payload["artifacts_b64"] = _encode_artifacts(work_dir)
+                payload["artifacts_b64"] = _encode_artifacts(work_dir, include_mph=eff_include_mph)
             elif not job_dir:
                 payload["artifacts_b64"] = {}
             LOG.info(
@@ -209,11 +215,13 @@ def _prepare_inputs(
         (work_dir / "geometry.dxf").write_bytes(base64.b64decode(geometry_dxf_b64))
 
 
-def _encode_artifacts(work_dir: Path) -> dict[str, str]:
+def _encode_artifacts(work_dir: Path, *, include_mph: bool = False) -> dict[str, str]:
     encoded: dict[str, str] = {}
     for name in (*REQUIRED_RESULT_FILES, *OPTIONAL_RESULT_FILES):
+        if name == "solution.mph" and not include_mph:
+            continue
         path = work_dir / name
-        if path.is_file():
+        if path.is_file() and path.stat().st_size > 0:
             encoded[name] = base64.b64encode(path.read_bytes()).decode("ascii")
     return encoded
 
