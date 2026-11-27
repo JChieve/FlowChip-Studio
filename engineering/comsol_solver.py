@@ -26,7 +26,6 @@ DEFAULT_TEMPLATE_VERSION = "comsol-laminar-v1"
 REQUIRED_RESULT_FILES = (
     "result.json",
     "solver.log",
-    "solution.mph",
     "metrics.csv",
     "velocity.png",
     "pressure.png",
@@ -34,6 +33,7 @@ REQUIRED_RESULT_FILES = (
 )
 OPTIONAL_RESULT_FILES = (
     "sim_field_3d.json",
+    "solution.mph",
 )
 
 
@@ -1363,6 +1363,53 @@ def validate_solver_result(result: dict[str, Any], template_version: str) -> dic
     return result
 
 
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if platform.system() == "Windows":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
+def _run_subprocess(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+) -> tuple[int, str, str]:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return proc.returncode, stdout or "", stderr or ""
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout) from None
+
+
 def run_comsol_job_dir(
     job_dir: Path,
     template_version: str = DEFAULT_TEMPLATE_VERSION,
@@ -1431,22 +1478,19 @@ def run_comsol_job_dir(
     try:
         comp_cmd = [str(install.compile_exe), str(java_file)]
         log_chunks.append(f"[FlowChip COMSOL] compile: {' '.join(comp_cmd)}")
-        comp = subprocess.run(
+        comp_rc, comp_out, comp_err = _run_subprocess(
             comp_cmd,
             cwd=job_dir,
             env=safe_env,
-            capture_output=True,
-            text=True,
             timeout=min(180, eff_timeout),
-            check=False,
         )
-        if comp.stdout:
-            log_chunks.append(comp.stdout)
-        if comp.stderr:
-            log_chunks.append(comp.stderr)
-        if comp.returncode != 0 or not class_file.is_file():
+        if comp_out:
+            log_chunks.append(comp_out)
+        if comp_err:
+            log_chunks.append(comp_err)
+        if comp_rc != 0 or not class_file.is_file():
             tail = "\n".join("\n".join(log_chunks).splitlines()[-25:])
-            raise RuntimeError(f"comsolcompile failed (exit={comp.returncode}):\n{tail}")
+            raise RuntimeError(f"comsolcompile failed (exit={comp_rc}):\n{tail}")
 
         batch_cmd = [
             str(install.batch_exe),
@@ -1460,24 +1504,26 @@ def run_comsol_job_dir(
             batch_cmd.extend(["-np", cores])
 
         log_chunks.append(f"[FlowChip COMSOL] batch: {' '.join(batch_cmd)}")
-        batch = subprocess.run(
+        batch_rc, batch_out, batch_err = _run_subprocess(
             batch_cmd,
             cwd=job_dir,
             env=safe_env,
-            capture_output=True,
-            text=True,
             timeout=eff_timeout,
-            check=False,
         )
-        if batch.stdout:
-            log_chunks.append(batch.stdout)
-        if batch.stderr:
-            log_chunks.append(batch.stderr)
+        if batch_out:
+            log_chunks.append(batch_out)
+        if batch_err:
+            log_chunks.append(batch_err)
         if batch_log.is_file():
             log_chunks.append("--- comsol_batch.log ---\n" + batch_log.read_text("utf-8", errors="replace"))
-        if batch.returncode != 0:
+        if batch_rc != 0:
             tail = "\n".join("\n".join(log_chunks).splitlines()[-25:])
-            raise RuntimeError(f"comsolbatch failed (exit={batch.returncode}):\n{tail}")
+            raise RuntimeError(f"comsolbatch failed (exit={batch_rc}):\n{tail}")
+    except subprocess.TimeoutExpired:
+        log_chunks.append(f"[FlowChip COMSOL] timed out after {eff_timeout}s; terminated process tree.")
+        if batch_log.is_file():
+            log_chunks.append("--- comsol_batch.log ---\n" + batch_log.read_text("utf-8", errors="replace"))
+        raise
     finally:
         solver_log.write_text("\n".join(log_chunks).strip() + "\n", encoding="utf-8")
 

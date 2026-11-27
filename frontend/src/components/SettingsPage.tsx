@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -18,6 +19,7 @@ import {
   Sparkles,
   Star,
   Sun,
+  Terminal,
   Trash2,
   Wrench,
   X,
@@ -32,9 +34,14 @@ import {
   createModelConfig,
   deleteModelConfig,
   fetchModelConfigModels,
+  fetchMyComputeNodes,
+  getApiBase,
+  revokeComputeToken,
+  rotateComputeToken,
   setDefaultModelConfig,
   testModelConfig,
   updateModelConfig,
+  type ComputeNodeInfo,
 } from '../api';
 import {
   DEFAULT_APPEARANCE,
@@ -323,19 +330,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
 
+  // Personal COMSOL compute relay state
+  const [computeNodes, setComputeNodes] = useState<ComputeNodeInfo[]>([]);
+  const [hasPersonalComputeToken, setHasPersonalComputeToken] = useState(false);
+  const [computeLoading, setComputeLoading] = useState(false);
+  const [computeBusy, setComputeBusy] = useState(false);
+  const [computeError, setComputeError] = useState<string | null>(null);
+  const [freshComputeToken, setFreshComputeToken] = useState<string | null>(null);
+
   const editingConfig = useMemo(
     () => modelConfigs.find((c) => c.id === editingId) || null,
     [modelConfigs, editingId]
   );
 
+  const refreshComputeNodes = useCallback(async () => {
+    if (!hasAuthToken || !apiHealthy) return;
+    setComputeLoading(true);
+    setComputeError(null);
+    try {
+      const res = await fetchMyComputeNodes();
+      setHasPersonalComputeToken(res.has_personal_token);
+      setComputeNodes(res.nodes || []);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : String(err);
+      setComputeError(msg);
+    } finally {
+      setComputeLoading(false);
+    }
+  }, [hasAuthToken, apiHealthy]);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setFreshComputeToken(null);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
+
+  useEffect(() => {
+    if (!hasAuthToken) {
+      setComputeNodes([]);
+      setHasPersonalComputeToken(false);
+      setFreshComputeToken(null);
+      setComputeError(null);
+    }
+  }, [hasAuthToken]);
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'connection' && hasAuthToken && apiHealthy) {
+      void refreshComputeNodes();
+    }
+  }, [isOpen, activeTab, hasAuthToken, apiHealthy, refreshComputeNodes]);
 
   useEffect(() => {
     if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
@@ -369,6 +418,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const needsAuth = !apiHealthy || !hasAuthToken;
   const activeTest = editingId ? testResults[editingId] : undefined;
+  const effectiveServerUrl =
+    getApiBase() || (typeof window !== 'undefined' ? window.location.origin : 'https://your-server');
+  const relayCommand = `python -m engineering.comsol_relay --server ${effectiveServerUrl} --token ${
+    freshComputeToken || '<你的专属Token>'
+  } --work-dir C:\\FlowChipWork`;
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onShowToast(`已复制${label}`);
+    } catch {
+      onShowToast('复制失败，请手动选中复制');
+    }
+  };
+
+  const handleRotateComputeToken = async () => {
+    setComputeBusy(true);
+    setComputeError(null);
+    try {
+      const res = await rotateComputeToken();
+      setFreshComputeToken(res.token);
+      setHasPersonalComputeToken(true);
+      onShowToast('已生成专属 COMSOL Token，请及时复制保存');
+      await refreshComputeNodes();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : String(err);
+      setComputeError(msg);
+      onShowToast(`生成失败: ${msg}`);
+    } finally {
+      setComputeBusy(false);
+    }
+  };
+
+  const handleRevokeComputeToken = async () => {
+    setComputeBusy(true);
+    setComputeError(null);
+    try {
+      await revokeComputeToken();
+      setFreshComputeToken(null);
+      setHasPersonalComputeToken(false);
+      onShowToast('已吊销专属 COMSOL Token');
+      await refreshComputeNodes();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.detail : String(err);
+      setComputeError(msg);
+      onShowToast(`吊销失败: ${msg}`);
+    } finally {
+      setComputeBusy(false);
+    }
+  };
 
   const startCreateModel = (providerId = 'deepseek') => {
     setEditingId(null);
@@ -1197,6 +1296,150 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                       />
                     </div>
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="settings-section-title">本地 COMSOL 算力节点</h3>
+                  <div className="settings-card">
+                    <div className="settings-card-head">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <Terminal className="h-4 w-4 text-[var(--text-2)]" />
+                        <span>专属算力接入（仅拉取本人仿真任务）</span>
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        isLoading={computeLoading}
+                        isDisabled={needsAuth}
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        label="刷新状态"
+                        onClick={() => void refreshComputeNodes()}
+                      />
+                    </div>
+
+                    {needsAuth ? (
+                      <div style={{ fontSize: 13, color: 'var(--text-3)' }}>
+                        请先完成下方登录，再生成个人 COMSOL 算力 Token。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.55 }}>
+                          在装有 COMSOL 的本地电脑运行出站代理，无需公网 IP 或端口映射；求解完成的{' '}
+                          <span className="mono">solution.mph</span> 将直接保存在本机工作目录。
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <Badge
+                            variant={hasPersonalComputeToken ? 'success' : 'neutral'}
+                            label={hasPersonalComputeToken ? '已配置专属 Token' : '尚未生成专属 Token'}
+                          />
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            isLoading={computeBusy}
+                            icon={<KeyRound className="h-3.5 w-3.5" />}
+                            label={hasPersonalComputeToken ? '重置专属 Token' : '生成专属 Token'}
+                            onClick={() => void handleRotateComputeToken()}
+                          />
+                          {hasPersonalComputeToken && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              isDisabled={computeBusy}
+                              icon={<Trash2 className="h-3.5 w-3.5" />}
+                              label="吊销 Token"
+                              onClick={() => void handleRevokeComputeToken()}
+                            />
+                          )}
+                        </div>
+
+                        {freshComputeToken && (
+                          <Banner
+                            status="warning"
+                            container="card"
+                            title="请立即保存你的专属 Token（关闭弹窗后不再明文显示）"
+                            description={freshComputeToken}
+                            endContent={
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Copy className="h-3.5 w-3.5" />}
+                                label="复制 Token"
+                                onClick={() => void copyText(freshComputeToken, '专属 Token')}
+                              />
+                            }
+                          />
+                        )}
+
+                        <div className="form-field">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <label>本地 Windows 启动命令</label>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                              onClick={() => void copyText(relayCommand, '启动命令')}
+                            >
+                              <Copy className="h-3 w-3" />
+                              复制命令
+                            </button>
+                          </div>
+                          <pre
+                            className="mono"
+                            style={{
+                              margin: 0,
+                              padding: '10px 12px',
+                              borderRadius: 8,
+                              fontSize: 11.5,
+                              lineHeight: 1.5,
+                              background: 'var(--surface-2)',
+                              border: '1px solid var(--border)',
+                              overflowX: 'auto',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            {relayCommand}
+                          </pre>
+                        </div>
+
+                        {computeError && (
+                          <Banner status="error" container="card" title="算力节点状态获取失败" description={computeError} />
+                        )}
+
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-2)', marginBottom: 6 }}>
+                            当前在线节点 ({computeNodes.length})
+                          </div>
+                          {computeNodes.length === 0 ? (
+                            <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
+                              暂无在线 COMSOL 节点。在本地电脑运行上方命令后，点击「刷新状态」即可看到节点上线。
+                            </div>
+                          ) : (
+                            <div className="settings-rows-card">
+                              {computeNodes.map((node) => (
+                                <div key={node.id} className="settings-row">
+                                  <div>
+                                    <div className="settings-row-info" style={{ gap: 6 }}>
+                                      <span>{node.hostname}</span>
+                                      <Badge
+                                        variant={node.owner ? 'success' : 'neutral'}
+                                        label={node.owner ? '个人节点' : '公共节点'}
+                                      />
+                                    </div>
+                                    <div className="settings-row-sub mono">
+                                      {node.version || 'COMSOL'} · {node.cpu_count} 核
+                                    </div>
+                                  </div>
+                                  <Badge variant="success" label="在线" />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </section>
 

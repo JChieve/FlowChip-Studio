@@ -114,9 +114,15 @@ def init():
           token_hash TEXT PRIMARY KEY, identity TEXT NOT NULL,
           code_hash TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS compute_tokens (
+          owner TEXT PRIMARY KEY,
+          token_hash TEXT UNIQUE NOT NULL,
+          created_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS compute_nodes (
           id TEXT PRIMARY KEY, hostname TEXT NOT NULL, version TEXT,
-          cpu_count INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL
+          cpu_count INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL,
+          owner TEXT
         );
         CREATE TABLE IF NOT EXISTS compute_tasks (
           id TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
@@ -126,6 +132,13 @@ def init():
         );
         CREATE INDEX IF NOT EXISTS compute_tasks_queue ON compute_tasks(status, created_at);
         """)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(compute_nodes)").fetchall()}
+        if "owner" not in cols:
+            conn.execute("ALTER TABLE compute_nodes ADD COLUMN owner TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS compute_nodes_owner ON compute_nodes(owner, last_seen)"
+        )
+        conn.commit()
     finally:
         conn.close()
 

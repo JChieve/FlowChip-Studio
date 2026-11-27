@@ -17,6 +17,25 @@ import {
   PortInfo,
 } from './types';
 
+export interface ComputeNodeInfo {
+  id: string;
+  hostname: string;
+  version?: string | null;
+  cpu_count: number;
+  last_seen: string;
+  owner?: string | null;
+}
+
+export interface ComputeTokenResponse {
+  token: string;
+  created_at: string;
+}
+
+export interface MyComputeNodesResponse {
+  has_personal_token: boolean;
+  nodes: ComputeNodeInfo[];
+}
+
 const TOKEN_STORAGE_KEY = 'fc-auth-token';
 const API_BASE_STORAGE_KEY = 'fc-api-base';
 
@@ -626,4 +645,22 @@ export async function testModelConfig(configId: string): Promise<ModelTestResult
 
 export async function fetchModelConfigModels(configId: string): Promise<ModelDiscoveryResult> {
   return requestJson<ModelDiscoveryResult>(`/api/model-configs/${configId}/models`);
+}
+
+/* ---------- Personal COMSOL Compute Relay ---------- */
+
+export async function fetchMyComputeNodes(): Promise<MyComputeNodesResponse> {
+  return requestJson<MyComputeNodesResponse>('/api/compute/my-nodes');
+}
+
+export async function rotateComputeToken(): Promise<ComputeTokenResponse> {
+  return requestJson<ComputeTokenResponse>('/api/compute/token', {
+    method: 'POST',
+  });
+}
+
+export async function revokeComputeToken(): Promise<{ revoked: boolean }> {
+  return requestJson<{ revoked: boolean }>('/api/compute/token', {
+    method: 'DELETE',
+  });
 }

@@ -15,9 +15,12 @@ import base64
 import json
 import logging
 import os
+import re
+import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -30,6 +33,7 @@ from engineering.comsol_solver import detect_comsol
 
 LOG = logging.getLogger("flowchip.comsol_relay")
 _MAX_FAILURE_LOG_BYTES = 512 * 1024
+_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _configure_logging() -> None:
@@ -66,6 +70,58 @@ def _format_exception(exc: BaseException) -> str:
         msg = str(leaf).strip()
         parts.append(f"{type(leaf).__name__}: {msg}" if msg else type(leaf).__name__)
     return " | ".join(parts)
+
+
+def _default_work_root() -> Path:
+    env_dir = os.getenv("FLOWCHIP_RELAY_WORK_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if os.name == "nt":
+        return Path("C:/FlowChipWork")
+    return Path(tempfile.gettempdir()) / "flowchip_work"
+
+
+def _warn_if_risky_path(path: Path) -> None:
+    path_str = str(path)
+    if any(ord(ch) > 127 for ch in path_str) or " " in path_str:
+        LOG.warning(
+            "Work directory '%s' contains non-ASCII characters or spaces; "
+            "COMSOL CLI on Windows may fail. Recommend using an ASCII path like C:\\FlowChipWork.",
+            path_str,
+        )
+
+
+def _prepare_job_dir(work_root: Path, job_id: str) -> Path:
+    root_resolved = work_root.resolve()
+    safe_job = _SAFE_ID_RE.sub("_", str(job_id)).strip("._-") or "unknown"
+    candidate = (root_resolved / f"job_{safe_job}").resolve()
+    if candidate.parent != root_resolved:
+        raise ValueError(f"Unsafe job work directory derived from job_id={job_id!r}")
+    if candidate.exists():
+        suffix = time.strftime("%Y%m%d_%H%M%S")
+        candidate = (root_resolved / f"job_{safe_job}_{suffix}").resolve()
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate
+
+
+def _heartbeat_loop(
+    *,
+    base: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    interval: float,
+    stop_event: threading.Event,
+) -> None:
+    """Continuously send node heartbeats in a background thread so long simulations never mark the node offline."""
+    with httpx.Client(headers=headers, timeout=30.0) as hb_client:
+        while not stop_event.is_set():
+            try:
+                hb = hb_client.post(f"{base}/api/compute/nodes/heartbeat", json=payload)
+                hb.raise_for_status()
+            except Exception as exc:
+                LOG.warning("Heartbeat failed: %s", exc)
+            if stop_event.wait(interval):
+                break
 
 
 def _encode_failure_solver_log(work_dir: Path) -> dict[str, str]:
@@ -122,6 +178,8 @@ def run_relay(
     server_url: str,
     token: str,
     node_id: str | None = None,
+    work_dir: str | Path | None = None,
+    cleanup_work_dir: bool = False,
     poll_interval: float = 3.0,
     heartbeat_interval: float = 30.0,
     timeout: int = 1800,
@@ -133,71 +191,80 @@ def run_relay(
             "Local COMSOL installation not found. Set FLOWCHIP_COMSOL_ROOT or FLOWCHIP_COMSOL_BATCH."
         )
 
+    work_root = Path(work_dir) if work_dir else _default_work_root()
+    work_root.mkdir(parents=True, exist_ok=True)
+    work_root = work_root.resolve()
+    _warn_if_risky_path(work_root)
+
     base = server_url.rstrip("/")
     hostname = socket.gethostname()
     eff_node_id = node_id or f"comsol-{hostname}"
     headers = {"Authorization": f"Bearer {token}"}
-    last_hb = 0.0
+    hb_payload = {
+        "node_id": eff_node_id,
+        "hostname": hostname,
+        "version": install.version,
+        "cpu_count": os.cpu_count() or 1,
+    }
 
     LOG.info(
-        "COMSOL Compute Relay starting | node=%s | comsol=%s | server=%s",
+        "COMSOL Compute Relay starting | node=%s | comsol=%s | work_dir=%s | server=%s",
         eff_node_id,
         install.version,
+        work_root,
         base,
     )
 
-    with httpx.Client(headers=headers, timeout=60.0) as client:
-        while True:
-            now_mono = time.monotonic()
-            if now_mono - last_hb >= heartbeat_interval:
+    stop_event = threading.Event()
+    hb_thread = threading.Thread(
+        target=_heartbeat_loop,
+        kwargs={
+            "base": base,
+            "headers": headers,
+            "payload": hb_payload,
+            "interval": max(5.0, float(heartbeat_interval)),
+            "stop_event": stop_event,
+        },
+        name="comsol-relay-heartbeat",
+        daemon=True,
+    )
+    hb_thread.start()
+
+    try:
+        with httpx.Client(headers=headers, timeout=60.0) as client:
+            while True:
                 try:
-                    hb = client.post(
-                        f"{base}/api/compute/nodes/heartbeat",
-                        json={
-                            "node_id": eff_node_id,
-                            "hostname": hostname,
-                            "version": install.version,
-                            "cpu_count": os.cpu_count() or 1,
-                        },
+                    resp = client.post(
+                        f"{base}/api/compute/tasks/claim",
+                        json={"node_id": eff_node_id},
                     )
-                    hb.raise_for_status()
-                    last_hb = now_mono
+                    if resp.status_code == 204:
+                        if once:
+                            return
+                        time.sleep(poll_interval)
+                        continue
+                    resp.raise_for_status()
+                    task = resp.json()
                 except Exception as exc:
-                    LOG.warning("Heartbeat failed: %s", exc)
-
-            try:
-                resp = client.post(
-                    f"{base}/api/compute/tasks/claim",
-                    json={"node_id": eff_node_id},
-                )
-                if resp.status_code == 204:
+                    LOG.warning("Claim failed: %s", exc)
                     if once:
-                        return
-                    time.sleep(poll_interval)
+                        raise
+                    time.sleep(max(poll_interval, 5.0))
                     continue
-                resp.raise_for_status()
-                task = resp.json()
-            except Exception as exc:
-                LOG.warning("Claim failed: %s", exc)
-                if once:
-                    raise
-                time.sleep(max(poll_interval, 5.0))
-                continue
 
-            task_id = task["task_id"]
-            job_id = task["job_id"]
-            template_version = task["template_version"]
-            LOG.info("Claimed simulation task %s (job %s)", task_id, job_id)
+                task_id = task["task_id"]
+                job_id = task["job_id"]
+                template_version = task["template_version"]
+                job_dir = _prepare_job_dir(work_root, job_id)
+                LOG.info("Claimed simulation task %s (job %s, dir=%s)", task_id, job_id, job_dir)
 
-            with tempfile.TemporaryDirectory(prefix=f"flowchip_relay_{job_id}_") as tmp_dir:
-                work_dir = Path(tmp_dir)
                 try:
                     output = asyncio.run(
                         _run_local_mcp_simulation(
                             task["payload"],
                             template_version,
                             timeout,
-                            job_dir=str(work_dir),
+                            job_dir=str(job_dir),
                         )
                     )
                     complete_body: dict[str, Any] = {
@@ -206,11 +273,15 @@ def run_relay(
                         "result": output["result"],
                         "artifacts_b64": output.get("artifacts_b64") or {},
                     }
-                    LOG.info("Simulation task %s succeeded, uploading artifacts...", task_id)
+                    mph_path = job_dir / "solution.mph"
+                    if mph_path.is_file():
+                        LOG.info("Simulation task %s succeeded (local mph=%s), uploading artifacts...", task_id, mph_path)
+                    else:
+                        LOG.info("Simulation task %s succeeded, uploading artifacts...", task_id)
                 except Exception as exc:
                     err_msg = _format_exception(exc)
                     LOG.exception("Simulation task %s failed: %s", task_id, err_msg)
-                    failure_artifacts = _encode_failure_solver_log(work_dir)
+                    failure_artifacts = _encode_failure_solver_log(job_dir)
                     complete_body = {
                         "node_id": eff_node_id,
                         "status": "failed",
@@ -223,22 +294,30 @@ def run_relay(
                         "solver.log" in failure_artifacts,
                     )
 
-            try:
-                done = client.post(
-                    f"{base}/api/compute/tasks/{task_id}/complete",
-                    json=complete_body,
-                    timeout=300.0,
-                )
-                done.raise_for_status()
-                LOG.info("Reported completion for task %s (%s)", task_id, complete_body["status"])
-            except Exception:
-                LOG.exception("Failed to report completion for task %s", task_id)
-                if once:
-                    raise
-                time.sleep(max(poll_interval, 5.0))
+                try:
+                    done = client.post(
+                        f"{base}/api/compute/tasks/{task_id}/complete",
+                        json=complete_body,
+                        timeout=300.0,
+                    )
+                    done.raise_for_status()
+                    LOG.info("Reported completion for task %s (%s)", task_id, complete_body["status"])
+                except Exception:
+                    LOG.exception("Failed to report completion for task %s", task_id)
+                    if once:
+                        raise
+                    time.sleep(max(poll_interval, 5.0))
+                finally:
+                    if cleanup_work_dir:
+                        shutil.rmtree(job_dir, ignore_errors=True)
+                    else:
+                        LOG.info("Local simulation files kept at: %s", job_dir)
 
-            if once:
-                return
+                if once:
+                    return
+    finally:
+        stop_event.set()
+        hb_thread.join(timeout=5.0)
 
 
 def main() -> None:
@@ -251,10 +330,21 @@ def main() -> None:
     parser.add_argument(
         "--token",
         default=os.getenv("FLOWCHIP_COMPUTE_TOKEN", ""),
-        help="Shared FLOWCHIP_COMPUTE_TOKEN configured on the remote server",
+        help="Compute token configured on the remote server",
     )
     parser.add_argument("--node-id", default=os.getenv("FLOWCHIP_COMPUTE_NODE_ID", ""))
+    parser.add_argument(
+        "--work-dir",
+        default=os.getenv("FLOWCHIP_RELAY_WORK_DIR", ""),
+        help="Local ASCII working directory for COMSOL runs (Windows default: C:\\FlowChipWork)",
+    )
+    parser.add_argument(
+        "--cleanup-work-dir",
+        action="store_true",
+        help="Remove per-job local directory after uploading results (default: keep local .mph and logs)",
+    )
     parser.add_argument("--poll-interval", type=float, default=3.0)
+    parser.add_argument("--heartbeat-interval", type=float, default=30.0)
     parser.add_argument("--timeout", type=int, default=int(os.getenv("FLOWCHIP_SOLVER_TIMEOUT", "1800")))
     args = parser.parse_args()
 
@@ -265,7 +355,10 @@ def main() -> None:
         server_url=args.server,
         token=args.token,
         node_id=args.node_id or None,
+        work_dir=args.work_dir or None,
+        cleanup_work_dir=args.cleanup_work_dir,
         poll_interval=args.poll_interval,
+        heartbeat_interval=args.heartbeat_interval,
         timeout=args.timeout,
     )
 
