@@ -74,6 +74,35 @@ def _circle_poly(cx: float, cy: float, diameter: float, segments: int = 48) -> P
     return Polygon(pts)
 
 
+def _junction_circle_poly(
+    cx: float,
+    cy: float,
+    diameter: float,
+    conns: list[tuple[tuple[float, float], float]],
+    segments: int = 48,
+) -> Polygon:
+    """构造节点过渡圆多边形，并将相连通道的端面角点角度精确纳入顶点，消除内接弦差台阶。"""
+    r = diameter / 2.0
+    angles: list[float] = [2.0 * math.pi * i / segments for i in range(segments)]
+    for (ox, oy), _ in conns:
+        vx, vy = ox - cx, oy - cy
+        if math.hypot(vx, vy) > 1e-9:
+            ang = math.atan2(vy, vx)
+            angles.append((ang + math.pi / 2.0) % (2.0 * math.pi))
+            angles.append((ang - math.pi / 2.0) % (2.0 * math.pi))
+
+    angles.sort()
+    dedup: list[float] = []
+    for a in angles:
+        if not dedup or (a - dedup[-1]) > 1e-6:
+            dedup.append(a)
+    if len(dedup) > 1 and (2.0 * math.pi - dedup[-1] + dedup[0]) <= 1e-6:
+        dedup.pop()
+
+    pts = [(cx + r * math.cos(a), cy + r * math.sin(a)) for a in dedup]
+    return Polygon(pts)
+
+
 def _rounded_rect_poly(
     cx: float, cy: float, width: float, length: float, corner_radius: float, angle_deg: float, seg_pts: int = 8
 ) -> Polygon:
@@ -114,8 +143,49 @@ def _chamber_edge_anchors(
     }
 
 
+def _chamber_edge_inward(
+    chamber_id: str, width: float, length: float, angle_deg: float
+) -> dict[str, tuple[tuple[float, float], float]]:
+    """返回腔室四条边锚点的 (向内单位法向量, 到腔室中心的安全半距)。"""
+    heading = math.radians(angle_deg)
+    cos_h = math.cos(heading)
+    sin_h = math.sin(heading)
+    hw = length / 2.0
+    hh = width / 2.0
+    return {
+        f"{chamber_id}_left": ((cos_h, sin_h), hw),
+        f"{chamber_id}_right": ((-cos_h, -sin_h), hw),
+        f"{chamber_id}_top": ((sin_h, -cos_h), hh),
+        f"{chamber_id}_bottom": ((-sin_h, cos_h), hh),
+    }
+
+
+def _extend_anchor_into_chamber(
+    p_anchor: tuple[float, float],
+    p_adj: tuple[float, float],
+    width: float,
+    inward_info: tuple[tuple[float, float], float],
+) -> tuple[float, float]:
+    """将接入腔室边缘的通道端点沿通道方向向腔室内延伸，避免斜交平头端帽留下三角缝隙。"""
+    (inx, iny), max_depth = inward_info
+    vx, vy = p_anchor[0] - p_adj[0], p_anchor[1] - p_adj[1]
+    vlen = math.hypot(vx, vy)
+    if vlen <= 1e-9:
+        return p_anchor
+    ux, uy = vx / vlen, vy / vlen
+    cos_a = ux * inx + uy * iny
+    if cos_a <= 0.1:
+        return p_anchor
+
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    margin = min(1.0, 0.05 * width)
+    req_ext = (width / 2.0) * (sin_a / cos_a) + margin
+    ext = min(req_ext, (0.8 * max_depth) / cos_a, max_depth)
+    return (p_anchor[0] + ux * ext, p_anchor[1] + uy * ext)
+
+
 def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polygon:
-    """沿折线中心点列生成恒定宽度的连通流道多边形（严格相切圆角衔接，避免矩形与离散圆盘错位台阶）。"""
+    """沿折线中心点列生成恒定宽度的连通流道多边形（平头端帽 + 圆角拐点，避免宽通道端头半圆凸出）。"""
     if len(pts) < 2:
         raise ValueError("Polyline requires at least 2 points")
     clean_pts = [pts[0]]
@@ -128,7 +198,7 @@ def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polyg
     merged = LineString(clean_pts).buffer(
         width / 2.0,
         quad_segs=6,
-        cap_style=2,  # 2 = flat（平头，避免宽通道端头半圆凸出）
+        cap_style=2,   # 2 = flat（平头端帽）
         join_style=1,  # 1 = round（单条折线内部拐点保持平滑）
     )
     if not merged.is_valid:
@@ -829,6 +899,7 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
     solid_node_polys: dict[str, Polygon] = {}
     pending_open_nodes: dict[str, tuple[float, float]] = {}
     node_connections: dict[str, list[tuple[tuple[float, float], float]]] = {}
+    chamber_anchor_inward: dict[str, tuple[tuple[float, float], float]] = {}
     all_polys: list[Polygon] = []
     cut_polys: list[Polygon] = []
     unit_ports: list[dict] = []
@@ -877,6 +948,8 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
             register_solid_node(el.id, ox, oy, poly, is_port=False, area_um2=el.width * el.length)
             for k, pt in _chamber_edge_anchors(el.id, ox, oy, el.width, el.length, el.angle_deg).items():
                 node_centers.setdefault(k, pt)
+            for k, info in _chamber_edge_inward(el.id, el.width, el.length, el.angle_deg).items():
+                chamber_anchor_inward.setdefault(k, info)
         elif el.kind == "node":
             if el.id in node_centers:
                 raise ValueError(f"Duplicate node id '{el.id}'")
@@ -945,6 +1018,8 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                         register_solid_node(nid, cx, cy, poly, is_port=False, area_um2=t.width * t.length)
                         for k, pt in _chamber_edge_anchors(nid, cx, cy, t.width, t.length, t.angle_deg).items():
                             node_centers.setdefault(k, pt)
+                        for k, info in _chamber_edge_inward(nid, t.width, t.length, t.angle_deg).items():
+                            chamber_anchor_inward.setdefault(k, info)
                     col_ids.append(nid)
                 grid_ids.append(col_ids)
 
@@ -991,8 +1066,22 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
         node_connections.setdefault(el.from_id, []).append((pts[1], w_start))
         node_connections.setdefault(el.to_id, []).append((pts[-2], w_end))
 
+        p_start_ext = (
+            _extend_anchor_into_chamber(pts[0], pts[1], w_start, chamber_anchor_inward[el.from_id])
+            if el.from_id in chamber_anchor_inward
+            else pts[0]
+        )
+        p_end_ext = (
+            _extend_anchor_into_chamber(pts[-1], pts[-2], w_end, chamber_anchor_inward[el.to_id])
+            if el.to_id in chamber_anchor_inward
+            else pts[-1]
+        )
+
         if el.style == "straight":
-            all_polys.append(_polyline_ribbon_poly(pts, el.width))
+            straight_pts = list(pts)
+            straight_pts[0] = p_start_ext
+            straight_pts[-1] = p_end_ext
+            all_polys.append(_polyline_ribbon_poly(straight_pts, el.width))
         elif el.style == "taper":
             assert el.width_start is not None and el.width_end is not None
             total_segs = len(pts) - 1
@@ -1010,6 +1099,10 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                     _local_poly(x0, y0, heading, [(0.0, -w0 / 2.0), (seg_len, -w1 / 2.0), (seg_len, w1 / 2.0), (0.0, w0 / 2.0)])
                 )
             all_polys.append(_polyline_ribbon_poly(pts, min(el.width_start, el.width_end)))
+            if p_start_ext != pts[0]:
+                all_polys.append(_polyline_ribbon_poly([pts[0], p_start_ext], w_start))
+            if p_end_ext != pts[-1]:
+                all_polys.append(_polyline_ribbon_poly([pts[-1], p_end_ext], w_end))
         elif el.style == "serpentine":
             assert el.cycles is not None and el.amplitude is not None and el.pitch is not None
             all_polys.extend(
@@ -1023,6 +1116,10 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                     f"{el.from_id}->{el.to_id}",
                 )
             )
+            if p_start_ext != pts[0]:
+                all_polys.append(_polyline_ribbon_poly([pts[0], p_start_ext], w_start))
+            if p_end_ext != pts[-1]:
+                all_polys.append(_polyline_ribbon_poly([pts[-1], p_end_ext], w_end))
 
     # 为无圆形储液池的开放端头 node 补齐端口元数据（自动计算端面朝向法向量）
     for nid, (cx, cy) in pending_open_nodes.items():
@@ -1048,14 +1145,14 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
     if not all_polys:
         raise ValueError("Blocks layout produced no fluid geometry")
 
-        # 为多条通道相交的普通节点补齐过渡圆（取最小连接宽度，既消除等宽折角缺口，又绝不超出细通道外壁）
+    # 为多条通道相交的普通节点补齐过渡圆（取最小连接宽度，既消除等宽折角缺口，又绝不超出细通道外壁）
     for nid, conns in node_connections.items():
-        if nid in solid_node_polys or len(conns) < 2:
+        if nid in solid_node_polys or nid in chamber_anchor_inward or len(conns) < 2:
             continue
         cx, cy = node_centers[nid]
         min_w = min(w for _, w in conns)
         if min_w > 1e-6:
-            all_polys.append(_circle_poly(cx, cy, min_w, segments=24))
+            all_polys.append(_junction_circle_poly(cx, cy, min_w, conns, segments=48))
 
     unit_merged = unary_union(all_polys)
     if cut_polys:
