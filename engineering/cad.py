@@ -125,7 +125,12 @@ def _polyline_ribbon_poly(pts: list[tuple[float, float]], width: float) -> Polyg
     if len(clean_pts) < 2:
         return _circle_poly(pts[0][0], pts[0][1], width, segments=24)
 
-    merged = LineString(clean_pts).buffer(width / 2.0, quad_segs=6)
+    merged = LineString(clean_pts).buffer(
+        width / 2.0,
+        quad_segs=6,
+        cap_style=2,  # 2 = flat（平头，避免宽通道端头半圆凸出）
+        join_style=1,  # 1 = round（单条折线内部拐点保持平滑）
+    )
     if not merged.is_valid:
         merged = merged.buffer(0)
     if not merged.is_valid or merged.area <= 0:
@@ -1042,6 +1047,15 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
 
     if not all_polys:
         raise ValueError("Blocks layout produced no fluid geometry")
+
+        # 为多条通道相交的普通节点补齐过渡圆（取最小连接宽度，既消除等宽折角缺口，又绝不超出细通道外壁）
+    for nid, conns in node_connections.items():
+        if nid in solid_node_polys or len(conns) < 2:
+            continue
+        cx, cy = node_centers[nid]
+        min_w = min(w for _, w in conns)
+        if min_w > 1e-6:
+            all_polys.append(_circle_poly(cx, cy, min_w, segments=24))
 
     unit_merged = unary_union(all_polys)
     if cut_polys:
