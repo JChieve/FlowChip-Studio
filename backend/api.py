@@ -8,6 +8,7 @@ import secrets
 import shutil
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -35,6 +36,19 @@ _CAD_FILES = {
     "ports.json": "application/json",
     "preview.json": "application/json",
 }
+
+
+def is_local_mode() -> bool:
+    return os.getenv("FLOWCHIP_LOCAL_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def local_identity() -> str:
+    return os.getenv("FLOWCHIP_LOCAL_IDENTITY", "local").strip() or "local"
+
+
+def _is_loopback_request(request: Request) -> bool:
+    host = (request.client.host if request.client else "").strip().lower()
+    return host in {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
 def login_codes() -> dict[str, str]:
@@ -101,14 +115,38 @@ async def lifespan(app):
 app = FastAPI(title="FlowChip Studio", version="0.1.0", lifespan=lifespan)
 install_fastapi_error_logging(app)
 origins = [v.strip() for v in os.getenv("FLOWCHIP_CORS_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"]
-if origins:
+if is_local_mode():
+    import inspect
+
+    cors_kwargs = {
+        "allow_origins": origins,
+        "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9.-]+\.qoder\.zone$",
+        "allow_methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        "allow_headers": ["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
+    }
+    if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
+        cors_kwargs["allow_private_network"] = True
+    app.add_middleware(CORSMiddleware, **cors_kwargs)
+
+    @app.middleware("http")
+    async def _private_network_access_header(request: Request, call_next):
+        response = await call_next(request)
+        if request.headers.get("access-control-request-private-network", "").lower() == "true":
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
+elif origins:
     app.add_middleware(CORSMiddleware, allow_origins=origins,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type",
                        "Idempotency-Key", "Last-Event-ID"])
 
 
-def owner(auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+def owner(
+    request: Request,
+    auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
+):
     if not auth or not auth.credentials:
+        if is_local_mode() and _is_loopback_request(request):
+            return local_identity()
         raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Bearer"})
     raw_tokens = os.getenv("FLOWCHIP_TOKENS", "").strip()
     try:
@@ -242,11 +280,15 @@ def _prepare_reusable_cad(conn, project_id: str, parent_id: str | None, new_job_
 def health():
     with db() as conn:
         conn.execute("SELECT 1 FROM projects LIMIT 1").fetchone()
+    if is_local_mode():
+        return {"status": "ok", "local_mode": True, "data_dir": str(root())}
     return {"status": "ok"}
 
 
 @app.get("/api/auth/mode")
 def auth_mode():
+    if is_local_mode():
+        return {"login_code_enabled": False, "local_mode": True}
     return {"login_code_enabled": bool(login_codes())}
 
 
@@ -621,3 +663,28 @@ def artifact(artifact_id: ID, identity: Owner):
             raise HTTPException(404, "Artifact unavailable")
         return FileResponse(path, media_type=row["media_type"], filename=row["name"],
                             headers={"X-Content-Type-Options": "nosniff"})
+
+
+def _resolve_static_dist() -> Path | None:
+    env_dir = os.getenv("FLOWCHIP_STATIC_DIR", "").strip()
+    if env_dir:
+        cand = Path(env_dir).expanduser().resolve()
+        if (cand / "index.html").is_file():
+            return cand
+    if is_local_mode():
+        cand = (Path(__file__).resolve().parent.parent / "frontend" / "dist").resolve()
+        if (cand / "index.html").is_file():
+            return cand
+    return None
+
+
+_STATIC_DIST = _resolve_static_dist()
+if _STATIC_DIST is not None:
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_local_frontend(full_path: str):
+        if full_path.startswith("api/") or full_path == "api" or full_path == "healthz":
+            raise HTTPException(404, "Not found")
+        candidate = (_STATIC_DIST / full_path).resolve()
+        if full_path and candidate.is_relative_to(_STATIC_DIST) and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIST / "index.html")

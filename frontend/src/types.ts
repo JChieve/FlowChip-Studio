@@ -406,6 +406,7 @@ export interface Capabilities {
 
 export interface AuthModeResponse {
   login_code_enabled: boolean;
+  local_mode?: boolean;
 }
 
 export interface LoginCodeResponse {

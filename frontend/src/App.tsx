@@ -61,6 +61,7 @@ import {
 } from './types';
 import {
   ApiError,
+  DEFAULT_LOCAL_AGENT_URL,
   cancelRun,
   checkHealth,
   computeClientPreview,
@@ -80,10 +81,13 @@ import {
   fetchProjectVersions,
   fetchRunSnapshot,
   fetchSimulationJob,
+  getApiBase,
   getAuthToken,
   loginWithCode,
   logoutSession,
   makeIdempotencyKey,
+  probeHealthUrl,
+  setApiBase,
   setAuthToken,
   startAgentRun,
   startDesignRun,
@@ -111,6 +115,7 @@ import {
 } from './components/Widgets';
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
 import { PortalShell, type PortalTab } from './components/PortalShell';
+import { LocalAgentGuide } from './components/LocalAgentGuide';
 
 type ExtendedSimulation = Simulation & {
   inlet_port_names?: string[] | null;
@@ -1320,6 +1325,13 @@ export const App: React.FC = () => {
   const [tokenInput, setTokenInput] = useState<string>(() => getAuthToken());
   const [loginCodeInput, setLoginCodeInput] = useState<string>('');
   const [loginCodeEnabled, setLoginCodeEnabled] = useState<boolean | null>(null);
+  const [localMode, setLocalMode] = useState<boolean>(false);
+  const localModeRef = useRef<boolean>(false);
+  const [probingLocalAgent, setProbingLocalAgent] = useState<boolean>(false);
+  const hasBackendAuth = useCallback(
+    () => localModeRef.current || Boolean(getAuthToken()),
+    []
+  );
   const [authModeTab, setAuthModeTab] = useState<'code' | 'token'>('code');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -1864,20 +1876,51 @@ export const App: React.FC = () => {
     }
   }, [liveRun, cancelling, syncJobAndProject, showToast]);
 
-  const probeBackend = useCallback(async () => {
+  const probeBackend = useCallback(async (overrideUrl?: string) => {
+    setProbingLocalAgent(true);
+    let healthRes: { status: string; local_mode?: boolean } | null = null;
     try {
-      await checkHealth();
+      if (overrideUrl !== undefined) {
+        setApiBase(overrideUrl);
+        healthRes = await probeHealthUrl(overrideUrl);
+      } else {
+        try {
+          healthRes = await checkHealth();
+        } catch {
+          // On static sites (e.g. Qoder), auto-probe default local agent on 127.0.0.1:18765
+          if (getApiBase() !== DEFAULT_LOCAL_AGENT_URL) {
+            healthRes = await probeHealthUrl(DEFAULT_LOCAL_AGENT_URL);
+            setApiBase(DEFAULT_LOCAL_AGENT_URL);
+          } else {
+            throw new Error('Local agent unavailable');
+          }
+        }
+      }
       setApiHealthy(true);
+      const isLocal = Boolean(healthRes?.local_mode);
+      localModeRef.current = isLocal;
+      setLocalMode(isLocal);
     } catch {
       setApiHealthy(false);
+      localModeRef.current = false;
+      setLocalMode(false);
+      setProbingLocalAgent(false);
       return;
+    } finally {
+      setProbingLocalAgent(false);
     }
 
     fetchAuthMode()
-      .then((res) => setLoginCodeEnabled(res.login_code_enabled))
+      .then((res) => {
+        setLoginCodeEnabled(res.login_code_enabled);
+        if (typeof res.local_mode === 'boolean') {
+          localModeRef.current = res.local_mode;
+          setLocalMode(res.local_mode);
+        }
+      })
       .catch(() => setLoginCodeEnabled(null));
 
-    if (!getAuthToken()) {
+    if (!localModeRef.current && !getAuthToken()) {
       setCapabilities(null);
       return;
     }
@@ -1944,7 +1987,7 @@ export const App: React.FC = () => {
   }, [attachRunSSE, syncJobAndProject, clearWorkspace]);
 
   const refreshModelConfigs = useCallback(async () => {
-    if (!apiHealthy || !getAuthToken()) return;
+    if (!apiHealthy || !hasBackendAuth()) return;
     setModelConfigsLoading(true);
     try {
       const [providersList, configsList, caps] = await Promise.all([
@@ -2135,7 +2178,7 @@ export const App: React.FC = () => {
     setView('workspace');
     setHomeInput('');
 
-    if (apiHealthy && getAuthToken()) {
+    if (apiHealthy && hasBackendAuth()) {
       if (capabilities && !capabilities.model_configured) {
         showToast('尚未配置大模型 API，请先在「模型与 API 接入」中配置或使用参数化建模');
         setSettingsTab('models');
@@ -2215,7 +2258,7 @@ export const App: React.FC = () => {
     setView('workspace');
     setShowManualModal(false);
 
-    if (apiHealthy && getAuthToken()) {
+    if (apiHealthy && hasBackendAuth()) {
       setActionBusy(true);
       const manualLabel = `参数化建模：${designToSubmit.chip_type}`;
       setLiveUserMessage(manualLabel);
@@ -2302,7 +2345,7 @@ export const App: React.FC = () => {
   };
 
   const refreshCapabilities = useCallback(async (silent = true) => {
-    if (!getAuthToken()) return;
+    if (!hasBackendAuth()) return;
     setCapabilitiesRefreshing(true);
     try {
       const [caps, myNodes] = await Promise.all([
@@ -2367,7 +2410,7 @@ export const App: React.FC = () => {
   };
 
   const handleStartSimulation = async () => {
-    if (!apiHealthy || !getAuthToken()) {
+    if (!apiHealthy || !hasBackendAuth()) {
       setShowAuthModal(true);
       showToast('请先输入登录码或配置访问令牌连接后端');
       return;
@@ -2446,7 +2489,7 @@ export const App: React.FC = () => {
     setSimField3D(null);
     setSimViewMode('2d');
     const matchedRun = projectRuns.find((r) => r.version_id === ver.id);
-    if (matchedRun && apiHealthy && getAuthToken()) {
+    if (matchedRun && apiHealthy && hasBackendAuth()) {
       try {
         const snap = await fetchRunSnapshot(matchedRun.id);
         setLiveRun(snap);
@@ -2469,7 +2512,7 @@ export const App: React.FC = () => {
   };
 
   const handleRollbackVersion = async (ver: VersionRecord, versionNumber: number) => {
-    if (!apiHealthy || !getAuthToken()) {
+    if (!apiHealthy || !hasBackendAuth()) {
       setShowAuthModal(true);
       showToast('请先输入登录码或配置访问令牌连接后端');
       return;
@@ -3888,6 +3931,7 @@ export const App: React.FC = () => {
           )}
 
           <div className="topbar-right">
+            {localMode && <Badge variant="success" label="本地 Agent" />}
             <Button
               variant="ghost"
               size="sm"
@@ -3921,7 +3965,14 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        {view === 'home' ? (
+        {apiHealthy === false ? (
+          <LocalAgentGuide
+            probing={probingLocalAgent}
+            onRetryConnect={(url) => void probeBackend(url)}
+            onGoCases={() => navigateToPortal('cases')}
+            onGoCad={() => navigateToPortal('cad')}
+          />
+        ) : view === 'home' ? (
           <section className="home">
             <div className="home-inner fade-in">
               <div className="home-eyebrow">
@@ -4400,7 +4451,7 @@ export const App: React.FC = () => {
                       </div>
 
                       {apiHealthy &&
-                        Boolean(getAuthToken()) &&
+                        hasBackendAuth() &&
                         capabilities?.solver_configured &&
                         capabilities.solver_mode === 'relay' &&
                         (capabilities.compute_nodes_online ?? 0) === 0 && (
@@ -5709,7 +5760,7 @@ export const App: React.FC = () => {
         isOpen={showSettingsModal}
         onClose={() => {
           setShowSettingsModal(false);
-          if (apiHealthy && getAuthToken()) {
+          if (apiHealthy && hasBackendAuth()) {
             void refreshCapabilities(true);
           }
         }}
@@ -5745,7 +5796,7 @@ export const App: React.FC = () => {
         authBusy={authBusy}
         authError={authError}
         apiHealthy={apiHealthy}
-        hasAuthToken={Boolean(getAuthToken())}
+        hasAuthToken={hasBackendAuth()}
         capabilities={capabilities}
         onLoginWithCode={() => void handleLoginWithCode()}
         onSaveToken={() => {

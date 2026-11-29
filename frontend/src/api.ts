@@ -39,6 +39,7 @@ export interface MyComputeNodesResponse {
 
 const TOKEN_STORAGE_KEY = 'fc-auth-token';
 const API_BASE_STORAGE_KEY = 'fc-api-base';
+export const DEFAULT_LOCAL_AGENT_URL = 'http://127.0.0.1:18765';
 
 export function getAuthToken(): string {
   return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
@@ -58,7 +59,18 @@ export function setAuthToken(token: string, persist = true): void {
 }
 
 export function getApiBase(): string {
-  return (localStorage.getItem(API_BASE_STORAGE_KEY) || '').replace(/\/+$/, '');
+  const stored = (localStorage.getItem(API_BASE_STORAGE_KEY) || '').trim();
+  const envBase = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || '').trim();
+  return (stored || envBase).replace(/\/+$/, '');
+}
+
+export function setApiBase(url: string): void {
+  const clean = url.trim().replace(/\/+$/, '');
+  if (!clean) {
+    localStorage.removeItem(API_BASE_STORAGE_KEY);
+  } else {
+    localStorage.setItem(API_BASE_STORAGE_KEY, clean);
+  }
 }
 
 export function makeIdempotencyKey(): string {
@@ -127,10 +139,25 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
-export async function checkHealth(): Promise<{ status: string }> {
-  const res = await fetch(`${getApiBase()}/healthz`);
+export interface HealthCheckResponse {
+  status: string;
+  local_mode?: boolean;
+  data_dir?: string;
+}
+
+export async function probeHealthUrl(baseUrl: string): Promise<HealthCheckResponse> {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  const res = await fetch(`${clean}/healthz`);
   if (!res.ok) throw new ApiError(res.status, 'Health check failed');
-  return res.json();
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new ApiError(502, 'Invalid health response');
+  }
+  return res.json() as Promise<HealthCheckResponse>;
+}
+
+export async function checkHealth(): Promise<HealthCheckResponse> {
+  return probeHealthUrl(getApiBase());
 }
 
 export async function fetchAuthMode(): Promise<AuthModeResponse> {
