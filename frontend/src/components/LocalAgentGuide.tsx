@@ -27,17 +27,19 @@ const UNIX_CMD = `git clone https://github.com/JChieve/FlowChip-Studio.git
 cd FlowChip-Studio
 bash deploy/start-local.sh`;
 
+const PYINSTALLER_CMD = `powershell -ExecutionPolicy Bypass -File .\\deploy\\build-local-exe.ps1`;
+
 export const LocalAgentGuide: React.FC<LocalAgentGuideProps> = ({
   probing,
   onRetryConnect,
   onGoCases,
   onGoCad,
 }) => {
-  const [osTab, setOsTab] = useState<'win' | 'unix'>('win');
+  const [osTab, setOsTab] = useState<'win' | 'unix' | 'exe'>('win');
   const [agentUrl, setAgentUrl] = useState<string>(() => getApiBase() || DEFAULT_LOCAL_AGENT_URL);
   const [copied, setCopied] = useState(false);
 
-  const cmdText = osTab === 'win' ? WIN_CMD : UNIX_CMD;
+  const cmdText = osTab === 'win' ? WIN_CMD : osTab === 'unix' ? UNIX_CMD : PYINSTALLER_CMD;
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(cmdText).then(() => {
@@ -92,6 +94,13 @@ export const LocalAgentGuide: React.FC<LocalAgentGuideProps> = ({
                 onClick={() => setOsTab('unix')}
               >
                 macOS / Linux
+              </button>
+              <button
+                type="button"
+                className={`portal-seg-tab ${osTab === 'exe' ? 'active' : ''}`}
+                onClick={() => setOsTab('exe')}
+              >
+                PyInstaller 打包 .exe
               </button>
             </div>
             <button type="button" className="local-guide-copy" onClick={handleCopy}>

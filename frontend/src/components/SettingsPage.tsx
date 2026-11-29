@@ -8,15 +8,16 @@ import {
   Download,
   Eye,
   EyeOff,
-  KeyRound,
-  LogOut,
+  HardDrive,
   Moon,
+  Package,
   Paintbrush,
   Palette,
   Plus,
   RefreshCw,
   RotateCcw,
   Server,
+  ShieldCheck,
   Sparkles,
   Star,
   Sun,
@@ -32,18 +33,18 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import {
   ApiError,
+  DEFAULT_LOCAL_AGENT_URL,
   createModelConfig,
   deleteModelConfig,
-  downloadComputeClientBundle,
+  fetchLocalExeBuildStatus,
   fetchModelConfigModels,
-  fetchMyComputeNodes,
   getApiBase,
-  revokeComputeToken,
-  rotateComputeToken,
+  getLocalExeDownloadUrl,
   setDefaultModelConfig,
+  startLocalExeBuild,
   testModelConfig,
   updateModelConfig,
-  type ComputeNodeInfo,
+  type LocalExeBuildStatus,
 } from '../api';
 import {
   DEFAULT_APPEARANCE,
@@ -62,7 +63,7 @@ import type {
   ModelTestResult,
 } from '../types';
 
-export type SettingsTab = 'appearance' | 'models' | 'connection';
+export type SettingsTab = 'appearance' | 'models' | 'local';
 
 const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
   { id: 'openai', name: 'OpenAI', protocol: 'openai', base_url: 'https://api.openai.com/v1' },
@@ -159,22 +160,13 @@ export interface SettingsModalProps {
   modelConfigsLoading: boolean;
   onRefreshModels: () => Promise<void>;
   onShowToast: (msg: string) => void;
-  // Auth / Connection
-  authModeTab: 'code' | 'token';
-  onChangeAuthModeTab: (tab: 'code' | 'token') => void;
-  loginCodeEnabled: boolean | null;
-  loginCodeInput: string;
-  onChangeLoginCodeInput: (v: string) => void;
-  tokenInput: string;
-  onChangeTokenInput: (v: string) => void;
-  authBusy: boolean;
-  authError: string | null;
+  // Local Agent & Capabilities
   apiHealthy: boolean | null;
   hasAuthToken: boolean;
+  localMode: boolean;
+  probingLocalAgent: boolean;
   capabilities: Capabilities | null;
-  onLoginWithCode: () => void;
-  onSaveToken: () => void;
-  onLogout: () => void;
+  onConnectLocalAgent: (url: string) => void;
 }
 
 const SchemeWireframe: React.FC<{
@@ -294,21 +286,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   modelConfigsLoading,
   onRefreshModels,
   onShowToast,
-  authModeTab,
-  onChangeAuthModeTab,
-  loginCodeEnabled,
-  loginCodeInput,
-  onChangeLoginCodeInput,
-  tokenInput,
-  onChangeTokenInput,
-  authBusy,
-  authError,
   apiHealthy,
   hasAuthToken,
+  localMode,
+  probingLocalAgent,
   capabilities,
-  onLoginWithCode,
-  onSaveToken,
-  onLogout,
+  onConnectLocalAgent,
 }) => {
   const providerList = modelProviders.length > 0 ? modelProviders : FALLBACK_PROVIDERS;
   const activeThemePreset = useMemo(
@@ -332,43 +315,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
 
-  // Personal COMSOL compute relay state
-  const [computeNodes, setComputeNodes] = useState<ComputeNodeInfo[]>([]);
-  const [hasPersonalComputeToken, setHasPersonalComputeToken] = useState(false);
-  const [clientBundleReady, setClientBundleReady] = useState(false);
-  const [downloadingBundle, setDownloadingBundle] = useState(false);
-  const [computeLoading, setComputeLoading] = useState(false);
-  const [computeBusy, setComputeBusy] = useState(false);
-  const [computeError, setComputeError] = useState<string | null>(null);
-  const [freshComputeToken, setFreshComputeToken] = useState<string | null>(null);
+  // Local Agent & PyInstaller packaging state
+  const [localAgentUrl, setLocalAgentUrl] = useState<string>(
+    () => getApiBase() || DEFAULT_LOCAL_AGENT_URL
+  );
+  const [localOsTab, setLocalOsTab] = useState<'win' | 'unix'>('win');
+  const [exeStatus, setExeStatus] = useState<LocalExeBuildStatus | null>(null);
+  const [exeLoading, setExeLoading] = useState(false);
+  const [exeTriggering, setExeTriggering] = useState(false);
 
   const editingConfig = useMemo(
     () => modelConfigs.find((c) => c.id === editingId) || null,
     [modelConfigs, editingId]
   );
 
-  const refreshComputeNodes = useCallback(async () => {
-    if (!hasAuthToken || !apiHealthy) return;
-    setComputeLoading(true);
-    setComputeError(null);
-    try {
-      const res = await fetchMyComputeNodes();
-      setHasPersonalComputeToken(res.has_personal_token);
-      setClientBundleReady(Boolean(res.client_bundle_ready));
-      setComputeNodes(res.nodes || []);
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : String(err);
-      setComputeError(msg);
-    } finally {
-      setComputeLoading(false);
-    }
-  }, [hasAuthToken, apiHealthy]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      setFreshComputeToken(null);
+  const refreshExeBuildStatus = useCallback(async () => {
+    if (!apiHealthy || !localMode) {
+      setExeStatus(null);
       return;
     }
+    setExeLoading(true);
+    try {
+      const st = await fetchLocalExeBuildStatus();
+      setExeStatus(st);
+    } catch {
+      setExeStatus(null);
+    } finally {
+      setExeLoading(false);
+    }
+  }, [apiHealthy, localMode]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -377,20 +355,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!hasAuthToken) {
-      setComputeNodes([]);
-      setHasPersonalComputeToken(false);
-      setClientBundleReady(false);
-      setFreshComputeToken(null);
-      setComputeError(null);
+    if (isOpen && activeTab === 'local' && apiHealthy && localMode) {
+      void refreshExeBuildStatus();
     }
-  }, [hasAuthToken]);
+  }, [isOpen, activeTab, apiHealthy, localMode, refreshExeBuildStatus]);
 
   useEffect(() => {
-    if (isOpen && activeTab === 'connection' && hasAuthToken && apiHealthy) {
-      void refreshComputeNodes();
-    }
-  }, [isOpen, activeTab, hasAuthToken, apiHealthy, refreshComputeNodes]);
+    if (!isOpen || activeTab !== 'local' || exeStatus?.state !== 'running') return;
+    const timer = window.setInterval(() => {
+      void refreshExeBuildStatus();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [isOpen, activeTab, exeStatus?.state, refreshExeBuildStatus]);
 
   useEffect(() => {
     if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
@@ -424,11 +400,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const needsAuth = !apiHealthy || !hasAuthToken;
   const activeTest = editingId ? testResults[editingId] : undefined;
-  const effectiveServerUrl =
-    getApiBase() || (typeof window !== 'undefined' ? window.location.origin : 'https://your-server');
-  const relayCommand = `python -m engineering.comsol_relay --server ${effectiveServerUrl} --token ${
-    freshComputeToken || '<你的专属Token>'
-  } --work-dir C:\\FlowChipWork`;
+  const localWinStartCmd = `git clone https://github.com/JChieve/FlowChip-Studio.git\ncd FlowChip-Studio\n.\\deploy\\start-local.bat`;
+  const localUnixStartCmd = `git clone https://github.com/JChieve/FlowChip-Studio.git\ncd FlowChip-Studio\nbash deploy/start-local.sh`;
+  const pyInstallerCmd = `powershell -ExecutionPolicy Bypass -File .\\deploy\\build-local-exe.ps1`;
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -439,71 +413,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleRotateComputeToken = async () => {
-    setComputeBusy(true);
-    setComputeError(null);
+  const handleStartExeBuild = async () => {
+    setExeTriggering(true);
     try {
-      const res = await rotateComputeToken();
-      setFreshComputeToken(res.token);
-      setHasPersonalComputeToken(true);
-      onShowToast('已生成专属 COMSOL Token，请及时复制保存');
-      await refreshComputeNodes();
+      const st = await startLocalExeBuild(false);
+      setExeStatus(st);
+      onShowToast('已启动 PyInstaller 打包任务，请稍候查看实时日志');
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail : String(err);
-      setComputeError(msg);
-      onShowToast(`生成失败: ${msg}`);
+      onShowToast(`启动打包失败: ${msg}`);
     } finally {
-      setComputeBusy(false);
-    }
-  };
-
-  const handleRevokeComputeToken = async () => {
-    setComputeBusy(true);
-    setComputeError(null);
-    try {
-      await revokeComputeToken();
-      setFreshComputeToken(null);
-      setHasPersonalComputeToken(false);
-      onShowToast('已吊销专属 COMSOL Token');
-      await refreshComputeNodes();
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : String(err);
-      setComputeError(msg);
-      onShowToast(`吊销失败: ${msg}`);
-    } finally {
-      setComputeBusy(false);
-    }
-  };
-
-  const handleDownloadClientBundle = async () => {
-    setDownloadingBundle(true);
-    setComputeError(null);
-    try {
-      const { blob, filename, tokenRotated } = await downloadComputeClientBundle({
-        server_url: effectiveServerUrl,
-        token: freshComputeToken,
-        work_dir: 'C:\\FlowChipWork',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      onShowToast(
-        tokenRotated
-          ? '已下载客户端压缩包（已自动写入新专属 Token），解压后双击 start.bat 即可运行'
-          : '已下载客户端压缩包，解压后双击 start.bat 即可运行'
-      );
-      await refreshComputeNodes();
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : String(err);
-      setComputeError(msg);
-      onShowToast(`下载失败: ${msg}`);
-    } finally {
-      setDownloadingBundle(false);
+      setExeTriggering(false);
     }
   };
 
@@ -644,7 +564,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ? '外观'
       : activeTab === 'models'
       ? '模型服务与 API 接入'
-      : '连接后端与登录';
+      : '本地 Agent 与打包';
 
   return (
     <div
@@ -666,7 +586,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>外观</span>
           </button>
 
-          <div className="settings-nav-group">模型与连接</div>
+          <div className="settings-nav-group">本地与模型</div>
           <button
             type="button"
             className={`settings-nav-item ${activeTab === 'models' ? 'active' : ''}`}
@@ -683,15 +603,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
           <button
             type="button"
-            className={`settings-nav-item ${activeTab === 'connection' ? 'active' : ''}`}
-            onClick={() => onChangeTab('connection')}
+            className={`settings-nav-item ${activeTab === 'local' ? 'active' : ''}`}
+            onClick={() => onChangeTab('local')}
           >
-            <KeyRound className="h-4 w-4" />
-            <span>连接与登录</span>
+            <HardDrive className="h-4 w-4" />
+            <span>本地 Agent</span>
             <span
               className="settings-status-dot"
               style={{
-                background: apiHealthy && capabilities ? 'var(--success)' : 'var(--warning)',
+                background: apiHealthy ? 'var(--success)' : 'var(--warning)',
               }}
             />
           </button>
@@ -972,11 +892,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Banner
                     status="warning"
                     container="card"
-                    icon={<KeyRound className="h-4 w-4" />}
-                    title={!apiHealthy ? '后端未连接' : '尚未登录'}
-                    description="请先完成后端登录，再管理模型 API Key。"
+                    icon={<HardDrive className="h-4 w-4" />}
+                    title="本地 Agent 未连接"
+                    description="请先启动本机 FlowChip Agent，再管理你自己的模型 API Key。"
                     endContent={
-                      <Button variant="primary" size="sm" label="前往登录" onClick={() => onChangeTab('connection')} />
+                      <Button variant="primary" size="sm" label="去启动本地 Agent" onClick={() => onChangeTab('local')} />
                     }
                   />
                 )}
@@ -1277,20 +1197,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* 3. Connection & Auth */}
-            {activeTab === 'connection' && (
+            {/* 3. Local Agent & PyInstaller Packaging */}
+            {activeTab === 'local' && (
               <div className="settings-section-stack">
                 <section>
-                  <h3 className="settings-section-title">服务状态</h3>
+                  <h3 className="settings-section-title">本地 Agent 运行状态</h3>
                   <div className="settings-rows-card">
                     <div className="settings-row">
                       <div className="settings-row-info">
                         <Server className="h-4 w-4 text-[var(--text-2)]" />
-                        <span>后端 API 服务</span>
+                        <span>本地 Agent 服务</span>
                       </div>
                       <Badge
                         variant={apiHealthy ? 'success' : 'warning'}
-                        label={apiHealthy ? '在线' : '未连接'}
+                        label={apiHealthy ? (localMode ? '本机在线' : '已连接') : '未连接'}
                       />
                     </div>
                     <div className="settings-row">
@@ -1305,32 +1225,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ? capabilities.active_model.model
                             : capabilities?.model_configured
                             ? '已配置'
-                            : '未配置'
+                            : '未配置（去模型与 API 填写）'
                         }
                       />
                     </div>
                     <div className="settings-row">
                       <div className="settings-row-info">
                         <Zap className="h-4 w-4 text-[var(--text-2)]" />
-                        <span>COMSOL 仿真算力</span>
+                        <span>本机 COMSOL 仿真</span>
                       </div>
                       <Badge
-                        variant={
-                          capabilities?.solver_configured
-                            ? capabilities.solver_mode === 'relay' &&
-                              (capabilities.compute_nodes_online ?? 0) === 0
-                              ? 'warning'
-                              : 'success'
-                            : 'neutral'
-                        }
+                        variant={capabilities?.solver_configured ? 'success' : 'neutral'}
                         label={
-                          !capabilities?.solver_configured
-                            ? '未配置'
-                            : capabilities.solver_mode === 'relay'
-                            ? (capabilities.compute_nodes_online ?? 0) > 0
-                              ? `在线 (${capabilities.compute_nodes_online} 节点)`
-                              : '等待算力节点上线'
-                            : capabilities.solver_mode || '已就绪'
+                          capabilities?.solver_configured
+                            ? capabilities.solver_mode || '已就绪'
+                            : '未检测到（CAD 正常可用）'
                         }
                       />
                     </div>
@@ -1338,263 +1247,186 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section>
-                  <h3 className="settings-section-title">本地 COMSOL 算力节点</h3>
-                  <div className="settings-card">
-                    <div className="settings-card-head">
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <Terminal className="h-4 w-4 text-[var(--text-2)]" />
-                        <span>专属算力接入（仅拉取本人仿真任务）</span>
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        isLoading={computeLoading}
-                        isDisabled={needsAuth}
-                        icon={<RefreshCw className="h-3.5 w-3.5" />}
-                        label="刷新状态"
-                        onClick={() => void refreshComputeNodes()}
-                      />
+                  <h3 className="settings-section-title">启动与连接本地 FlowChip Agent</h3>
+                  <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-2)' }}>
+                      <ShieldCheck className="h-4 w-4 text-[var(--success)]" />
+                      <span>所有项目记录、CAD 文件与你自己的 API Key 均 100% 保存在本机（~/.flowchip-studio），仅监听 127.0.0.1。</span>
                     </div>
 
-                    {needsAuth ? (
-                      <div style={{ fontSize: 13, color: 'var(--text-3)' }}>
-                        请先完成下方登录，再下载客户端或生成个人 COMSOL 算力 Token。
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                        <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.55 }}>
-                          在装有 COMSOL 的本地电脑运行出站代理，无需公网 IP 或端口映射；求解完成的{' '}
-                          <span className="mono">solution.mph</span> 将直接保存在本机工作目录。
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <Badge
-                            variant={hasPersonalComputeToken ? 'success' : 'neutral'}
-                            label={hasPersonalComputeToken ? '已配置专属 Token' : '尚未生成专属 Token'}
-                          />
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            isLoading={downloadingBundle}
-                            isDisabled={computeBusy || !clientBundleReady}
-                            icon={<Download className="h-3.5 w-3.5" />}
-                            label={clientBundleReady ? '下载 Windows 客户端 (.zip)' : '客户端打包未上传'}
-                            onClick={() => void handleDownloadClientBundle()}
-                          />
-                          <Button
-                            variant={clientBundleReady ? 'secondary' : 'primary'}
-                            size="sm"
-                            isLoading={computeBusy}
-                            isDisabled={downloadingBundle}
-                            icon={<KeyRound className="h-3.5 w-3.5" />}
-                            label={hasPersonalComputeToken ? '重置专属 Token' : '生成专属 Token'}
-                            onClick={() => void handleRotateComputeToken()}
-                          />
-                          {hasPersonalComputeToken && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              isDisabled={computeBusy || downloadingBundle}
-                              icon={<Trash2 className="h-3.5 w-3.5" />}
-                              label="吊销 Token"
-                              onClick={() => void handleRevokeComputeToken()}
-                            />
-                          )}
-                        </div>
-
-                        <div style={{ fontSize: 12, color: 'var(--text-3)', lineHeight: 1.5 }}>
-                          免 Python 环境：点击下载后会打包独立程序与预填好个人 Token 的启动脚本，解压到纯英文目录（如{' '}
-                          <span className="mono">C:\FlowChipRelay</span>）并双击{' '}
-                          <span className="mono">start.bat</span> 即可运行。若 Windows 弹出 SmartScreen 提示，点「更多信息 → 仍要运行」。
-                        </div>
-
-                        {freshComputeToken && (
-                          <Banner
-                            status="warning"
-                            container="card"
-                            title="请立即保存你的专属 Token（关闭弹窗后不再明文显示）"
-                            description={freshComputeToken}
-                            endContent={
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                icon={<Copy className="h-3.5 w-3.5" />}
-                                label="复制 Token"
-                                onClick={() => void copyText(freshComputeToken, '专属 Token')}
-                              />
-                            }
-                          />
-                        )}
-
-                        <div className="form-field">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <label>命令行启动方式（开发者可选）</label>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                              onClick={() => void copyText(relayCommand, '启动命令')}
-                            >
-                              <Copy className="h-3 w-3" />
-                              复制命令
-                            </button>
-                          </div>
-                          <pre
-                            className="mono"
-                            style={{
-                              margin: 0,
-                              padding: '10px 12px',
-                              borderRadius: 8,
-                              fontSize: 11.5,
-                              lineHeight: 1.5,
-                              background: 'var(--surface-2)',
-                              border: '1px solid var(--border)',
-                              overflowX: 'auto',
-                              whiteSpace: 'pre-wrap',
-                              wordBreak: 'break-all',
-                            }}
+                    <div className="local-guide-cmd-box">
+                      <div className="local-guide-cmd-head">
+                        <div className="portal-seg-tabs">
+                          <button
+                            type="button"
+                            className={`portal-seg-tab ${localOsTab === 'win' ? 'active' : ''}`}
+                            onClick={() => setLocalOsTab('win')}
                           >
-                            {relayCommand}
-                          </pre>
+                            Windows
+                          </button>
+                          <button
+                            type="button"
+                            className={`portal-seg-tab ${localOsTab === 'unix' ? 'active' : ''}`}
+                            onClick={() => setLocalOsTab('unix')}
+                          >
+                            macOS / Linux
+                          </button>
                         </div>
+                        <button
+                          type="button"
+                          className="local-guide-copy"
+                          onClick={() =>
+                            void copyText(
+                              localOsTab === 'win' ? localWinStartCmd : localUnixStartCmd,
+                              '一键启动命令'
+                            )
+                          }
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>复制命令</span>
+                        </button>
+                      </div>
+                      <pre className="local-guide-pre mono">
+                        {localOsTab === 'win' ? localWinStartCmd : localUnixStartCmd}
+                      </pre>
+                    </div>
 
-                        {computeError && (
-                          <Banner status="error" container="card" title="算力节点状态获取失败" description={computeError} />
-                        )}
-
-                        <div>
-                          <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-2)', marginBottom: 6 }}>
-                            当前在线节点 ({computeNodes.length})
-                          </div>
-                          {computeNodes.length === 0 ? (
-                            <div style={{ fontSize: 12.5, color: 'var(--text-3)' }}>
-                              暂无在线 COMSOL 节点。在本地电脑运行客户端后，点击「刷新状态」即可看到节点上线。
-                            </div>
-                          ) : (
-                            <div className="settings-rows-card">
-                              {computeNodes.map((node) => (
-                                <div key={node.id} className="settings-row">
-                                  <div>
-                                    <div className="settings-row-info" style={{ gap: 6 }}>
-                                      <span>{node.hostname}</span>
-                                      <Badge
-                                        variant={node.owner ? 'success' : 'neutral'}
-                                        label={node.owner ? '个人节点' : '公共节点'}
-                                      />
-                                    </div>
-                                    <div className="settings-row-sub mono">
-                                      {node.version || 'COMSOL'} · {node.cpu_count} 核
-                                    </div>
-                                  </div>
-                                  <Badge variant="success" label="在线" />
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                    <div className="form-field">
+                      <label>本地 Agent 地址</label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <div className="input" style={{ height: 38, flex: 1 }}>
+                          <input
+                            type="text"
+                            className="mono"
+                            value={localAgentUrl}
+                            onChange={(e) => setLocalAgentUrl(e.target.value)}
+                            placeholder={DEFAULT_LOCAL_AGENT_URL}
+                          />
                         </div>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          isLoading={probingLocalAgent}
+                          icon={<RefreshCw className="h-3.5 w-3.5" />}
+                          label="检测并连接"
+                          onClick={() => onConnectLocalAgent(localAgentUrl)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="settings-section-title">PyInstaller 打包独立 .exe（免安装 Python）</h3>
+                  <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600 }}>
+                        <Package className="h-4 w-4 text-[var(--text-2)]" />
+                        <span>生成单文件 FlowChipStudio.exe</span>
+                      </span>
+                      {exeStatus && (
+                        <Badge
+                          variant={
+                            exeStatus.state === 'running'
+                              ? 'info'
+                              : exeStatus.state === 'failed'
+                              ? 'error'
+                              : exeStatus.exe_exists
+                              ? 'success'
+                              : 'neutral'
+                          }
+                          label={
+                            exeStatus.state === 'running'
+                              ? '正在打包…'
+                              : exeStatus.state === 'failed'
+                              ? '打包失败'
+                              : exeStatus.exe_exists
+                              ? `已就绪 (${exeStatus.exe_size_mb ?? '?'} MB)`
+                              : '尚未打包'
+                          }
+                        />
+                      )}
+                    </div>
+
+                    <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.65 }}>
+                      将后端引擎与内置前端（首页、案例库、浏览器 CAD 与工作台）通过 PyInstaller 打包为单个
+                      Windows 可执行文件 <code className="mono">dist\FlowChipStudio.exe</code>，分发给其他用户时无需安装 Python，双击即可启动。
+                    </p>
+
+                    <div className="local-guide-cmd-box">
+                      <div className="local-guide-cmd-head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-2)' }}>
+                          <Terminal className="h-3.5 w-3.5" />
+                          <span>PowerShell 打包命令（自动安装 PyInstaller）</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="local-guide-copy"
+                          onClick={() => void copyText(pyInstallerCmd, 'PyInstaller 打包命令')}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>复制命令</span>
+                        </button>
+                      </div>
+                      <pre className="local-guide-pre mono">{pyInstallerCmd}</pre>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={exeTriggering || exeStatus?.state === 'running'}
+                        isDisabled={!apiHealthy || !localMode || !exeStatus?.supported}
+                        icon={<Package className="h-3.5 w-3.5" />}
+                        label={exeStatus?.state === 'running' ? '正在打包…' : '一键打包 FlowChipStudio.exe'}
+                        onClick={() => void handleStartExeBuild()}
+                      />
+                      {apiHealthy && localMode && exeStatus?.exe_exists && (
+                        <a
+                          href={getLocalExeDownloadUrl()}
+                          download="FlowChipStudio.exe"
+                          className="portal-btn portal-btn-outline portal-btn-sm"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>下载 FlowChipStudio.exe ({exeStatus.exe_size_mb} MB)</span>
+                        </a>
+                      )}
+                      {apiHealthy && localMode && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          isLoading={exeLoading}
+                          icon={<RefreshCw className="h-3.5 w-3.5" />}
+                          label="刷新状态"
+                          onClick={() => void refreshExeBuildStatus()}
+                        />
+                      )}
+                    </div>
+
+                    {(!apiHealthy || !localMode) && (
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                        提示：连接本机源码运行的 Local Agent 后，可直接在上方点击「一键打包」并查看实时进度；未连接时可复制上方命令在本地终端执行。
                       </div>
                     )}
-                  </div>
-                </section>
 
-                <section>
-                  <h3 className="settings-section-title">身份认证</h3>
-                  <div className="settings-card">
-                    <div style={{ marginBottom: 14 }}>
-                      <SegmentedControl
-                        value={authModeTab}
-                        onChange={(v) => onChangeAuthModeTab(v as 'code' | 'token')}
-                        label="认证方式"
-                        size="sm"
-                        layout="fill"
+                    {exeStatus?.error && (
+                      <Banner status="error" container="card" title="打包失败" description={exeStatus.error} />
+                    )}
+
+                    {exeStatus?.log_tail && (
+                      <pre
+                        className="local-guide-pre mono"
+                        style={{
+                          maxHeight: 180,
+                          overflowY: 'auto',
+                          borderRadius: 10,
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-2)',
+                          fontSize: 11.5,
+                        }}
                       >
-                        <SegmentedControlItem value="code" label="登录码登录" />
-                        <SegmentedControlItem value="token" label="Bearer Token" />
-                      </SegmentedControl>
-                    </div>
-
-                    {authModeTab === 'code' ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                        {loginCodeEnabled === false && (
-                          <Banner
-                            status="warning"
-                            container="card"
-                            title="未启用登录码"
-                            description="请切换至 Bearer Token 或在后端配置 FLOWCHIP_LOGIN_CODE。"
-                          />
-                        )}
-                        <div className="form-field">
-                          <label>登录码</label>
-                          <div className="input" style={{ height: 38 }}>
-                            <input
-                              type="password"
-                              value={loginCodeInput}
-                              onChange={(e) => onChangeLoginCodeInput(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && !authBusy) {
-                                  e.preventDefault();
-                                  onLoginWithCode();
-                                }
-                              }}
-                              placeholder="输入后端登录码…"
-                            />
-                          </div>
-                        </div>
-                        {authError && (
-                          <Banner status="error" container="card" title="登录失败" description={authError} />
-                        )}
-                        <div style={{ display: 'flex', gap: 8 }}>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            isLoading={authBusy}
-                            icon={<Check className="h-3.5 w-3.5" />}
-                            label="登录并连接"
-                            onClick={onLoginWithCode}
-                          />
-                          {hasAuthToken && (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon={<LogOut className="h-3.5 w-3.5" />}
-                              label="退出登录"
-                              onClick={onLogout}
-                            />
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                        <div className="form-field">
-                          <label>Bearer Token</label>
-                          <div className="input" style={{ height: 38 }}>
-                            <input
-                              type="password"
-                              value={tokenInput}
-                              onChange={(e) => onChangeTokenInput(e.target.value)}
-                              placeholder="输入访问令牌…"
-                            />
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', gap: 8 }}>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            icon={<Check className="h-3.5 w-3.5" />}
-                            label="保存令牌"
-                            onClick={onSaveToken}
-                          />
-                          {hasAuthToken && (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon={<LogOut className="h-3.5 w-3.5" />}
-                              label="退出登录"
-                              onClick={onLogout}
-                            />
-                          )}
-                        </div>
-                      </div>
+                        {exeStatus.log_tail}
+                      </pre>
                     )}
                   </div>
                 </section>

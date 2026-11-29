@@ -718,3 +718,30 @@ export async function downloadComputeClientBundle(payload: {
   const tokenRotated = res.headers.get('X-FlowChip-Token-Rotated') === '1';
   return { blob, filename: 'FlowChip-COMSOL-Client.zip', tokenRotated };
 }
+
+/* ---------- Local Agent PyInstaller Packaging ---------- */
+
+export interface LocalExeBuildStatus {
+  supported: boolean;
+  state: 'idle' | 'running' | 'succeeded' | 'failed';
+  exe_exists: boolean;
+  exe_path: string;
+  exe_size_mb: number | null;
+  log_tail: string;
+  error: string | null;
+}
+
+export async function fetchLocalExeBuildStatus(): Promise<LocalExeBuildStatus> {
+  return requestJson<LocalExeBuildStatus>('/api/local/build-exe/status');
+}
+
+export async function startLocalExeBuild(skipFrontend = false): Promise<LocalExeBuildStatus> {
+  const qs = skipFrontend ? '?skip_frontend=true' : '';
+  return requestJson<LocalExeBuildStatus>(`/api/local/build-exe${qs}`, {
+    method: 'POST',
+  });
+}
+
+export function getLocalExeDownloadUrl(): string {
+  return `${getApiBase()}/api/local/build-exe/download`;
+}

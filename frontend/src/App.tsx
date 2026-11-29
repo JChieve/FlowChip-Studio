@@ -3997,8 +3997,8 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="cursor-pointer border-0 bg-transparent p-0"
-                      onClick={() => openSettings('connection')}
-                      title="点击前往下载本地 COMSOL Windows 客户端"
+                      onClick={() => openSettings('local')}
+                      title="点击前往本地 Agent 与 COMSOL 设置"
                     >
                       <Badge variant="warning" label="COMSOL 算力离线 · 下载客户端" />
                     </button>
@@ -4466,8 +4466,8 @@ export const App: React.FC = () => {
                                   variant="primary"
                                   size="sm"
                                   icon={<Download className="h-3.5 w-3.5" />}
-                                  label="去下载客户端"
-                                  onClick={() => openSettings('connection')}
+                                  label="本地 Agent 设置"
+                                  onClick={() => openSettings('local')}
                                 />
                               }
                             />
@@ -5780,39 +5780,12 @@ export const App: React.FC = () => {
         modelConfigsLoading={modelConfigsLoading}
         onRefreshModels={refreshModelConfigs}
         onShowToast={showToast}
-        authModeTab={authModeTab}
-        onChangeAuthModeTab={(v) => {
-          setAuthModeTab(v);
-          setAuthError(null);
-        }}
-        loginCodeEnabled={loginCodeEnabled}
-        loginCodeInput={loginCodeInput}
-        onChangeLoginCodeInput={(v) => {
-          setLoginCodeInput(v);
-          setAuthError(null);
-        }}
-        tokenInput={tokenInput}
-        onChangeTokenInput={setTokenInput}
-        authBusy={authBusy}
-        authError={authError}
         apiHealthy={apiHealthy}
         hasAuthToken={hasBackendAuth()}
+        localMode={localMode}
+        probingLocalAgent={probingLocalAgent}
         capabilities={capabilities}
-        onLoginWithCode={() => void handleLoginWithCode()}
-        onSaveToken={() => {
-          setAuthToken(tokenInput);
-          void probeBackend();
-          showToast('已保存访问令牌');
-        }}
-        onLogout={() => {
-          void logoutSession();
-          setAuthToken('');
-          setTokenInput('');
-          setLoginCodeInput('');
-          setCapabilities(null);
-          setComputeNodes([]);
-          showToast('已退出登录');
-        }}
+        onConnectLocalAgent={(url) => void probeBackend(url)}
       />
 
       {toast && <div className="toast fade-in">{toast}</div>}
