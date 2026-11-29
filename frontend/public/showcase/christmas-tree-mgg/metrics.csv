@@ -1,0 +1,9 @@
+metric,value,unit
+pressure_drop,2551.0,Pa
+max_velocity,0.1915,m/s
+mean_velocity,0.02634,m/s
+reynolds_number,4.215,-
+mass_balance_error,0.0042,fraction
+channel_height,80.0,um
+bbox_width,12900.0,um
+bbox_height,5360.0,um

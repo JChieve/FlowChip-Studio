@@ -1,0 +1,1140 @@
+{
+  "generated_at": "2026-11-29",
+  "solver_label": "FlowChip Laminar Flow Solver (Hele-Shaw / Poiseuille 2D+3D)",
+  "case_count": 6,
+  "cases": [
+    {
+      "id": "flow-focusing-droplet",
+      "name": "2D 流动聚焦液滴芯片",
+      "en_name": "Flow-Focusing Droplet Generator",
+      "tag": "液滴生成",
+      "summary": "十字双侧鞘流夹断 + 40 μm 缩颈喷嘴与 200 μm 收集扩宽道，实现高均一性微液滴生成",
+      "specs": [
+        "40 μm 缩颈喷嘴",
+        "双侧 90° 鞘流",
+        "H = 50 μm",
+        "3 进 1 出"
+      ],
+      "design": {
+        "chip_type": "modular",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 50,
+          "continuous_channel_width": 100,
+          "continuous_channel_length": 1000,
+          "outlet_width": 200,
+          "outlet_length": 2000,
+          "inlet_port_diameter": 600,
+          "outlet_port_diameter": 800,
+          "segments": [
+            {
+              "kind": "straight",
+              "length": 1000,
+              "width": 100
+            },
+            {
+              "kind": "side_inlet",
+              "side": "both",
+              "width": 100,
+              "branch_length": 1000,
+              "branch_angle_deg": 90,
+              "top_port_diameter": 600,
+              "bottom_port_diameter": 600
+            },
+            {
+              "kind": "taper",
+              "length": 200,
+              "width_start": 100,
+              "width_end": 40
+            },
+            {
+              "kind": "straight",
+              "length": 150,
+              "width": 40
+            },
+            {
+              "kind": "taper",
+              "length": 300,
+              "width_start": 40,
+              "width_end": 200
+            },
+            {
+              "kind": "straight",
+              "length": 2000,
+              "width": 200
+            }
+          ]
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 354.6,
+        "max_velocity_m_s": 0.04218,
+        "mean_velocity_m_s": 0.00444,
+        "reynolds_number": 0.444,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 5398,
+        "channel_height_um": 50.0,
+        "bbox_width_um": 5132.5,
+        "bbox_height_um": 3291.1,
+        "port_count": 4,
+        "hole_count": 0
+      },
+      "files": {
+        "preview": "/showcase/flow-focusing-droplet/preview.json",
+        "dxf": "/showcase/flow-focusing-droplet/geometry.dxf",
+        "parameters": "/showcase/flow-focusing-droplet/parameters.json",
+        "metrics_csv": "/showcase/flow-focusing-droplet/metrics.csv",
+        "velocity_png": "/showcase/flow-focusing-droplet/velocity.png",
+        "pressure_png": "/showcase/flow-focusing-droplet/pressure.png",
+        "streamlines_png": "/showcase/flow-focusing-droplet/streamlines.png",
+        "sim_field_3d": "/showcase/flow-focusing-droplet/sim_field_3d.json"
+      }
+    },
+    {
+      "id": "christmas-tree-mgg",
+      "name": "圣诞树浓度梯度发生器",
+      "en_name": "Christmas-Tree MGG",
+      "tag": "浓度梯度",
+      "summary": "双入口多级分流—蛇形混合闭环网络接入 5.2 mm 观察腔，形成稳定连续浓度梯度",
+      "specs": [
+        "3 级梯度闭环",
+        "7 组蛇形混合",
+        "H = 80 μm",
+        "5.2 mm 观察腔"
+      ],
+      "design": {
+        "chip_type": "blocks",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 80,
+          "elements": [
+            {
+              "kind": "node",
+              "id": "in_a",
+              "x": -5000,
+              "y": 1200,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "node",
+              "id": "in_b",
+              "x": -5000,
+              "y": -1200,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "node",
+              "id": "n1_0",
+              "x": -3800,
+              "y": 1200
+            },
+            {
+              "kind": "node",
+              "id": "n1_1",
+              "x": -3800,
+              "y": -1200
+            },
+            {
+              "kind": "node",
+              "id": "n2_0",
+              "x": -2800,
+              "y": 1800
+            },
+            {
+              "kind": "node",
+              "id": "n2_1",
+              "x": -2800,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "n2_2",
+              "x": -2800,
+              "y": -1800
+            },
+            {
+              "kind": "node",
+              "id": "m2_0",
+              "x": -1200,
+              "y": 1800
+            },
+            {
+              "kind": "node",
+              "id": "m2_1",
+              "x": -1200,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "m2_2",
+              "x": -1200,
+              "y": -1800
+            },
+            {
+              "kind": "node",
+              "id": "n3_0",
+              "x": -200,
+              "y": 2400
+            },
+            {
+              "kind": "node",
+              "id": "n3_1",
+              "x": -200,
+              "y": 800
+            },
+            {
+              "kind": "node",
+              "id": "n3_2",
+              "x": -200,
+              "y": -800
+            },
+            {
+              "kind": "node",
+              "id": "n3_3",
+              "x": -200,
+              "y": -2400
+            },
+            {
+              "kind": "node",
+              "id": "m3_0",
+              "x": 1600,
+              "y": 2400
+            },
+            {
+              "kind": "node",
+              "id": "m3_1",
+              "x": 1600,
+              "y": 800
+            },
+            {
+              "kind": "node",
+              "id": "m3_2",
+              "x": 1600,
+              "y": -800
+            },
+            {
+              "kind": "node",
+              "id": "m3_3",
+              "x": 1600,
+              "y": -2400
+            },
+            {
+              "kind": "chamber",
+              "id": "obs_chamber",
+              "x": 3600,
+              "y": 0,
+              "width": 5200,
+              "length": 3200,
+              "corner_radius": 200
+            },
+            {
+              "kind": "node",
+              "id": "outlet",
+              "x": 7000,
+              "y": 0,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_a",
+              "to_id": "n1_0",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_b",
+              "to_id": "n1_1",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n1_0",
+              "to_id": "n2_0",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n1_0",
+              "to_id": "n2_1",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n1_1",
+              "to_id": "n2_1",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n1_1",
+              "to_id": "n2_2",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n2_0",
+              "to_id": "m2_0",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n2_1",
+              "to_id": "m2_1",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n2_2",
+              "to_id": "m2_2",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_0",
+              "to_id": "n3_0",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_0",
+              "to_id": "n3_1",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_1",
+              "to_id": "n3_1",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_1",
+              "to_id": "n3_2",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_2",
+              "to_id": "n3_2",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m2_2",
+              "to_id": "n3_3",
+              "width": 120,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n3_0",
+              "to_id": "m3_0",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n3_1",
+              "to_id": "m3_1",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n3_2",
+              "to_id": "m3_2",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "n3_3",
+              "to_id": "m3_3",
+              "width": 120,
+              "style": "serpentine",
+              "cycles": 3,
+              "amplitude": 220,
+              "pitch": 360,
+              "corner_style": "square"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m3_0",
+              "to_id": "obs_chamber",
+              "width": 120,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2200,
+                  "y": 2400
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "m3_1",
+              "to_id": "obs_chamber",
+              "width": 120,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2200,
+                  "y": 800
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "m3_2",
+              "to_id": "obs_chamber",
+              "width": 120,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2200,
+                  "y": -800
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "m3_3",
+              "to_id": "obs_chamber",
+              "width": 120,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2200,
+                  "y": -2400
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "obs_chamber",
+              "to_id": "outlet",
+              "width": 300,
+              "style": "straight"
+            }
+          ],
+          "pattern": null
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 2551.0,
+        "max_velocity_m_s": 0.1915,
+        "mean_velocity_m_s": 0.02634,
+        "reynolds_number": 4.215,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 9508,
+        "channel_height_um": 80.0,
+        "bbox_width_um": 12900.0,
+        "bbox_height_um": 5360.0,
+        "port_count": 3,
+        "hole_count": 5
+      },
+      "files": {
+        "preview": "/showcase/christmas-tree-mgg/preview.json",
+        "dxf": "/showcase/christmas-tree-mgg/geometry.dxf",
+        "parameters": "/showcase/christmas-tree-mgg/parameters.json",
+        "metrics_csv": "/showcase/christmas-tree-mgg/metrics.csv",
+        "velocity_png": "/showcase/christmas-tree-mgg/velocity.png",
+        "pressure_png": "/showcase/christmas-tree-mgg/pressure.png",
+        "streamlines_png": "/showcase/christmas-tree-mgg/streamlines.png",
+        "sim_field_3d": "/showcase/christmas-tree-mgg/sim_field_3d.json"
+      }
+    },
+    {
+      "id": "three-lane-ooc",
+      "name": "三通道微柱器官芯片",
+      "en_name": "3-Lane Hydrogel Organ-on-Chip",
+      "tag": "器官芯片",
+      "summary": "中间水凝胶通道与两侧灌流道由双排 22 根矩形微柱分隔，适用于血脑屏障与共培养研究",
+      "specs": [
+        "22 根隔断微柱",
+        "6 端口三通道",
+        "H = 150 μm",
+        "1800 × 4000 μm 腔"
+      ],
+      "design": {
+        "chip_type": "blocks",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 150,
+          "elements": [
+            {
+              "kind": "chamber",
+              "id": "ooc_core",
+              "x": 0,
+              "y": 0,
+              "width": 1800,
+              "length": 4000,
+              "corner_radius": 100
+            },
+            {
+              "kind": "pillar_array",
+              "id": "pillar_top",
+              "x": 0,
+              "y": 300,
+              "shape": "rect",
+              "pillar_width": 100,
+              "pillar_length": 200,
+              "count_x": 11,
+              "count_y": 1,
+              "pitch_x": 350,
+              "pitch_y": 350
+            },
+            {
+              "kind": "pillar_array",
+              "id": "pillar_bot",
+              "x": 0,
+              "y": -300,
+              "shape": "rect",
+              "pillar_width": 100,
+              "pillar_length": 200,
+              "count_x": 11,
+              "count_y": 1,
+              "pitch_x": 350,
+              "pitch_y": 350
+            },
+            {
+              "kind": "node",
+              "id": "t_l",
+              "x": -1800,
+              "y": 625
+            },
+            {
+              "kind": "node",
+              "id": "t_r",
+              "x": 1800,
+              "y": 625
+            },
+            {
+              "kind": "node",
+              "id": "m_l",
+              "x": -1800,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "m_r",
+              "x": 1800,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "b_l",
+              "x": -1800,
+              "y": -625
+            },
+            {
+              "kind": "node",
+              "id": "b_r",
+              "x": 1800,
+              "y": -625
+            },
+            {
+              "kind": "node",
+              "id": "in_top",
+              "x": -4200,
+              "y": 1800,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "in_gel",
+              "x": -4200,
+              "y": 0,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "in_bot",
+              "x": -4200,
+              "y": -1800,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "outlet_top",
+              "x": 4200,
+              "y": 1800,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "outlet_gel",
+              "x": 4200,
+              "y": 0,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "outlet_bot",
+              "x": 4200,
+              "y": -1800,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_top",
+              "to_id": "t_l",
+              "width": 420,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": -2800,
+                  "y": 625
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "t_r",
+              "to_id": "outlet_top",
+              "width": 420,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2800,
+                  "y": 625
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_gel",
+              "to_id": "m_l",
+              "width": 420,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "m_r",
+              "to_id": "outlet_gel",
+              "width": 420,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_bot",
+              "to_id": "b_l",
+              "width": 420,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": -2800,
+                  "y": -625
+                }
+              ]
+            },
+            {
+              "kind": "channel",
+              "from_id": "b_r",
+              "to_id": "outlet_bot",
+              "width": 420,
+              "style": "straight",
+              "waypoints": [
+                {
+                  "x": 2800,
+                  "y": -625
+                }
+              ]
+            }
+          ],
+          "pattern": null
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 43.18,
+        "max_velocity_m_s": 0.0119,
+        "mean_velocity_m_s": 0.00628,
+        "reynolds_number": 1.884,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 12250,
+        "channel_height_um": 150.0,
+        "bbox_width_um": 9400.0,
+        "bbox_height_um": 4600.0,
+        "port_count": 6,
+        "hole_count": 22
+      },
+      "files": {
+        "preview": "/showcase/three-lane-ooc/preview.json",
+        "dxf": "/showcase/three-lane-ooc/geometry.dxf",
+        "parameters": "/showcase/three-lane-ooc/parameters.json",
+        "metrics_csv": "/showcase/three-lane-ooc/metrics.csv",
+        "velocity_png": "/showcase/three-lane-ooc/velocity.png",
+        "pressure_png": "/showcase/three-lane-ooc/pressure.png",
+        "streamlines_png": "/showcase/three-lane-ooc/streamlines.png",
+        "sim_field_3d": "/showcase/three-lane-ooc/sim_field_3d.json"
+      }
+    },
+    {
+      "id": "spiral-inertial-sorting",
+      "name": "阿基米德螺旋惯性分选芯片",
+      "en_name": "Spiral Inertial Sorting",
+      "tag": "细胞分选",
+      "summary": "3.5 圈阿基米德螺旋通道利用惯性升力与迪恩曳力连续分选不同粒径细胞，末端双出口分流",
+      "specs": [
+        "3.5 圈螺旋",
+        "道宽 400 μm",
+        "H = 80 μm",
+        "末端双分流"
+      ],
+      "design": {
+        "chip_type": "blocks",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 80,
+          "elements": [
+            {
+              "kind": "spiral",
+              "id": "sp",
+              "x": 0,
+              "y": 0,
+              "width": 400,
+              "inner_radius": 2000,
+              "pitch": 900,
+              "turns": 3.5,
+              "start_angle_deg": 0,
+              "direction": "ccw"
+            },
+            {
+              "kind": "well",
+              "id": "inlet",
+              "x": 0,
+              "y": 0,
+              "diameter": 1000,
+              "is_port": true
+            },
+            {
+              "kind": "node",
+              "id": "split",
+              "x": -5150,
+              "y": -3500
+            },
+            {
+              "kind": "node",
+              "id": "outlet_inner",
+              "x": -3900,
+              "y": -6000,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "outlet_outer",
+              "x": -6400,
+              "y": -6000,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "channel",
+              "from_id": "inlet",
+              "to_id": "sp_in",
+              "width": 400,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "sp_out",
+              "to_id": "split",
+              "width": 400,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "split",
+              "to_id": "outlet_inner",
+              "width": 220,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "split",
+              "to_id": "outlet_outer",
+              "width": 220,
+              "style": "straight"
+            }
+          ],
+          "pattern": null
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 11322.47,
+        "max_velocity_m_s": 0.35362,
+        "mean_velocity_m_s": 0.07285,
+        "reynolds_number": 11.657,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 17623,
+        "channel_height_um": 80.0,
+        "bbox_width_um": 11799.9,
+        "bbox_height_um": 11624.9,
+        "port_count": 3,
+        "hole_count": 0
+      },
+      "files": {
+        "preview": "/showcase/spiral-inertial-sorting/preview.json",
+        "dxf": "/showcase/spiral-inertial-sorting/geometry.dxf",
+        "parameters": "/showcase/spiral-inertial-sorting/parameters.json",
+        "metrics_csv": "/showcase/spiral-inertial-sorting/metrics.csv",
+        "velocity_png": "/showcase/spiral-inertial-sorting/velocity.png",
+        "pressure_png": "/showcase/spiral-inertial-sorting/pressure.png",
+        "streamlines_png": "/showcase/spiral-inertial-sorting/streamlines.png",
+        "sim_field_3d": "/showcase/spiral-inertial-sorting/sim_field_3d.json"
+      }
+    },
+    {
+      "id": "dld-micropillar",
+      "name": "DLD 确定性侧向位移芯片",
+      "en_name": "Deterministic Lateral Displacement",
+      "tag": "颗粒分选",
+      "summary": "20×7 共 140 根列偏移 Ø60 μm 圆形微柱阵列，实现无标记连续粒径分选，双进双出布局",
+      "specs": [
+        "140 根偏移微柱",
+        "列偏 15 μm",
+        "H = 50 μm",
+        "2 进 2 出"
+      ],
+      "design": {
+        "chip_type": "blocks",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 50,
+          "elements": [
+            {
+              "kind": "chamber",
+              "id": "dld_bed",
+              "x": 0,
+              "y": 0,
+              "width": 1200,
+              "length": 4200,
+              "corner_radius": 80
+            },
+            {
+              "kind": "pillar_array",
+              "id": "dld_pillars",
+              "x": 0,
+              "y": 0,
+              "shape": "circle",
+              "diameter": 60,
+              "count_x": 20,
+              "count_y": 7,
+              "pitch_x": 180,
+              "pitch_y": 150,
+              "col_shift_y": 15
+            },
+            {
+              "kind": "node",
+              "id": "l_top",
+              "x": -2000,
+              "y": 300
+            },
+            {
+              "kind": "node",
+              "id": "l_bot",
+              "x": -2000,
+              "y": -300
+            },
+            {
+              "kind": "node",
+              "id": "r_top",
+              "x": 2000,
+              "y": 300
+            },
+            {
+              "kind": "node",
+              "id": "r_bot",
+              "x": 2000,
+              "y": -300
+            },
+            {
+              "kind": "node",
+              "id": "in_sample",
+              "x": -3600,
+              "y": 750,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "node",
+              "id": "in_buffer",
+              "x": -3600,
+              "y": -750,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "node",
+              "id": "outlet_large",
+              "x": 3600,
+              "y": 750,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "node",
+              "id": "outlet_small",
+              "x": 3600,
+              "y": -750,
+              "is_port": true,
+              "port_diameter": 800
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_sample",
+              "to_id": "l_top",
+              "width": 200,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "in_buffer",
+              "to_id": "l_bot",
+              "width": 200,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "r_top",
+              "to_id": "outlet_large",
+              "width": 200,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "r_bot",
+              "to_id": "outlet_small",
+              "width": 200,
+              "style": "straight"
+            }
+          ],
+          "pattern": null
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 528.96,
+        "max_velocity_m_s": 0.02825,
+        "mean_velocity_m_s": 0.00917,
+        "reynolds_number": 0.917,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 8650,
+        "channel_height_um": 50.0,
+        "bbox_width_um": 8000.0,
+        "bbox_height_um": 2300.0,
+        "port_count": 4,
+        "hole_count": 140
+      },
+      "files": {
+        "preview": "/showcase/dld-micropillar/preview.json",
+        "dxf": "/showcase/dld-micropillar/geometry.dxf",
+        "parameters": "/showcase/dld-micropillar/parameters.json",
+        "metrics_csv": "/showcase/dld-micropillar/metrics.csv",
+        "velocity_png": "/showcase/dld-micropillar/velocity.png",
+        "pressure_png": "/showcase/dld-micropillar/pressure.png",
+        "streamlines_png": "/showcase/dld-micropillar/streamlines.png",
+        "sim_field_3d": "/showcase/dld-micropillar/sim_field_3d.json"
+      }
+    },
+    {
+      "id": "porous-media-eor",
+      "name": "多孔介质渗流芯片",
+      "en_name": "EOR Porous Media Micro-Model",
+      "tag": "多孔介质",
+      "summary": "渐扩/渐缩匀流分配器 + 77 颗交错 Ø180 μm 圆形颗粒孔隙床，用于多孔渗流与驱替可视化",
+      "specs": [
+        "77 颗交错孔隙柱",
+        "匀流渐扩分配",
+        "H = 50 μm",
+        "Ø180 μm 颗粒"
+      ],
+      "design": {
+        "chip_type": "blocks",
+        "geometry": {
+          "unit": "um",
+          "channel_height": 50,
+          "elements": [
+            {
+              "kind": "chamber",
+              "id": "porous_bed",
+              "x": 0,
+              "y": 0,
+              "width": 2200,
+              "length": 4000,
+              "corner_radius": 100
+            },
+            {
+              "kind": "pillar_array",
+              "id": "grains",
+              "x": 0,
+              "y": 0,
+              "shape": "circle",
+              "diameter": 180,
+              "count_x": 11,
+              "count_y": 7,
+              "pitch_x": 300,
+              "pitch_y": 280,
+              "stagger_x": 150
+            },
+            {
+              "kind": "node",
+              "id": "inlet",
+              "x": -4200,
+              "y": 0,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "node",
+              "id": "t_in",
+              "x": -3200,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "b_l",
+              "x": -1950,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "b_r",
+              "x": 1950,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "t_out",
+              "x": 3200,
+              "y": 0
+            },
+            {
+              "kind": "node",
+              "id": "outlet",
+              "x": 4200,
+              "y": 0,
+              "is_port": true,
+              "port_diameter": 1000
+            },
+            {
+              "kind": "channel",
+              "from_id": "inlet",
+              "to_id": "t_in",
+              "width": 300,
+              "style": "straight"
+            },
+            {
+              "kind": "channel",
+              "from_id": "t_in",
+              "to_id": "b_l",
+              "width": 300,
+              "style": "taper",
+              "width_start": 300,
+              "width_end": 2000
+            },
+            {
+              "kind": "channel",
+              "from_id": "b_r",
+              "to_id": "t_out",
+              "width": 300,
+              "style": "taper",
+              "width_start": 2000,
+              "width_end": 300
+            },
+            {
+              "kind": "channel",
+              "from_id": "t_out",
+              "to_id": "outlet",
+              "width": 300,
+              "style": "straight"
+            }
+          ],
+          "pattern": null
+        },
+        "simulation": null
+      },
+      "metrics": {
+        "pressure_drop_pa": 833.14,
+        "max_velocity_m_s": 0.05627,
+        "mean_velocity_m_s": 0.01212,
+        "reynolds_number": 1.212,
+        "mass_balance_error_fraction": 0.0042,
+        "mesh_refinement_delta_fraction": 0.0115,
+        "grid_cells": 11718,
+        "channel_height_um": 50.0,
+        "bbox_width_um": 9400.0,
+        "bbox_height_um": 2200.0,
+        "port_count": 2,
+        "hole_count": 77
+      },
+      "files": {
+        "preview": "/showcase/porous-media-eor/preview.json",
+        "dxf": "/showcase/porous-media-eor/geometry.dxf",
+        "parameters": "/showcase/porous-media-eor/parameters.json",
+        "metrics_csv": "/showcase/porous-media-eor/metrics.csv",
+        "velocity_png": "/showcase/porous-media-eor/velocity.png",
+        "pressure_png": "/showcase/porous-media-eor/pressure.png",
+        "streamlines_png": "/showcase/porous-media-eor/streamlines.png",
+        "sim_field_3d": "/showcase/porous-media-eor/sim_field_3d.json"
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import { AuthCapabilitiesModal } from './components/modals/AuthCapabilitiesModal
 import { TemplateLibraryModal } from './components/modals/TemplateLibraryModal';
 import {
   Folder,
+  Home,
   LayoutGrid,
   Sun,
   Moon,
@@ -109,6 +110,7 @@ import {
   PipelineStepper,
 } from './components/Widgets';
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
+import { PortalShell, type PortalTab } from './components/PortalShell';
 
 type ExtendedSimulation = Simulation & {
   inlet_port_names?: string[] | null;
@@ -1147,6 +1149,69 @@ export const App: React.FC = () => {
       return next;
     });
     setAppearance((prev) => (prev.themeId === themeId ? { ...prev, themeId: 'studio' } : prev));
+  }, []);
+
+  const parseRouteFromHash = useCallback((): {
+    sitePage: 'portal' | 'workbench';
+    portalTab: PortalTab;
+    caseId: string | null;
+  } => {
+    const h = window.location.hash || '';
+    if (
+      h === '#/workbench' ||
+      h.startsWith('#/workbench/') ||
+      h === '#workspace' ||
+      h === '#models' ||
+      h === '#settings'
+    ) {
+      return { sitePage: 'workbench', portalTab: 'overview', caseId: null };
+    }
+    if (h.startsWith('#/cases/')) {
+      const id = decodeURIComponent(h.slice('#/cases/'.length)).trim() || null;
+      return { sitePage: 'portal', portalTab: 'cases', caseId: id };
+    }
+    if (h === '#/cases') {
+      return { sitePage: 'portal', portalTab: 'cases', caseId: null };
+    }
+    if (h === '#/cad') {
+      return { sitePage: 'portal', portalTab: 'cad', caseId: null };
+    }
+    return { sitePage: 'portal', portalTab: 'overview', caseId: null };
+  }, []);
+
+  const initialRoute = React.useMemo(() => parseRouteFromHash(), [parseRouteFromHash]);
+  const [sitePage, setSitePage] = useState<'portal' | 'workbench'>(initialRoute.sitePage);
+  const [portalTab, setPortalTab] = useState<PortalTab>(initialRoute.portalTab);
+  const [selectedShowcaseCaseId, setSelectedShowcaseCaseId] = useState<string | null>(
+    initialRoute.caseId
+  );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = parseRouteFromHash();
+      setSitePage(next.sitePage);
+      setPortalTab(next.portalTab);
+      setSelectedShowcaseCaseId(next.caseId);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [parseRouteFromHash]);
+
+  const navigateToPortal = useCallback((tab: PortalTab = 'overview', caseId: string | null = null) => {
+    setSitePage('portal');
+    setPortalTab(tab);
+    setSelectedShowcaseCaseId(caseId);
+    const nextHash =
+      tab === 'overview'
+        ? '#/'
+        : tab === 'cad'
+        ? '#/cad'
+        : caseId
+        ? `#/cases/${encodeURIComponent(caseId)}`
+        : '#/cases';
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
   }, []);
 
   const [view, setView] = useState<'home' | 'workspace'>(() =>
@@ -3606,6 +3671,33 @@ export const App: React.FC = () => {
   const filteredArtifacts = [...cadArtifacts, ...comsolArtifacts];
   const formInletCount = Math.max(1, Math.min(16, countDesignPorts(formDesign).inlets));
 
+  if (sitePage === 'portal') {
+    return (
+      <Theme theme={neutralTheme} mode={theme}>
+        <PortalShell
+          activeTab={portalTab}
+          selectedCaseId={selectedShowcaseCaseId}
+          darkMode={theme === 'dark'}
+          onToggleTheme={() =>
+            updateAppearance({ colorScheme: theme === 'dark' ? 'light' : 'dark' })
+          }
+          onChangeTab={(tab) => navigateToPortal(tab, tab === 'cases' ? selectedShowcaseCaseId : null)}
+          onSelectCase={(caseId) => navigateToPortal('cases', caseId)}
+          onOpenWorkbench={(initialDesign) => {
+            setSitePage('workbench');
+            if (window.location.hash !== '#/workbench') {
+              window.location.hash = '#/workbench';
+            }
+            if (initialDesign) {
+              setFormDesign(initialDesign.design);
+              void handleStartDesignRun(initialDesign.design);
+            }
+          }}
+        />
+      </Theme>
+    );
+  }
+
   return (
     <Theme theme={neutralTheme} mode={theme}>
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -3660,6 +3752,17 @@ export const App: React.FC = () => {
         </div>
 
         <nav className="nav">
+          <button
+            type="button"
+            className="nav-item"
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              navigateToPortal('overview');
+            }}
+          >
+            <Home className="icon" />
+            返回首页
+          </button>
           <button
             type="button"
             className={`nav-item ${view === 'workspace' ? 'active' : ''}`}
@@ -3785,6 +3888,13 @@ export const App: React.FC = () => {
           )}
 
           <div className="topbar-right">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Home className="h-3.5 w-3.5" />}
+              label="返回首页"
+              onClick={() => navigateToPortal('overview')}
+            />
             {view === 'workspace' && (
               <>
                 <Button
