@@ -79,6 +79,12 @@ def main() -> int:
 
         mcp.run(transport="stdio")
         return 0
+    if len(sys.argv) >= 2 and sys.argv[1] == "--internal-comsol-mcp":
+        from engineering.comsol_mcp import _configure_logging, mcp as comsol_mcp
+
+        _configure_logging()
+        comsol_mcp.run(transport="stdio")
+        return 0
 
     parser = argparse.ArgumentParser(description="FlowChip Studio Local Agent Launcher")
     parser.add_argument("--port", type=int, default=int(os.getenv("FLOWCHIP_PORT", "18765")))

@@ -155,9 +155,10 @@ def _extract_mcp_payload(call_result) -> dict[str, Any]:
 
 async def _call_local_mcp(directory: Path, template_version: str, timeout: int) -> dict[str, Any]:
     inputs = _read_job_inputs(directory)
+    mcp_args = ["--internal-comsol-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.comsol_mcp"]
     server = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "engineering.comsol_mcp"],
+        args=mcp_args,
         env={**os.environ, "FLOWCHIP_DATA": str(root())},
     )
     async with asyncio.timeout(timeout + 60):
