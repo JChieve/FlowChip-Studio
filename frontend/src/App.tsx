@@ -1986,6 +1986,18 @@ export const App: React.FC = () => {
     }
   }, [attachRunSSE, syncJobAndProject, clearWorkspace]);
 
+  // Auto-detect local FlowChipStudio.exe when user is on the offline Workbench or Local Agent settings tab
+  useEffect(() => {
+    const waitingForLocal =
+      apiHealthy === false &&
+      (sitePage === 'workbench' || (showSettingsModal && settingsTab === 'local'));
+    if (!waitingForLocal) return;
+    const timer = window.setInterval(() => {
+      void probeBackend();
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [apiHealthy, sitePage, showSettingsModal, settingsTab, probeBackend]);
+
   const refreshModelConfigs = useCallback(async () => {
     if (!apiHealthy || !hasBackendAuth()) return;
     setModelConfigsLoading(true);
