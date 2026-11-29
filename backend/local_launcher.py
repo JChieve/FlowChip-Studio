@@ -23,10 +23,31 @@ import webbrowser
 from pathlib import Path
 
 
+def _is_writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f".write_test_{os.getpid()}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def _default_data_dir() -> Path:
     env_dir = os.getenv("FLOWCHIP_DATA", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        portable_dir = (Path(sys.executable).resolve().parent / "FlowChipData").resolve()
+        if _is_writable_dir(portable_dir):
+            return portable_dir
+        fallback = (Path.home() / ".flowchip-studio").resolve()
+        print(
+            f"  [WARN] 程序所在目录无写入权限 ({portable_dir})，已自动回退至默认目录: {fallback}",
+            flush=True,
+        )
+        return fallback
     return (Path.home() / ".flowchip-studio").resolve()
 
 
