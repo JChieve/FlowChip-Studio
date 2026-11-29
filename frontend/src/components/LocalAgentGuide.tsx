@@ -21,7 +21,7 @@ interface LocalAgentGuideProps {
 
 const WIN_CMD = `git clone https://github.com/JChieve/FlowChip-Studio.git
 cd FlowChip-Studio
-deploy\\start-local.bat`;
+.\\deploy\\start-local.bat`;
 
 const UNIX_CMD = `git clone https://github.com/JChieve/FlowChip-Studio.git
 cd FlowChip-Studio
