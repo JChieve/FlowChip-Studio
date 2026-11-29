@@ -225,20 +225,24 @@ def process_round(row):
                     (row["project_id"],),
                 ).fetchone()
             )
-            history = [dict(r) for r in conn.execute(
-                """SELECT message, answer, status FROM runs
+            history = [
+                dict(r)
+                for r in conn.execute(
+                    """SELECT message, answer, status FROM runs
                    WHERE project_id=? AND id<>? AND created_at<=?
                    ORDER BY created_at DESC LIMIT 12""",
-                (row["project_id"], run_id, row["created_at"]),
-            )][::-1]
+                    (row["project_id"], run_id, row["created_at"]),
+                )
+            ][::-1]
         need_title = bool(
             proj
             and (
-                proj["name"].startswith("新建芯片")
+                proj["name"].strip() == "微流控芯片"
+                or proj["name"].startswith("新建芯片")
                 or proj["name"].startswith("新建设计")
                 or proj["name"].startswith("未命名")
+                )
             )
-        )
         new_title = ""
         with llm.use_config(run_model_config(run_id), row["thread_id"]):
             output = agent.graph.invoke({
