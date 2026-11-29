@@ -1,0 +1,40 @@
+<#
+.SYNOPSIS
+  Build standalone FlowChipStudio.exe (Local Agent + Bundled Frontend).
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File deploy/build-local-exe.ps1
+#>
+param(
+  [switch]$SkipFrontendBuild
+)
+
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $Root
+
+Write-Host "=== [1/3] Building frontend dist ===" -ForegroundColor Cyan
+if (-not $SkipFrontendBuild) {
+  & npm.cmd --prefix frontend run build
+  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+}
+
+$VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $VenvPy)) {
+  throw "Virtualenv not found at $VenvPy. Run deploy\start-local.bat once or create .venv first."
+}
+
+Write-Host "=== [2/3] Ensuring PyInstaller is installed ===" -ForegroundColor Cyan
+& $VenvPy -m PyInstaller --version 2>$null
+if ($LASTEXITCODE -ne 0) {
+  & $VenvPy -m pip install --disable-pip-version-check pyinstaller
+  if ($LASTEXITCODE -ne 0) { throw "Failed to install PyInstaller" }
+}
+
+Write-Host "=== [3/3] Building dist/FlowChipStudio.exe ===" -ForegroundColor Cyan
+& $VenvPy -m PyInstaller --noconfirm --clean FlowChipStudio.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
+
+$OutExe = Join-Path $Root "dist\FlowChipStudio.exe"
+Write-Host ""
+Write-Host "Build complete: $OutExe" -ForegroundColor Green
+Write-Host "Users can double-click FlowChipStudio.exe without installing Python." -ForegroundColor Green

@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -65,6 +66,20 @@ def _wait_and_open_browser(url: str, open_browser: bool) -> None:
 
 
 def main() -> int:
+    multiprocessing.freeze_support()
+
+    # Internal child-process dispatch for PyInstaller frozen executable
+    if len(sys.argv) >= 2 and sys.argv[1] == "--internal-worker":
+        from backend.worker import main as worker_main
+
+        worker_main(sys.argv[2:])
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] == "--internal-cad-mcp":
+        from engineering.server import mcp
+
+        mcp.run(transport="stdio")
+        return 0
+
     parser = argparse.ArgumentParser(description="FlowChip Studio Local Agent Launcher")
     parser.add_argument("--port", type=int, default=int(os.getenv("FLOWCHIP_PORT", "18765")))
     parser.add_argument("--data-dir", type=str, default="")
@@ -141,11 +156,17 @@ def main() -> int:
         signal.signal(signal.SIGTERM, _handle_signal)
 
     try:
+        is_frozen = getattr(sys, "frozen", False)
         for mode in ("runs", "jobs"):
             log_file = open(log_dir / f"worker-{mode}-stdout.log", "a", encoding="utf-8")
             worker_logs.append(log_file)
+            cmd = (
+                [sys.executable, "--internal-worker", f"--mode={mode}"]
+                if is_frozen
+                else [sys.executable, "-m", "backend.worker", f"--mode={mode}"]
+            )
             proc = subprocess.Popen(
-                [sys.executable, "-m", "backend.worker", f"--mode={mode}"],
+                cmd,
                 env=env,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -159,9 +180,10 @@ def main() -> int:
         ).start()
 
         import uvicorn
+        from backend.api import app as fastapi_app
 
         uvicorn.run(
-            "backend.api:app",
+            fastapi_app,
             host="127.0.0.1",
             port=args.port,
             log_level="warning",

@@ -292,9 +292,10 @@ def process_round(row):
 
 
 async def mcp_build(job_id: str, directory: Path | None = None):
+    mcp_args = ["--internal-cad-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.server"]
     server = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "engineering.server"],
+        args=mcp_args,
         env={**os.environ, "FLOWCHIP_DATA": str(root())},
     )
     cad_timeout = max(30, int(os.getenv("FLOWCHIP_CAD_TIMEOUT", "660")))
@@ -558,7 +559,12 @@ def run_model_config(run_id):
 
 
 def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id: str | None = None):
-    proc = subprocess.Popen([sys.executable, "-m", "backend.worker", flag, resource_id])
+    cmd = (
+        [sys.executable, "--internal-worker", flag, resource_id]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-m", "backend.worker", flag, resource_id]
+    )
+    proc = subprocess.Popen(cmd)
     try:
         while proc.poll() is None:
             if _is_cancelled(run_id, job_id):
@@ -666,12 +672,12 @@ def run_worker(mode="all"):
                 time.sleep(.5)
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=MODES, default="all")
     parser.add_argument("--exec-run", dest="exec_run", default=None)
     parser.add_argument("--exec-job", dest="exec_job", default=None)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.exec_run or args.exec_job:
         setup_logging("worker-exec")
     else:
@@ -690,3 +696,7 @@ if __name__ == "__main__":
     else:
         init()
         run_worker(args.mode)
+
+
+if __name__ == "__main__":
+    main()

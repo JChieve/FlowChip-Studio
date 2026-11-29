@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -671,6 +672,12 @@ def _resolve_static_dist() -> Path | None:
         cand = Path(env_dir).expanduser().resolve()
         if (cand / "index.html").is_file():
             return cand
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            cand = (Path(meipass) / "frontend_dist").resolve()
+            if (cand / "index.html").is_file():
+                return cand
     if is_local_mode():
         cand = (Path(__file__).resolve().parent.parent / "frontend" / "dist").resolve()
         if (cand / "index.html").is_file():

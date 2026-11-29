@@ -30,3 +30,13 @@ python -m backend.local_launcher --data-dir "D:\MyFlowChipData"
 # 启动但不自动打开浏览器
 python -m backend.local_launcher --no-browser
 ```
+
+## 打包免安装独立可执行程序（Windows `.exe`）
+
+如果需要分发给未安装 Python 的普通用户，可一键打包包含前后端与全部案例资产的单文件 `dist\FlowChipStudio.exe`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy/build-local-exe.ps1
+```
+
+打包完成后，用户直接双击 `FlowChipStudio.exe` 即可启动本地 Agent 并自动打开浏览器工作台。
