@@ -29,7 +29,18 @@ def export_freecad(target: Path):
     if not python.is_absolute() or not python.is_file():
         raise ValueError("Configure an absolute FreeCAD Python executable")
     script = Path(__file__).with_name("freecad_export.py").resolve()
-    env = {name: os.environ[name] for name in ("HOME", "PATH", "SYSTEMROOT") if name in os.environ}
+    keep_vars = (
+        "HOME",
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    )
+    env = {name: os.environ[name] for name in keep_vars if name in os.environ}
     env["PYTHONPATH"] = str(python.parent.parent / "lib")
     freecad_timeout = max(30, int(os.getenv("FLOWCHIP_FREECAD_TIMEOUT", "600")))
     proc = subprocess.run(
@@ -218,8 +229,9 @@ def _build_smooth_serpentine_polys(
     amplitude: float,
     pitch: float,
     label: str,
+    flip_y: bool = False,
 ) -> list[Polygon]:
-    """在两点间生成带平滑圆弧拐角和两端直引线的蛇形通道多边形列表。"""
+    """在两点间生成带平滑圆弧拐角和两端直引线的蛇形通道多边形列表（支持上下镜像翻转）。"""
     dx, dy = p_end[0] - p_start[0], p_end[1] - p_start[1]
     span = math.hypot(dx, dy)
     if span <= 1e-6:
@@ -250,7 +262,9 @@ def _build_smooth_serpentine_polys(
     total_serp_dx = 2.0 * r + cyc * eff_pitch
     lead = max(0.0, (span - total_serp_dx) / 2.0)
     sx, sy = _local_to_global(p_start[0], p_start[1], heading, lead, 0.0)
-    serp_poly, (ex, ey, _) = _serpentine_rounded_polygon(sx, sy, heading, w, cyc, amp, eff_pitch)
+    serp_poly, (ex, ey, _) = _serpentine_rounded_polygon(
+        sx, sy, heading, w, cyc, amp, eff_pitch, flip_y=flip_y
+    )
     if not serp_poly.is_valid:
         serp_poly = serp_poly.buffer(0)
     if serp_poly.geom_type == "MultiPolygon":
@@ -270,8 +284,14 @@ def _build_smooth_serpentine_polys(
 
 def _spiral_ribbon_poly(
     el: BlockSpiral, ox: float, oy: float
-) -> tuple[Polygon, tuple[float, float], tuple[float, float]]:
-    """生成阿基米德螺旋通道多边形，并返回内端与外端中心锚点坐标。"""
+) -> tuple[
+    Polygon,
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+]:
+    """生成阿基米德螺旋通道多边形，并返回内/外端锚点及指向螺旋内部的切向邻点。"""
     w2 = el.width / 2.0
     b = el.pitch / (2.0 * math.pi)
     phi0 = math.radians(el.start_angle_deg)
@@ -283,6 +303,8 @@ def _spiral_ribbon_poly(
     right_pts: list[tuple[float, float]] = []
     p_in = (0.0, 0.0)
     p_out = (0.0, 0.0)
+    p_in_next = (0.0, 0.0)
+    p_out_prev = (0.0, 0.0)
 
     for i in range(steps + 1):
         theta = total_theta * (i / steps)
@@ -292,18 +314,22 @@ def _spiral_ribbon_poly(
         sin_p = math.sin(phi)
         px = ox + r * cos_p
         py = oy + r * sin_p
-        if i == 0:
-            p_in = (px, py)
-        if i == steps:
-            p_out = (px, py)
 
         tx = b * cos_p - sign * r * sin_p
         ty = b * sin_p + sign * r * cos_p
         t_len = math.hypot(tx, ty)
         if t_len < 1e-12:
             continue
-        nx = -ty / t_len
-        ny = tx / t_len
+        ux, uy = tx / t_len, ty / t_len
+        if i == 0:
+            p_in = (px, py)
+            p_in_next = (px + ux * el.width, py + uy * el.width)
+        if i == steps:
+            p_out = (px, py)
+            p_out_prev = (px - ux * el.width, py - uy * el.width)
+
+        nx = -uy
+        ny = ux
         left_pts.append((px + nx * w2, py + ny * w2))
         right_pts.append((px - nx * w2, py - ny * w2))
 
@@ -316,7 +342,7 @@ def _spiral_ribbon_poly(
         raise ValueError(
             f"Spiral '{el.id}' produced an invalid geometry; increase inner_radius or pitch"
         )
-    return poly, p_in, p_out
+    return poly, p_in, p_out, p_in_next, p_out_prev
 
 
 def _pillar_array_polys(el: BlockPillarArray, ox: float, oy: float) -> list[Polygon]:
@@ -360,8 +386,12 @@ def _resolve_origin(el, node_centers: dict[str, tuple[float, float]]) -> tuple[f
 
 def _bifurcation_tree_polys(
     el: BlockBifurcationTree, ox: float, oy: float
-) -> tuple[list[Polygon], dict[str, tuple[float, float]]]:
-    """生成对称二叉正交分流/汇流树多边形及锚点字典。"""
+) -> tuple[
+    list[Polygon],
+    dict[str, tuple[float, float]],
+    dict[str, list[tuple[tuple[float, float], float]]],
+]:
+    """生成对称二叉正交分流/汇流树多边形、锚点字典及端头连接元数据。"""
     heading = {"right": 0.0, "up": math.pi / 2.0, "left": math.pi, "down": -math.pi / 2.0}[el.direction]
     levels = el.levels
     n_leaves = 1 << levels
@@ -388,13 +418,20 @@ def _bifurcation_tree_polys(
                 global_pts = [_local_to_global(ox, oy, heading, lx, ly) for lx, ly in local_pts]
                 polys.append(_polyline_ribbon_poly(global_pts, w_cur))
 
+    w_root = w_trunk if levels > 1 else w_leaf
     anchors: dict[str, tuple[float, float]] = {
         f"{el.id}_root": (ox, oy),
     }
+    anchor_conns: dict[str, list[tuple[tuple[float, float], float]]] = {
+        f"{el.id}_root": [(_local_to_global(ox, oy, heading, 0.5 * el.stage_length, 0.0), w_root)],
+    }
     x_leaf = levels * el.stage_length
+    x_leaf_prev = (levels - 0.5) * el.stage_length
     for i, y_l in enumerate(level_ys[levels]):
-        anchors[f"{el.id}_leaf_{i}"] = _local_to_global(ox, oy, heading, x_leaf, y_l)
-    return polys, anchors
+        leaf_name = f"{el.id}_leaf_{i}"
+        anchors[leaf_name] = _local_to_global(ox, oy, heading, x_leaf, y_l)
+        anchor_conns[leaf_name] = [(_local_to_global(ox, oy, heading, x_leaf_prev, y_l), w_leaf)]
+    return polys, anchors, anchor_conns
 
 
 def _gradient_tree_polys(
@@ -404,7 +441,7 @@ def _gradient_tree_polys(
     dict[str, tuple[float, float]],
     dict[str, list[tuple[tuple[float, float], float]]],
 ]:
-    """生成圣诞树形多级浓度梯度网络多边形、进/出口锚点字典及端头连接元数据。"""
+    """生成圣诞树形多级浓度梯度网络多边形（上下镜像对称蛇形）、进/出口锚点及端头连接元数据。"""
     heading = 0.0 if el.direction == "right" else math.pi
     w = float(el.channel_width)
     split_dx = max(el.pitch_y * 0.65, w * 4.0)
@@ -450,6 +487,7 @@ def _gradient_tree_polys(
         for y_dn in next_ys:
             p0 = to_g(mix_x0, y_dn)
             p1 = to_g(mix_x1, y_dn)
+            flip_y = y_dn < -1e-6
             if el.serpentine_cycles > 0:
                 target_pitch = (el.stage_length * 0.92) / (el.serpentine_cycles + 0.5)
                 if el.serpentine_amplitude >= 1.4 * w and target_pitch >= 2.4 * w:
@@ -462,17 +500,42 @@ def _gradient_tree_polys(
                             el.serpentine_amplitude,
                             target_pitch,
                             f"{el.id}_s{s}",
+                            flip_y=flip_y,
                         )
                     )
                     add_conn(p0, p1)
                     add_conn(p1, p0)
                 else:
+                    amp_signed = -el.serpentine_amplitude if flip_y else el.serpentine_amplitude
+                    lead = max(0.08 * el.stage_length, 0.5 * w)
+                    inner_span = el.stage_length - 2.0 * lead
+                    cycle_dx = inner_span / el.serpentine_cycles if inner_span > 0 else 0.0
                     serp_pts = [p0]
-                    step_x = el.stage_length / (el.serpentine_cycles * 2)
-                    for k in range(el.serpentine_cycles * 2):
-                        lx = mix_x0 + (k + 0.5) * step_x
-                        ly = y_dn + (el.serpentine_amplitude if k % 2 == 0 else -el.serpentine_amplitude)
-                        serp_pts.append(to_g(lx, ly))
+                    if cycle_dx >= 2.3 * w:
+                        # 规整正交圆角方波回退（带水平引线，拐点由 join_style=1 自动圆滑）
+                        x_start = mix_x0 + lead
+                        serp_pts.append(to_g(x_start, y_dn))
+                        for k in range(el.serpentine_cycles):
+                            x_a = x_start + k * cycle_dx
+                            x_b = x_a + 0.5 * cycle_dx
+                            x_c = x_a + cycle_dx
+                            serp_pts.append(to_g(x_a, y_dn + amp_signed))
+                            serp_pts.append(to_g(x_b, y_dn + amp_signed))
+                            serp_pts.append(to_g(x_b, y_dn - amp_signed))
+                            serp_pts.append(to_g(x_c, y_dn - amp_signed))
+                        serp_pts.append(to_g(mix_x1 - lead, y_dn))
+                    else:
+                        # 极紧凑空间下的对称三角波回退（保留水平引线）
+                        compact_lead = min(0.1 * el.stage_length, 0.5 * w)
+                        usable = max(el.stage_length - 2.0 * compact_lead, 1e-3)
+                        x_start = mix_x0 + compact_lead
+                        serp_pts.append(to_g(x_start, y_dn))
+                        step_x = usable / (el.serpentine_cycles * 2)
+                        for k in range(el.serpentine_cycles * 2):
+                            lx = x_start + (k + 0.5) * step_x
+                            ly = y_dn + (amp_signed if k % 2 == 0 else -amp_signed)
+                            serp_pts.append(to_g(lx, ly))
+                        serp_pts.append(to_g(mix_x1 - compact_lead, y_dn))
                     serp_pts.append(p1)
                     polys.append(_polyline_ribbon_poly(serp_pts, w))
                     add_conn(p0, serp_pts[1])
@@ -488,6 +551,7 @@ def _gradient_tree_polys(
     for i, y_end in enumerate(prev_ys):
         anchors[f"{el.id}_out_{i}"] = to_g(cur_x, y_end)
 
+    # 树内多分支交汇点（含 gt_in_* 的双斜支路）按树宽 w 补圆，避免外接细通道时树内两支路露缝
     for k, conns in local_conns.items():
         if len(conns) >= 2:
             cx, cy = local_nodes[k]
@@ -594,7 +658,7 @@ def _collect_protected_port_segments(
     return segs
 
 
-def _fillet_ring(
+def _try_fillet_ring(
     ring: list[tuple[float, float]],
     radius: float,
     protected_segs: list[tuple[tuple[float, float], tuple[float, float]]],
@@ -602,8 +666,8 @@ def _fillet_ring(
     ccw: bool,
     max_corner_deg: float = 158.0,
     arc_step_deg: float = 10.0,
-) -> list[tuple[float, float]]:
-    """对闭合轮廓中的尖角做自适应圆弧倒角（统一退让距离 + 边长比例限幅，跳过离散圆弧与平口端口端面）。"""
+) -> list[tuple[float, float]] | None:
+    """按真实圆角半径对闭合轮廓做自适应圆弧倒角；若生成多边形无效则返回 None。"""
     n = len(ring)
     if n < 3 or radius <= 1e-6:
         return ring
@@ -647,8 +711,10 @@ def _fillet_ring(
             out.append(p_curr)
             continue
 
+        # 按真实圆角半径反算切点退让距离，并用边长比例限幅
+        d_req = radius / tan_half
         d_max = 0.35 * min(l1, l2)
-        d = min(radius, d_max)
+        d = min(d_req, d_max)
         r_eff = d * tan_half
         if r_eff < 0.5:
             out.append(p_curr)
@@ -686,6 +752,35 @@ def _fillet_ring(
     cand = Polygon(cleaned)
     if cand.is_valid and cand.area > 0 and not cand.interiors:
         return cleaned
+    return None
+
+
+def _fillet_ring(
+    ring: list[tuple[float, float]],
+    radius: float,
+    protected_segs: list[tuple[tuple[float, float], tuple[float, float]]],
+    *,
+    ccw: bool,
+    max_corner_deg: float = 158.0,
+    arc_step_deg: float = 10.0,
+) -> list[tuple[float, float]]:
+    """对闭合轮廓中的尖角做自适应圆弧倒角，若极窄处发生自交则阶梯缩小半径重试，避免整片丢失倒角。"""
+    if len(ring) < 3 or radius <= 1e-6:
+        return ring
+    for scale in (1.0, 0.5, 0.25):
+        r_try = radius * scale
+        if r_try < 0.5:
+            break
+        res = _try_fillet_ring(
+            ring,
+            r_try,
+            protected_segs,
+            ccw=ccw,
+            max_corner_deg=max_corner_deg,
+            arc_step_deg=arc_step_deg,
+        )
+        if res is not None:
+            return res
     return ring
 
 
@@ -1005,18 +1100,24 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                     pending_open_nodes[el.id] = (ox, oy)
         elif el.kind == "spiral":
             ox, oy = _resolve_origin(el, node_centers)
-            poly, p_in, p_out = _spiral_ribbon_poly(el, ox, oy)
+            poly, p_in, p_out, p_in_next, p_out_prev = _spiral_ribbon_poly(el, ox, oy)
             all_polys.append(poly)
-            node_centers[f"{el.id}_in"] = p_in
-            node_centers[f"{el.id}_out"] = p_out
+            in_id = f"{el.id}_in"
+            out_id = f"{el.id}_out"
+            node_centers[in_id] = p_in
+            node_centers[out_id] = p_out
+            node_connections.setdefault(in_id, []).append((p_in_next, float(el.width)))
+            node_connections.setdefault(out_id, []).append((p_out_prev, float(el.width)))
         elif el.kind == "pillar_array":
             ox, oy = _resolve_origin(el, node_centers)
             cut_polys.extend(_pillar_array_polys(el, ox, oy))
         elif el.kind == "bifurcation_tree":
             ox, oy = _resolve_origin(el, node_centers)
-            t_polys, t_anchors = _bifurcation_tree_polys(el, ox, oy)
+            t_polys, t_anchors, t_anchor_conns = _bifurcation_tree_polys(el, ox, oy)
             all_polys.extend(t_polys)
             node_centers.update(t_anchors)
+            for k, conns in t_anchor_conns.items():
+                node_connections.setdefault(k, []).extend(conns)
         elif el.kind == "gradient_tree":
             ox, oy = _resolve_origin(el, node_centers)
             g_polys, g_anchors, g_anchor_conns = _gradient_tree_polys(el, ox, oy)
@@ -1093,22 +1194,24 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
         p_start = node_centers[el.from_id]
         p_end = node_centers[el.to_id]
         pts = [p_start]
-        if el.waypoints:
+        if el.waypoints and el.style != "serpentine":
             pts.extend((wp.x, wp.y) for wp in el.waypoints)
         pts.append(p_end)
 
         w_start = el.width_start if el.style == "taper" and el.width_start is not None else el.width
         w_end = el.width_end if el.style == "taper" and el.width_end is not None else el.width
-        node_connections.setdefault(el.from_id, []).append((pts[1], w_start))
-        node_connections.setdefault(el.to_id, []).append((pts[-2], w_end))
+        p_next_from = p_end if el.style == "serpentine" else pts[1]
+        p_prev_to = p_start if el.style == "serpentine" else pts[-2]
+        node_connections.setdefault(el.from_id, []).append((p_next_from, w_start))
+        node_connections.setdefault(el.to_id, []).append((p_prev_to, w_end))
 
         p_start_ext = (
-            _extend_anchor_into_chamber(pts[0], pts[1], w_start, chamber_anchor_inward[el.from_id])
+            _extend_anchor_into_chamber(pts[0], p_next_from, w_start, chamber_anchor_inward[el.from_id])
             if el.from_id in chamber_anchor_inward
             else pts[0]
         )
         p_end_ext = (
-            _extend_anchor_into_chamber(pts[-1], pts[-2], w_end, chamber_anchor_inward[el.to_id])
+            _extend_anchor_into_chamber(pts[-1], p_prev_to, w_end, chamber_anchor_inward[el.to_id])
             if el.to_id in chamber_anchor_inward
             else pts[-1]
         )
@@ -1134,6 +1237,20 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                 all_polys.append(
                     _local_poly(x0, y0, heading, [(0.0, -w0 / 2.0), (seg_len, -w1 / 2.0), (seg_len, w1 / 2.0), (0.0, w0 / 2.0)])
                 )
+            # 在渐变通道中间折点按局部插值宽度补齐过渡圆，避免拐弯外角露缝
+            for s_i in range(1, len(pts) - 1):
+                t_mid = s_i / total_segs
+                w_mid = el.width_start + (el.width_end - el.width_start) * t_mid
+                if w_mid > 1e-6:
+                    all_polys.append(
+                        _junction_circle_poly(
+                            pts[s_i][0],
+                            pts[s_i][1],
+                            w_mid,
+                            [(pts[s_i - 1], w_mid), (pts[s_i + 1], w_mid)],
+                            segments=36,
+                        )
+                    )
             all_polys.append(_polyline_ribbon_poly(pts, min(el.width_start, el.width_end)))
             if p_start_ext != pts[0]:
                 all_polys.append(_polyline_ribbon_poly([pts[0], p_start_ext], w_start))
@@ -1258,6 +1375,10 @@ def _arc_ribbon_points(
     step_deg: float = 3.0,
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]], tuple[float, float, float]]:
     w2 = width / 2.0
+    if radius <= w2 + 1e-6:
+        raise ValueError(
+            f"Arc radius ({radius:.2f} um) must be > half channel width ({w2:.2f} um)"
+        )
     steps = max(8, int(math.ceil(abs(math.degrees(angle_rad)) / step_deg)))
 
     if angle_rad > 0:
@@ -1299,12 +1420,19 @@ def _serpentine_rounded_polygon(
     cycles: int,
     amplitude: float,
     pitch: float,
+    flip_y: bool = False,
 ) -> tuple[Polygon, tuple[float, float, float]]:
     w2 = width / 2.0
     r = min(pitch / 4.0, amplitude / 2.0)
+    if r <= w2 + 1e-6:
+        raise ValueError(
+            f"Rounded serpentine bend radius ({r:.2f} um) must be > half channel width ({w2:.2f} um); "
+            "increase pitch (>= 2.4 * width) and amplitude (>= 1.4 * width)"
+        )
     horiz_span = pitch / 2.0 - 2.0 * r
     vert_half = amplitude - 2.0 * r
     vert_full = 2.0 * (amplitude - r)
+    s = -1.0 if flip_y else 1.0
 
     px, py, ph = x0, y0, heading
     left_pts = [_local_to_global(px, py, ph, 0.0, w2)]
@@ -1324,20 +1452,20 @@ def _serpentine_rounded_polygon(
         left_pts.extend(lp[1:])
         right_pts.extend(rp[1:])
 
-    add_arc(math.pi / 2.0)
+    add_arc(s * math.pi / 2.0)
     add_straight(vert_half)
     for i in range(cycles):
         if i > 0:
             add_straight(vert_full)
-        add_arc(-math.pi / 2.0)
+        add_arc(-s * math.pi / 2.0)
         add_straight(horiz_span)
-        add_arc(-math.pi / 2.0)
+        add_arc(-s * math.pi / 2.0)
         add_straight(vert_full)
-        add_arc(math.pi / 2.0)
+        add_arc(s * math.pi / 2.0)
         add_straight(horiz_span)
-        add_arc(math.pi / 2.0)
+        add_arc(s * math.pi / 2.0)
     add_straight(vert_half)
-    add_arc(-math.pi / 2.0)
+    add_arc(-s * math.pi / 2.0)
 
     total_dx = 2.0 * r + cycles * pitch
     end_x, end_y = _local_to_global(x0, y0, heading, total_dx, 0.0)
@@ -1425,7 +1553,14 @@ def _modular_layout(design: Design):
 
         elif seg.kind == "arc":
             angle_rad = math.radians(seg.angle_deg)
+            if abs(angle_rad) <= 1e-9:
+                raise ValueError(f"Arc segment #{seg_idx} angle_deg must be non-zero")
             radius = seg.length / abs(angle_rad)
+            if radius <= seg.width / 2.0 + 1e-3:
+                raise ValueError(
+                    f"Arc segment #{seg_idx} radius ({radius:.1f} um) is too tight for width ({seg.width:.1f} um); "
+                    "increase arc length or reduce angle_deg"
+                )
             left_pts, right_pts, (x_cur, y_cur, heading) = _arc_ribbon_points(
                 x_cur, y_cur, heading, seg.width, radius, angle_rad, step_deg=3.0
             )
@@ -1434,6 +1569,13 @@ def _modular_layout(design: Design):
 
         elif seg.kind == "serpentine":
             if (seg.corner_style or "square") == "rounded":
+                min_pitch = 2.4 * seg.width
+                min_amp = 1.4 * seg.width
+                if seg.pitch < min_pitch or seg.amplitude < min_amp:
+                    raise ValueError(
+                        f"Rounded serpentine segment #{seg_idx} requires pitch >= {min_pitch:.1f} um "
+                        f"and amplitude >= {min_amp:.1f} um for width {seg.width:.1f} um"
+                    )
                 poly, (x_cur, y_cur, heading) = _serpentine_rounded_polygon(
                     x_cur, y_cur, heading, seg.width, seg.cycles, seg.amplitude, seg.pitch
                 )
