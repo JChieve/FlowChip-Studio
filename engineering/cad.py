@@ -399,13 +399,27 @@ def _bifurcation_tree_polys(
 
 def _gradient_tree_polys(
     el: BlockGradientTree, ox: float, oy: float
-) -> tuple[list[Polygon], dict[str, tuple[float, float]]]:
-    """生成圣诞树形多级浓度梯度网络多边形及进/出口锚点字典。"""
+) -> tuple[
+    list[Polygon],
+    dict[str, tuple[float, float]],
+    dict[str, list[tuple[tuple[float, float], float]]],
+]:
+    """生成圣诞树形多级浓度梯度网络多边形、进/出口锚点字典及端头连接元数据。"""
     heading = 0.0 if el.direction == "right" else math.pi
     w = float(el.channel_width)
     split_dx = max(el.pitch_y * 0.65, w * 4.0)
     polys: list[Polygon] = []
     anchors: dict[str, tuple[float, float]] = {}
+    local_nodes: dict[tuple[float, float], tuple[float, float]] = {}
+    local_conns: dict[tuple[float, float], list[tuple[tuple[float, float], float]]] = {}
+
+    def node_key(pt: tuple[float, float]) -> tuple[float, float]:
+        return (round(pt[0], 4), round(pt[1], 4))
+
+    def add_conn(p_node: tuple[float, float], p_other: tuple[float, float]):
+        k = node_key(p_node)
+        local_nodes.setdefault(k, p_node)
+        local_conns.setdefault(k, []).append((p_other, w))
 
     def to_g(lx: float, ly: float) -> tuple[float, float]:
         return _local_to_global(ox, oy, heading, lx, ly)
@@ -425,9 +439,13 @@ def _gradient_tree_polys(
         mix_x1 = mix_x0 + el.stage_length
 
         for i, y_up in enumerate(prev_ys):
+            pa = to_g(cur_x, y_up)
             for j in (i, i + 1):
                 y_dn = next_ys[j]
-                polys.append(_polyline_ribbon_poly([to_g(cur_x, y_up), to_g(mix_x0, y_dn)], w))
+                pb = to_g(mix_x0, y_dn)
+                polys.append(_polyline_ribbon_poly([pa, pb], w))
+                add_conn(pa, pb)
+                add_conn(pb, pa)
 
         for y_dn in next_ys:
             p0 = to_g(mix_x0, y_dn)
@@ -446,6 +464,8 @@ def _gradient_tree_polys(
                             f"{el.id}_s{s}",
                         )
                     )
+                    add_conn(p0, p1)
+                    add_conn(p1, p0)
                 else:
                     serp_pts = [p0]
                     step_x = el.stage_length / (el.serpentine_cycles * 2)
@@ -455,15 +475,29 @@ def _gradient_tree_polys(
                         serp_pts.append(to_g(lx, ly))
                     serp_pts.append(p1)
                     polys.append(_polyline_ribbon_poly(serp_pts, w))
+                    add_conn(p0, serp_pts[1])
+                    add_conn(p1, serp_pts[-2])
             else:
                 polys.append(_polyline_ribbon_poly([p0, p1], w))
+                add_conn(p0, p1)
+                add_conn(p1, p0)
 
         cur_x = mix_x1
         prev_ys = next_ys
 
     for i, y_end in enumerate(prev_ys):
         anchors[f"{el.id}_out_{i}"] = to_g(cur_x, y_end)
-    return polys, anchors
+
+    for k, conns in local_conns.items():
+        if len(conns) >= 2:
+            cx, cy = local_nodes[k]
+            polys.append(_junction_circle_poly(cx, cy, w, conns, segments=48))
+
+    anchor_conns: dict[str, list[tuple[tuple[float, float], float]]] = {
+        name: list(local_conns.get(node_key(pt), []))
+        for name, pt in anchors.items()
+    }
+    return polys, anchors, anchor_conns
 
 
 def _signed_area(coords: list[tuple[float, float]]) -> float:
@@ -985,9 +1019,11 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
             node_centers.update(t_anchors)
         elif el.kind == "gradient_tree":
             ox, oy = _resolve_origin(el, node_centers)
-            g_polys, g_anchors = _gradient_tree_polys(el, ox, oy)
+            g_polys, g_anchors, g_anchor_conns = _gradient_tree_polys(el, ox, oy)
             all_polys.extend(g_polys)
             node_centers.update(g_anchors)
+            for k, conns in g_anchor_conns.items():
+                node_connections.setdefault(k, []).extend(conns)
         elif el.kind == "linear_array":
             ox, oy = _resolve_origin(el, node_centers)
             t = el.template
