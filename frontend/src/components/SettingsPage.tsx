@@ -6,6 +6,7 @@ import {
   Copy,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   HardDrive,
@@ -34,6 +35,8 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import {
   ApiError,
   DEFAULT_LOCAL_AGENT_URL,
+  LOCAL_EXE_DOWNLOAD_URL,
+  LOCAL_EXE_RELEASES_URL,
   createModelConfig,
   deleteModelConfig,
   fetchLocalExeBuildStatus,
@@ -319,7 +322,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [localAgentUrl, setLocalAgentUrl] = useState<string>(
     () => getApiBase() || DEFAULT_LOCAL_AGENT_URL
   );
-  const [localOsTab, setLocalOsTab] = useState<'win' | 'unix'>('win');
   const [exeStatus, setExeStatus] = useState<LocalExeBuildStatus | null>(null);
   const [exeLoading, setExeLoading] = useState(false);
   const [exeTriggering, setExeTriggering] = useState(false);
@@ -400,8 +402,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const needsAuth = !apiHealthy || !hasAuthToken;
   const activeTest = editingId ? testResults[editingId] : undefined;
-  const localWinStartCmd = `git clone https://github.com/JChieve/FlowChip-Studio.git\ncd FlowChip-Studio\n.\\deploy\\start-local.bat`;
-  const localUnixStartCmd = `git clone https://github.com/JChieve/FlowChip-Studio.git\ncd FlowChip-Studio\nbash deploy/start-local.sh`;
   const pyInstallerCmd = `powershell -ExecutionPolicy Bypass -File .\\deploy\\build-local-exe.ps1`;
 
   const copyText = async (text: string, label: string) => {
@@ -1247,48 +1247,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section>
-                  <h3 className="settings-section-title">启动与连接本地 FlowChip Agent</h3>
+                  <h3 className="settings-section-title">下载并一键启动本地 FlowChip Agent</h3>
                   <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-2)' }}>
                       <ShieldCheck className="h-4 w-4 text-[var(--success)]" />
-                      <span>所有项目记录、CAD 文件与你自己的 API Key 均 100% 保存在本机（~/.flowchip-studio），仅监听 127.0.0.1。</span>
+                      <span>下载单文件 FlowChipStudio.exe 双击运行，无需安装 Python；所有项目与 API Key 均 100% 保存在本机（~/.flowchip-studio）。</span>
                     </div>
 
-                    <div className="local-guide-cmd-box">
-                      <div className="local-guide-cmd-head">
-                        <div className="portal-seg-tabs">
-                          <button
-                            type="button"
-                            className={`portal-seg-tab ${localOsTab === 'win' ? 'active' : ''}`}
-                            onClick={() => setLocalOsTab('win')}
-                          >
-                            Windows
-                          </button>
-                          <button
-                            type="button"
-                            className={`portal-seg-tab ${localOsTab === 'unix' ? 'active' : ''}`}
-                            onClick={() => setLocalOsTab('unix')}
-                          >
-                            macOS / Linux
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          className="local-guide-copy"
-                          onClick={() =>
-                            void copyText(
-                              localOsTab === 'win' ? localWinStartCmd : localUnixStartCmd,
-                              '一键启动命令'
-                            )
-                          }
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>复制命令</span>
-                        </button>
-                      </div>
-                      <pre className="local-guide-pre mono">
-                        {localOsTab === 'win' ? localWinStartCmd : localUnixStartCmd}
-                      </pre>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <a
+                        href={LOCAL_EXE_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="portal-btn portal-btn-dark portal-btn-sm"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>下载 FlowChipStudio.exe（Windows 免安装）</span>
+                      </a>
+                      <a
+                        href={LOCAL_EXE_RELEASES_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="portal-btn portal-btn-outline portal-btn-sm"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>查看全部发布版本</span>
+                      </a>
+                    </div>
+
+                    <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.65 }}>
+                      <strong>使用步骤：</strong>① 点击上方下载 <code className="mono">FlowChipStudio.exe</code> → ② 双击运行（自动启动 <code className="mono">127.0.0.1:18765</code> 本地后端并检测本机 COMSOL）→ ③ 本页自动连接后，前往「模型与 API」填入你自己的 API Key 即可使用。
                     </div>
 
                     <div className="form-field">

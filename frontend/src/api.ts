@@ -40,6 +40,10 @@ export interface MyComputeNodesResponse {
 const TOKEN_STORAGE_KEY = 'fc-auth-token';
 const API_BASE_STORAGE_KEY = 'fc-api-base';
 export const DEFAULT_LOCAL_AGENT_URL = 'http://127.0.0.1:18765';
+export const LOCAL_EXE_RELEASES_URL = 'https://github.com/JChieve/FlowChip-Studio/releases';
+export const LOCAL_EXE_DOWNLOAD_URL =
+  ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_LOCAL_AGENT_DOWNLOAD_URL || '').trim() ||
+  'https://github.com/JChieve/FlowChip-Studio/releases/latest/download/FlowChipStudio.exe';
 
 export function getAuthToken(): string {
   return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
