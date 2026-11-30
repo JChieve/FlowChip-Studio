@@ -692,6 +692,7 @@ export async function revokeComputeToken(): Promise<{ revoked: boolean }> {
     method: 'DELETE',
   });
 }
+
 export async function downloadComputeClientBundle(payload: {
   server_url?: string;
   token?: string | null;
@@ -744,4 +745,36 @@ export async function startLocalExeBuild(skipFrontend = false): Promise<LocalExe
 
 export function getLocalExeDownloadUrl(): string {
   return `${getApiBase()}/api/local/build-exe/download`;
+}
+
+/* ---------- Backend Standard DXF Export & Local Open ---------- */
+
+export async function exportBackendDxf(design: Design): Promise<Blob> {
+  const res = await fetch(`${getApiBase()}/api/cad/export-dxf`, {
+    method: 'POST',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(design),
+  });
+  if (!res.ok) {
+    let detail = `导出标准 DXF 失败 (${res.status})`;
+    try {
+      const errBody = await res.json();
+      if (typeof errBody?.detail === 'string' && errBody.detail) {
+        detail = errBody.detail;
+      }
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.blob();
+}
+
+export async function openArtifactLocally(
+  artifactId: string
+): Promise<{ opened: boolean; path?: string }> {
+  return requestJson<{ opened: boolean; path?: string }>(
+    `/api/artifacts/${artifactId}/open-local`,
+    { method: 'POST' }
+  );
 }

@@ -8,6 +8,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from backend import llm
@@ -25,7 +26,7 @@ from backend.logging_setup import install_fastapi_error_logging, setup_logging
 from backend.model_api import register_routes
 from backend.schema import Decision, Design, ID, LoginCodeInput, ProjectInput, RunInput
 from backend.storage import db, encode, event, init, now, root, set_run, uid
-from engineering.cad import freecad_artifacts, preview
+from engineering.cad import freecad_artifacts, generate as generate_cad, preview
 from engineering.comsol_client import solver_capabilities
 
 LOG = logging.getLogger("flowchip.api")
@@ -38,6 +39,10 @@ _CAD_FILES = {
     "parameters.json": "application/json",
     "ports.json": "application/json",
     "preview.json": "application/json",
+}
+_OPENABLE_ARTIFACT_EXTS = {
+    ".dxf", ".dwg", ".step", ".stp", ".fcstd",
+    ".mph", ".png", ".csv", ".md", ".json",
 }
 
 
@@ -666,6 +671,51 @@ def artifact(artifact_id: ID, identity: Owner):
             raise HTTPException(404, "Artifact unavailable")
         return FileResponse(path, media_type=row["media_type"], filename=row["name"],
                             headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/api/cad/export-dxf")
+def export_cad_dxf(body: Design, identity: Owner):
+    with tempfile.TemporaryDirectory(prefix="flowchip_dxf_") as tmp:
+        target = Path(tmp)
+        try:
+            generate_cad(body, target)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc) or "Invalid geometry layout") from None
+        dxf_bytes = (target / "geometry.dxf").read_bytes()
+    return Response(
+        content=dxf_bytes,
+        media_type="application/dxf",
+        headers={
+            "Content-Disposition": 'attachment; filename="geometry.dxf"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.post("/api/artifacts/{artifact_id}/open-local")
+def open_artifact_local(artifact_id: ID, request: Request, identity: Owner):
+    if not (is_local_mode() and _is_loopback_request(request)):
+        raise HTTPException(403, "LOCAL_MODE_ONLY")
+    with db() as conn:
+        row = scoped(conn, "artifacts", artifact_id, identity)
+        job_dir = (root() / "jobs" / row["job_id"]).resolve()
+        path = (root() / row["storage_key"]).resolve()
+    if not path.is_relative_to(job_dir) or not path.is_file():
+        raise HTTPException(404, "Artifact unavailable")
+    if path.suffix.lower() not in _OPENABLE_ARTIFACT_EXTS:
+        raise HTTPException(400, "UNSUPPORTED_FILE_TYPE")
+
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except OSError as exc:
+        raise HTTPException(500, f"调用本机软件打开失败: {exc}") from None
+
+    return {"opened": True, "path": str(path)}
 
 
 _exe_build_lock = threading.Lock()
