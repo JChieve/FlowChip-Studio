@@ -6,6 +6,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
+import { exportBackendDxf } from '../api';
 import { Design } from '../types';
 import { ChipCanvas } from './ChipCanvas';
 import {
@@ -96,10 +97,13 @@ function getFieldsForKind(kind: BrowserCadKind): ParamFieldDef[] {
 export const BrowserCadPage: React.FC<BrowserCadPageProps> = ({ onOpenInWorkbench }) => {
   const [kind, setKind] = useState<BrowserCadKind>('T_junction');
   const [params, setParams] = useState<BrowserCadParams>({ ...DEFAULT_BROWSER_CAD_PARAMS.T_junction });
+  const [dxfEngine, setDxfEngine] = useState<'backend' | 'browser'>('backend');
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const handleKindChange = (next: BrowserCadKind) => {
     setKind(next);
     setParams({ ...DEFAULT_BROWSER_CAD_PARAMS[next] });
+    setExportNotice(null);
   };
 
   const handleParamChange = (key: keyof BrowserCadParams, rawVal: number) => {
@@ -109,13 +113,32 @@ export const BrowserCadPage: React.FC<BrowserCadPageProps> = ({ onOpenInWorkbenc
 
   const handleReset = () => {
     setParams({ ...DEFAULT_BROWSER_CAD_PARAMS[kind] });
+    setExportNotice(null);
   };
 
   const cadResult = useMemo(() => generateBrowserCad(params), [params]);
   const fields = useMemo(() => getFieldsForKind(kind), [kind]);
   const kindMeta = KIND_OPTIONS.find((o) => o.id === kind) || KIND_OPTIONS[0];
 
-  const handleExportDxf = () => {
+  const handleExportDxf = async () => {
+    setExportNotice(null);
+    if (dxfEngine === 'backend') {
+      try {
+        const blob = await exportBackendDxf(cadResult.design);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `flowchip-${kind}.dxf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setExportNotice('已通过本地后端 ezdxf 导出标准 R2000 DXF');
+        return;
+      } catch {
+        setExportNotice('本地后端未连接，已自动回退为浏览器离线轻量 DXF 导出');
+      }
+    }
     const dxf = buildDxfFromPreview(cadResult.preview);
     triggerTextDownload(`flowchip-${kind}.dxf`, dxf, 'application/dxf;charset=utf-8');
   };
@@ -146,7 +169,7 @@ export const BrowserCadPage: React.FC<BrowserCadPageProps> = ({ onOpenInWorkbenc
         <div className="portal-eyebrow">参数化 CAD</div>
         <h1 className="portal-page-title">在浏览器里生成芯片轮廓</h1>
         <p className="portal-page-desc">
-          调整通道尺寸实时预览流体域轮廓，并导出标准 DXF 与参数 JSON。本页几何完全由浏览器本地计算，无需连接后端。
+          调整通道尺寸实时预览流体域轮廓，支持调用本地后端导出标准 DXF 或离线导出轻量 DXF 与参数 JSON。
         </p>
       </div>
 
@@ -183,7 +206,16 @@ export const BrowserCadPage: React.FC<BrowserCadPageProps> = ({ onOpenInWorkbenc
           </div>
 
           <div className="portal-cad-export-row">
-            <button type="button" className="portal-btn portal-btn-dark" onClick={handleExportDxf}>
+            <select
+              aria-label="DXF 导出引擎"
+              value={dxfEngine}
+              onChange={(e) => setDxfEngine(e.target.value as 'backend' | 'browser')}
+              className="portal-btn portal-btn-outline"
+            >
+              <option value="backend">本地后端标准 DXF (ezdxf)</option>
+              <option value="browser">浏览器离线轻量 DXF</option>
+            </select>
+            <button type="button" className="portal-btn portal-btn-dark" onClick={() => void handleExportDxf()}>
               <Download className="h-4 w-4" />
               <span>导出 DXF</span>
             </button>
@@ -200,6 +232,11 @@ export const BrowserCadPage: React.FC<BrowserCadPageProps> = ({ onOpenInWorkbenc
               <span>发送到工作台</span>
             </button>
           </div>
+          {exportNotice && (
+            <div className="subtle" style={{ fontSize: 12, marginTop: 8 }}>
+              {exportNotice}
+            </div>
+          )}
         </section>
 
         {/* Right: Parameters Panel */}

@@ -24,6 +24,7 @@ import {
   PanelLeft,
   PanelRight,
   Download,
+  ExternalLink,
   Maximize2,
   Minimize2,
   Settings,
@@ -87,6 +88,7 @@ import {
   loginWithCode,
   logoutSession,
   makeIdempotencyKey,
+  openArtifactLocally,
   probeHealthUrl,
   setApiBase,
   setAuthToken,
@@ -2257,7 +2259,7 @@ export const App: React.FC = () => {
         if (err instanceof ApiError && err.detail.includes('MODEL_NOT_CONFIGURED')) {
           showToast('模型未配置 (MODEL_NOT_CONFIGURED)，请先配置大模型 API');
           setSettingsTab('models');
-        setShowSettingsModal(true);
+          setShowSettingsModal(true);
         } else {
           showToast(err instanceof Error ? err.message : '请求失败');
         }
@@ -2617,6 +2619,15 @@ export const App: React.FC = () => {
       URL.revokeObjectURL(url);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '下载失败');
+    }
+  };
+
+  const handleOpenArtifactLocally = async (art: ArtifactItem) => {
+    try {
+      await openArtifactLocally(art.id);
+      showToast(`已调用本机默认软件打开 ${art.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '本机打开失败');
     }
   };
 
@@ -5151,11 +5162,25 @@ export const App: React.FC = () => {
                                 <span className="mono">{cadArtifacts.length}</span>
                               </div>
                               {cadArtifacts.map((art) => (
-                                <FileRow
-                                  key={art.id}
-                                  artifact={art}
-                                  onDownload={handleDownloadArtifact}
-                                />
+                                <div key={art.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <FileRow
+                                      artifact={art}
+                                      onDownload={handleDownloadArtifact}
+                                    />
+                                  </div>
+                                  {localMode && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      title="用本机默认软件（AutoCAD / SolidWorks 等）打开"
+                                      onClick={() => void handleOpenArtifactLocally(art)}
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                      <span>本机打开</span>
+                                    </button>
+                                  )}
+                                </div>
                               ))}
                             </div>
                           )}
@@ -5342,7 +5367,7 @@ export const App: React.FC = () => {
         onOpenModels={() => {
           setShowAuthModal(false);
           setSettingsTab('models');
-        setShowSettingsModal(true);
+          setShowSettingsModal(true);
         }}
       />
 

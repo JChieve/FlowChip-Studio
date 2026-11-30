@@ -211,6 +211,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
   const ow = params.outlet_width;
   const ol = params.outlet_length;
   const portR = Math.max(params.port_diameter / 2, Math.max(cw, ow) * 0.55);
+  const safeInletPort = Math.max(params.port_diameter, cw);
+  const safeBranchPort = Math.max(params.port_diameter, dw);
+  const safeOutletPort = Math.max(params.port_diameter, ow);
 
   let outline: [number, number][] = [];
   let ports: PortInfo[] = [];
@@ -242,9 +245,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
         outlet_length: ol,
         dispersed_channel_width: null,
         dispersed_channel_length: null,
-        inlet_port_diameter: params.port_diameter,
+        inlet_port_diameter: safeInletPort,
         dispersed_inlet_port_diameter: null,
-        outlet_port_diameter: params.port_diameter,
+        outlet_port_diameter: safeInletPort,
         transition_angle_deg: null,
         branch_angle_deg: null,
         segments: null,
@@ -298,9 +301,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
         dispersed_channel_length: dl,
         outlet_width: ow,
         outlet_length: ol,
-        inlet_port_diameter: params.port_diameter,
-        dispersed_inlet_port_diameter: params.port_diameter,
-        outlet_port_diameter: params.port_diameter,
+        inlet_port_diameter: safeInletPort,
+        dispersed_inlet_port_diameter: safeBranchPort,
+        outlet_port_diameter: safeOutletPort,
         transition_angle_deg: null,
         branch_angle_deg: 90,
         segments: null,
@@ -359,9 +362,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
         dispersed_channel_length: dl,
         outlet_width: ow,
         outlet_length: ol,
-        inlet_port_diameter: params.port_diameter,
-        dispersed_inlet_port_diameter: params.port_diameter,
-        outlet_port_diameter: params.port_diameter,
+        inlet_port_diameter: safeInletPort,
+        dispersed_inlet_port_diameter: safeBranchPort,
+        outlet_port_diameter: safeOutletPort,
         transition_angle_deg: null,
         branch_angle_deg: params.branch_angle_deg,
         segments: null,
@@ -428,9 +431,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
         dispersed_channel_length: dl,
         outlet_width: ow,
         outlet_length: ol,
-        inlet_port_diameter: params.port_diameter,
-        dispersed_inlet_port_diameter: params.port_diameter,
-        outlet_port_diameter: params.port_diameter,
+        inlet_port_diameter: safeInletPort,
+        dispersed_inlet_port_diameter: safeBranchPort,
+        outlet_port_diameter: safeOutletPort,
         transition_angle_deg: null,
         branch_angle_deg: 90,
         segments: [
@@ -441,8 +444,8 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
             width: dw,
             branch_length: dl,
             branch_angle_deg: 90,
-            top_port_diameter: params.port_diameter,
-            bottom_port_diameter: params.port_diameter,
+            top_port_diameter: safeBranchPort,
+            bottom_port_diameter: safeBranchPort,
           },
           { kind: 'taper', length: taperIn, width_start: cw, width_end: params.nozzle_width },
           { kind: 'straight', length: throatLen, width: params.nozzle_width },
@@ -457,8 +460,8 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
   } else {
     // Serpentine mixer
     const cycles = Math.max(1, Math.min(12, Math.round(params.serpentine_cycles)));
-    const amp = Math.max(120, params.serpentine_amplitude);
-    const pitch = Math.max(cw * 2.2, params.serpentine_pitch);
+    const amp = Math.max(cw * 1.5, params.serpentine_amplitude);
+    const pitch = Math.max(cw * 2.5, params.serpentine_pitch);
     const halfPitch = pitch / 2;
 
     const centerline: [number, number][] = [[-cl, 0], [0, 0]];
@@ -491,9 +494,9 @@ export function generateBrowserCad(params: BrowserCadParams): BrowserCadResult {
         dispersed_channel_length: null,
         outlet_width: cw,
         outlet_length: ol,
-        inlet_port_diameter: params.port_diameter,
+        inlet_port_diameter: safeInletPort,
         dispersed_inlet_port_diameter: null,
-        outlet_port_diameter: params.port_diameter,
+        outlet_port_diameter: safeInletPort,
         transition_angle_deg: null,
         branch_angle_deg: null,
         segments: [

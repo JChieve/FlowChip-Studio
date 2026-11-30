@@ -20,6 +20,10 @@ frontend_dist = ROOT / "frontend" / "dist"
 if frontend_dist.is_dir():
     datas.append((str(frontend_dist), "frontend_dist"))
 
+freecad_script = ROOT / "engineering" / "freecad_export.py"
+if freecad_script.is_file():
+    datas.append((str(freecad_script), "engineering"))
+
 hiddenimports = [
     "uvicorn.logging",
     "uvicorn.loops",
@@ -45,7 +49,6 @@ hiddenimports = [
     "engineering.comsol_client",
     "engineering.comsol_solver",
     "engineering.comsol_mcp",
-    "engineering.freecad_export",
 ]
 
 for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "langchain_openai", "langchain_anthropic", "langgraph"):
