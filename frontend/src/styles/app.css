@@ -114,10 +114,14 @@
 .brand { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 var(--sp-2); }
 .brand-name { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: var(--fs-md); letter-spacing: -0.01em; cursor: pointer; }
 .brand-mark {
-  width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center;
-  background: var(--primary); color: var(--text-inverse);
+  width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+  background: linear-gradient(155deg, #2145a8 0%, #14265c 62%, #0b1733 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 4px rgba(11, 23, 51, 0.25);
 }
-.brand-mark svg { width: 14px; height: 14px; }
+.brand-mark svg { width: 15px; height: 15px; }
 
 .new-chat {
   margin-top: var(--sp-3); width: 100%; height: 36px; padding: 0 10px;

@@ -83,7 +83,7 @@ export const PortalShell: React.FC<PortalShellProps> = ({
               </span>
               <span className="portal-brand-text">
                 <strong>FlowChip</strong>
-                <span className="portal-brand-sub">Studio</span>
+                <span className="portal-brand-sub">STUDIO</span>
               </span>
             </button>
 

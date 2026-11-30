@@ -1,4 +1,5 @@
 """Provider configuration, encrypted credentials and shared chat model factory."""
+import logging
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,7 +11,9 @@ from langchain_openai import ChatOpenAI
 from pydantic import Field, SecretStr, model_validator
 
 from backend.schema import Strict
-from backend.storage import encode, root, uid
+from backend.storage import db, encode, now, root, uid
+
+LOG = logging.getLogger("flowchip.llm")
 
 
 PROVIDERS = {
@@ -142,17 +145,119 @@ def selected_config_summary(conn, owner):
 
 active_config = ContextVar("flowchip_model_config", default=None)
 active_session = ContextVar("flowchip_model_session", default=None)
+active_usage_context = ContextVar("flowchip_usage_context", default=None)
 
 
 @contextmanager
-def use_config(config, session_id=None):
+def use_config(config, session_id=None, *, owner=None, project_id=None, run_id=None):
     token = active_config.set(config)
     session_token = active_session.set(session_id)
+    usage_token = active_usage_context.set(
+        {"owner": owner, "project_id": project_id, "run_id": run_id}
+        if (owner or project_id or run_id)
+        else None
+    )
     try:
         yield
     finally:
         active_config.reset(token)
         active_session.reset(session_token)
+        active_usage_context.reset(usage_token)
+
+
+def extract_token_usage(response) -> dict[str, int]:
+    """Extract normalized token counts from a LangChain AIMessage across providers."""
+    input_tokens = 0
+    output_tokens = 0
+    cached_tokens = 0
+    total_tokens = 0
+
+    usage = getattr(response, "usage_metadata", None)
+    if isinstance(usage, dict):
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or 0)
+        details = usage.get("input_token_details")
+        if isinstance(details, dict):
+            cached_tokens = int(details.get("cache_read") or 0)
+
+    if not (input_tokens or output_tokens or total_tokens):
+        meta = getattr(response, "response_metadata", None) or {}
+        raw = meta.get("token_usage") or meta.get("usage") or {}
+        if isinstance(raw, dict):
+            input_tokens = int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0)
+            output_tokens = int(raw.get("completion_tokens") or raw.get("output_tokens") or 0)
+            total_tokens = int(raw.get("total_tokens") or 0)
+            prompt_details = raw.get("prompt_tokens_details")
+            if isinstance(prompt_details, dict):
+                cached_tokens = int(prompt_details.get("cached_tokens") or 0)
+            elif "cache_read_input_tokens" in raw:
+                cached_tokens = int(raw.get("cache_read_input_tokens") or 0)
+
+    if not total_tokens and (input_tokens or output_tokens):
+        total_tokens = input_tokens + output_tokens
+
+    return {
+        "input_tokens": max(0, input_tokens),
+        "output_tokens": max(0, output_tokens),
+        "cached_tokens": max(0, cached_tokens),
+        "total_tokens": max(0, total_tokens),
+    }
+
+
+def record_usage(response, stage: str, latency_ms: int = 0, config=None):
+    """Persist token usage for an LLM call into llm_usage (best-effort)."""
+    ctx = active_usage_context.get() or {}
+    cfg = config or active_config.get() or environment_config() or {}
+    owner_id = ctx.get("owner")
+    project_id = ctx.get("project_id")
+    run_id = ctx.get("run_id")
+
+    if not owner_id and run_id:
+        try:
+            with db() as conn:
+                row = conn.execute(
+                    "SELECT p.owner, r.project_id FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?",
+                    (run_id,),
+                ).fetchone()
+                if row is not None:
+                    owner_id = row["owner"]
+                    project_id = project_id or row["project_id"]
+        except Exception:
+            pass
+
+    if not owner_id:
+        return
+
+    counts = extract_token_usage(response)
+    provider = str(cfg.get("provider") or "unknown")[:40]
+    model_name = str(cfg.get("model") or "unknown")[:200]
+    try:
+        with db(write=True) as conn:
+            conn.execute(
+                """INSERT INTO llm_usage(
+                    id, owner, project_id, run_id, stage, provider, model,
+                    input_tokens, output_tokens, cached_tokens, total_tokens,
+                    latency_ms, created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    uid(),
+                    owner_id,
+                    project_id,
+                    run_id,
+                    stage,
+                    provider,
+                    model_name,
+                    counts["input_tokens"],
+                    counts["output_tokens"],
+                    counts["cached_tokens"],
+                    counts["total_tokens"],
+                    max(0, int(latency_ms)),
+                    now(),
+                ),
+            )
+    except Exception as exc:
+        LOG.warning("Failed to record llm_usage for run=%s stage=%s: %s", run_id, stage, exc)
 
 
 def provider_headers(config):

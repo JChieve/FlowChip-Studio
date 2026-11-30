@@ -119,7 +119,7 @@ def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Except
     """Best-effort explanation via Agent so outer crashes don't only return a raw code."""
     detail = _format_exception_chain(exc)[:400]
     try:
-        with llm.use_config(run_model_config(run_id), run_id):
+        with llm.use_config(run_model_config(run_id), run_id, run_id=run_id):
             res = agent.error_feedback({
                 "message": message,
                 "spec": None,
@@ -186,7 +186,7 @@ def _explain_job_error(
         "4. 如果信息不足以确定根因，请坦诚说明，不要编造原因。"
     )
     try:
-        with llm.use_config(run_model_config(run_id), run_id):
+        with llm.use_config(run_model_config(run_id), run_id, run_id=run_id):
             res = agent.error_feedback({
                 "message": guidance,
                 "spec": {
@@ -216,7 +216,7 @@ def process_round(row):
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled before start", run_id)
                 return
-            proj = conn.execute("SELECT name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
+            proj = conn.execute("SELECT name, owner FROM projects WHERE id=?", (row["project_id"],)).fetchone()
             parent = (
                 conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
                 if row["parent_id"]
@@ -244,7 +244,13 @@ def process_round(row):
                 )
             )
         new_title = ""
-        with llm.use_config(run_model_config(run_id), row["thread_id"]):
+        with llm.use_config(
+            run_model_config(run_id),
+            row["thread_id"],
+            owner=proj["owner"] if proj else None,
+            project_id=row["project_id"],
+            run_id=run_id,
+        ):
             output = agent.graph.invoke({
                 "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
             })
@@ -484,7 +490,12 @@ def process_job(job):
                         items += inspect_artifacts(directory, {opt_name: opt_mime})
                 output.update(simulation_status="succeeded", result=result)
                 try:
-                    with llm.use_config(run_model_config(run_id), run_id):
+                    with llm.use_config(
+                        run_model_config(run_id),
+                        run_id,
+                        project_id=job["project_id"],
+                        run_id=run_id,
+                    ):
                         notes = agent.explain_results(parameters, result["metrics"])
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")

@@ -1,6 +1,8 @@
 import {
   AuthModeResponse,
   Capabilities,
+  DashboardRange,
+  DashboardSummary,
   Design,
   LoginCodeResponse,
   ModelConfigInput,
@@ -748,4 +750,13 @@ export async function startLocalExeBuild(skipFrontend = false): Promise<LocalExe
 
 export function getLocalExeDownloadUrl(): string {
   return `${getApiBase()}/api/local/build-exe/download`;
+}
+
+export async function fetchDashboardSummary(
+  range: DashboardRange = '30d',
+  projectId?: string | null
+): Promise<DashboardSummary> {
+  const params = new URLSearchParams({ range });
+  if (projectId) params.set('project_id', projectId);
+  return requestJson<DashboardSummary>(`/api/dashboard/summary?${params.toString()}`);
 }

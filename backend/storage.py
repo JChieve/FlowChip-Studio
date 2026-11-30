@@ -131,6 +131,23 @@ def init():
           claimed_at TEXT, finished_at TEXT
         );
         CREATE INDEX IF NOT EXISTS compute_tasks_queue ON compute_tasks(status, created_at);
+        CREATE TABLE IF NOT EXISTS llm_usage (
+          id TEXT PRIMARY KEY,
+          owner TEXT NOT NULL,
+          project_id TEXT,
+          run_id TEXT,
+          stage TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL DEFAULT 0,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS llm_usage_owner_time ON llm_usage(owner, created_at);
+        CREATE INDEX IF NOT EXISTS llm_usage_project_time ON llm_usage(project_id, created_at);
         """)
         cols = {row[1] for row in conn.execute("PRAGMA table_info(compute_nodes)").fetchall()}
         if "owner" not in cols:

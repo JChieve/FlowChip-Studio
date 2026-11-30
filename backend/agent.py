@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -10,7 +11,7 @@ from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.llm import create_model, error_code
+from backend.llm import create_model, error_code, record_usage
 from backend.schema import BlockElement, BlocksPattern, Design, Length, Simulation
 from backend.storage import encode
 from engineering.cad import preview as cad_preview
@@ -208,6 +209,14 @@ _JOB_ERROR_FALLBACKS = {
 
 def model():
     return create_model()
+
+
+def _invoke_llm(runnable, messages, stage: str):
+    t0 = time.monotonic()
+    response = runnable.invoke(messages)
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    record_usage(response, stage=stage, latency_ms=latency_ms)
+    return response
 
 
 class ClarificationItem(BaseModel):
@@ -569,7 +578,7 @@ def language_agent(state: State):
     truncated_retried = False
     for _ in range(4):
         try:
-            response = llm.invoke(messages)
+            response = _invoke_llm(llm, messages, "language")
         except Exception as exc:
             code = error_code(exc)
             LOG.error("language_agent LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
@@ -702,7 +711,7 @@ def cad_compiler(state: State):
 
     for _ in range(5):
         try:
-            response = llm.invoke(messages)
+            response = _invoke_llm(llm, messages, "compiler")
         except Exception as exc:
             code = error_code(exc)
             LOG.error("cad_compiler LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
@@ -969,7 +978,7 @@ def comsol_agent(state: State):
 
     for _ in range(4):
         try:
-            response = llm.invoke(messages)
+            response = _invoke_llm(llm, messages, "comsol")
         except Exception as exc:
             code = error_code(exc)
             LOG.error("comsol_agent LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
@@ -1149,7 +1158,7 @@ def error_feedback(state: State):
         if code == "SOLVER_NOT_CONFIGURED":
             return {"answer": _JOB_ERROR_FALLBACKS["SOLVER_NOT_CONFIGURED"]}
         try:
-            response = model().invoke([
+            response = _invoke_llm(model(), [
                 SystemMessage(content=JOB_ERROR_FEEDBACK_SYSTEM),
                 HumanMessage(content=encode({
                     "stage": stage,
@@ -1159,7 +1168,7 @@ def error_feedback(state: State):
                     "design_spec": state.get("spec"),
                     "error_detail": detail[:2200],
                 })),
-            ])
+            ], "error_feedback")
             explained = (response.text or "").strip()
             if explained:
                 return {"answer": explained[:6000]}
@@ -1176,14 +1185,14 @@ def error_feedback(state: State):
     if kind == "validation":
         detail = str(info.get("detail") or "几何/参数校验未通过")
         try:
-            response = model().invoke([
+            response = _invoke_llm(model(), [
                 SystemMessage(content=ERROR_FEEDBACK_SYSTEM),
                 HumanMessage(content=encode({
                     "user_request": state.get("message", "")[:1000],
                     "design_spec": state.get("spec"),
                     "validation_error": detail,
                 })),
-            ])
+            ], "error_feedback")
             explained = (response.text or "").strip()
             if explained:
                 return {"answer": explained[:6000]}
@@ -1248,7 +1257,7 @@ def explain_results(parameters, metrics):
         if _is_3d_sim_enabled()
         else "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考。"
     )
-    response = model().invoke([
+    response = _invoke_llm(model(), [
         SystemMessage(
             content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
                     "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
@@ -1256,7 +1265,7 @@ def explain_results(parameters, metrics):
                     "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"
         ),
         HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
-    ])
+    ], "analysis")
     return response.text.strip()[:6000]
 
 
@@ -1287,14 +1296,14 @@ def summarize_title(message: str, answer: str = "") -> str:
     if preset:
         return preset[:18]
 
-    response = model().invoke([
+    response = _invoke_llm(model(), [
         SystemMessage(
             content="你是微流控芯片设计助手。请根据用户的芯片构型或核心用途，提炼简短准确的中文项目名称"
                     "（6到14个字，例如“T型液滴生成芯片”、“双入口混合芯片”、“挤压碰撞分流芯片”）。"
                     "只输出芯片或项目短名，不要拼接“仿真”“待确认”“运行”“设计”等流程状态词，不要引号、句号或多余解释。"
         ),
         HumanMessage(content=encode({"request": message[:1000], "assistant_reply": answer[:500]})),
-    ])
+    ], "title")
     title = response.text.strip().strip('"\'“”《》。，、：: ')
     title = re.sub(r"(仿真|待确认|运行中|已确认|提交|设计)$", "", title).strip()
     return title[:18] if title else ""

@@ -487,3 +487,116 @@ export interface ModelDiscoveryResult {
   models: Array<{ id: string }>;
   has_more: boolean;
 }
+
+export type DashboardRange = '7d' | '30d' | 'all';
+
+export interface DashboardKpis {
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  llm_calls: number;
+  avg_latency_ms: number;
+  projects_count: number;
+  versions_count: number;
+  runs_count: number;
+  jobs_total: number;
+  jobs_succeeded: number;
+  jobs_failed: number;
+  job_success_rate: number | null;
+  simulations_succeeded: number;
+  simulations_converged: number;
+  convergence_rate: number | null;
+  artifacts_count: number;
+  artifacts_bytes: number;
+  compute_nodes_online: number;
+  solver_configured: boolean;
+}
+
+export interface DashboardDailyTokenPoint {
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  calls: number;
+}
+
+export interface DashboardModelUsageItem {
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  calls: number;
+  avg_latency_ms: number;
+}
+
+export interface DashboardStageUsageItem {
+  stage: string;
+  label: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  calls: number;
+  avg_latency_ms: number;
+}
+
+export interface DashboardChipTypeItem {
+  chip_type: string;
+  label: string;
+  count: number;
+}
+
+export interface DashboardBlockItem {
+  kind: string;
+  label: string;
+  count: number;
+}
+
+export interface DashboardRunStatusItem {
+  status: string;
+  label: string;
+  count: number;
+}
+
+export interface DashboardRecentSimItem {
+  project_id: string;
+  project_name: string;
+  job_id: string;
+  chip_type: string;
+  dimension: string;
+  converged: boolean;
+  pressure_drop_pa: number | null;
+  max_velocity_m_s: number | null;
+  finished_at: string;
+}
+
+export interface DashboardProjectRow {
+  id: string;
+  name: string;
+  chip_type: string | null;
+  versions_count: number;
+  runs_count: number;
+  last_status: string;
+  total_tokens: number;
+  updated_at: string;
+}
+
+export interface DashboardSummary {
+  range: DashboardRange;
+  project_id: string | null;
+  kpis: DashboardKpis;
+  daily_tokens: DashboardDailyTokenPoint[];
+  by_model: DashboardModelUsageItem[];
+  by_stage: DashboardStageUsageItem[];
+  chip_types: DashboardChipTypeItem[];
+  top_blocks: DashboardBlockItem[];
+  run_statuses: DashboardRunStatusItem[];
+  sim_performance: {
+    avg_cad_seconds: number | null;
+    avg_sim_seconds: number | null;
+    total_sim_runs: number;
+    recent_sims: DashboardRecentSimItem[];
+  };
+  recent_projects: DashboardProjectRow[];
+}

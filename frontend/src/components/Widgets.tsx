@@ -26,12 +26,34 @@ import {
 
 /* ---------- Logo Mark ---------- */
 export const LogoMark: React.FC<{ className?: string }> = ({ className }) => (
-  <svg viewBox="0 0 24 24" className={className} width="15" height="15">
+  <svg
+    viewBox="0 0 24 24"
+    className={className}
+    width="15"
+    height="15"
+    fill="none"
+    aria-hidden="true"
+  >
     <path
-      d="M3 10h7V3h4v7h7v4h-7v7h-4v-7H3z"
-      fill="currentColor"
-      stroke="none"
+      d="M4.6 6.9c3.5 1.3 4.9 3.4 6.9 4.8"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
     />
+    <path
+      d="M4.6 17.1c3.5-1.3 4.9-3.4 6.9-4.8"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    />
+    <path
+      d="M12.1 12h7.3"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+    />
+    <circle cx="11.9" cy="12" r="1.05" fill="currentColor" />
+    <circle cx="19.6" cy="12" r="0.85" fill="currentColor" opacity="0.85" />
   </svg>
 );
 

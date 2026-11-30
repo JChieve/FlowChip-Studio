@@ -14,6 +14,7 @@ import { Layout, LayoutContent, LayoutFooter } from '@astryxdesign/core/Layout';
 import { AuthCapabilitiesModal } from './components/modals/AuthCapabilitiesModal';
 import { TemplateLibraryModal } from './components/modals/TemplateLibraryModal';
 import {
+  BarChart3,
   Folder,
   Home,
   LayoutGrid,
@@ -116,6 +117,7 @@ import {
 import { FlowChipChatThread } from './components/assistant-ui/FlowChipChatThread';
 import { PortalShell, type PortalTab } from './components/PortalShell';
 import { LocalAgentGuide } from './components/LocalAgentGuide';
+import { DashboardPage } from './components/DashboardPage';
 
 type ExtendedSimulation = Simulation & {
   inlet_port_names?: string[] | null;
@@ -1219,8 +1221,12 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const [view, setView] = useState<'home' | 'workspace'>(() =>
-    window.location.hash === '#workspace' ? 'workspace' : 'home'
+  const [view, setView] = useState<'home' | 'workspace' | 'dashboard'>(() =>
+    window.location.hash === '#workspace'
+      ? 'workspace'
+      : window.location.hash === '#/workbench/dashboard'
+        ? 'dashboard'
+        : 'home'
   );
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(
     () => window.location.hash === '#models' || window.location.hash === '#settings'
@@ -3820,6 +3826,17 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-item ${view === 'dashboard' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileSidebarOpen(false);
+              setView('dashboard');
+            }}
+          >
+            <BarChart3 className="icon" />
+            数据看板
+          </button>
+          <button
+            type="button"
             className={`nav-item ${view === 'workspace' ? 'active' : ''}`}
             onClick={() => {
               setMobileSidebarOpen(false);
@@ -3901,7 +3918,7 @@ export const App: React.FC = () => {
       </aside>
 
       <main className="main">
-        <header className={`topbar ${view === 'workspace' ? 'bordered' : ''}`}>
+        <header className={`topbar ${view === 'workspace' || view === 'dashboard' ? 'bordered' : ''}`}>
           <button
             type="button"
             className="btn btn-ghost btn-icon mobile-menu-btn"
@@ -3920,6 +3937,14 @@ export const App: React.FC = () => {
             >
               <PanelLeft className="icon" />
             </button>
+          )}
+
+          {view === 'dashboard' && (
+            <div className="crumbs">
+              <span className="crumbs-prefix">工作台</span>
+              <span className="sep crumbs-prefix">/</span>
+              <strong>数据看板</strong>
+            </div>
           )}
 
           {view === 'workspace' && (
@@ -3983,6 +4008,19 @@ export const App: React.FC = () => {
             onRetryConnect={(url) => void probeBackend(url)}
             onGoCases={() => navigateToPortal('cases')}
             onGoCad={() => navigateToPortal('cad')}
+          />
+        ) : view === 'dashboard' ? (
+          <DashboardPage
+            projects={projects}
+            onOpenProject={(projId) => {
+              const target = projects.find((p) => p.id === projId);
+              if (target) {
+                void handleSelectProject(target);
+              } else {
+                setView('workspace');
+              }
+            }}
+            onStartNewDesign={() => void startNewDesign()}
           />
         ) : view === 'home' ? (
           <section className="home">

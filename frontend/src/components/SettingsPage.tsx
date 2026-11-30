@@ -1,9 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -11,7 +10,6 @@ import {
   EyeOff,
   HardDrive,
   Moon,
-  Package,
   Paintbrush,
   Palette,
   Plus,
@@ -22,7 +20,6 @@ import {
   Sparkles,
   Star,
   Sun,
-  Terminal,
   Trash2,
   Wrench,
   X,
@@ -39,15 +36,11 @@ import {
   LOCAL_EXE_RELEASES_URL,
   createModelConfig,
   deleteModelConfig,
-  fetchLocalExeBuildStatus,
   fetchModelConfigModels,
   getApiBase,
-  getLocalExeDownloadUrl,
   setDefaultModelConfig,
-  startLocalExeBuild,
   testModelConfig,
   updateModelConfig,
-  type LocalExeBuildStatus,
 } from '../api';
 import {
   DEFAULT_APPEARANCE,
@@ -318,34 +311,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [discoverError, setDiscoverError] = useState<string | null>(null);
 
-  // Local Agent & PyInstaller packaging state
+  // Local Agent state
   const [localAgentUrl, setLocalAgentUrl] = useState<string>(
     () => getApiBase() || DEFAULT_LOCAL_AGENT_URL
   );
-  const [exeStatus, setExeStatus] = useState<LocalExeBuildStatus | null>(null);
-  const [exeLoading, setExeLoading] = useState(false);
-  const [exeTriggering, setExeTriggering] = useState(false);
 
   const editingConfig = useMemo(
     () => modelConfigs.find((c) => c.id === editingId) || null,
     [modelConfigs, editingId]
   );
-
-  const refreshExeBuildStatus = useCallback(async () => {
-    if (!apiHealthy || !localMode) {
-      setExeStatus(null);
-      return;
-    }
-    setExeLoading(true);
-    try {
-      const st = await fetchLocalExeBuildStatus();
-      setExeStatus(st);
-    } catch {
-      setExeStatus(null);
-    } finally {
-      setExeLoading(false);
-    }
-  }, [apiHealthy, localMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -355,20 +329,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
-
-  useEffect(() => {
-    if (isOpen && activeTab === 'local' && apiHealthy && localMode) {
-      void refreshExeBuildStatus();
-    }
-  }, [isOpen, activeTab, apiHealthy, localMode, refreshExeBuildStatus]);
-
-  useEffect(() => {
-    if (!isOpen || activeTab !== 'local' || exeStatus?.state !== 'running') return;
-    const timer = window.setInterval(() => {
-      void refreshExeBuildStatus();
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [isOpen, activeTab, exeStatus?.state, refreshExeBuildStatus]);
 
   useEffect(() => {
     if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
@@ -402,30 +362,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const needsAuth = !apiHealthy || !hasAuthToken;
   const activeTest = editingId ? testResults[editingId] : undefined;
-  const pyInstallerCmd = `powershell -ExecutionPolicy Bypass -File .\\deploy\\build-local-exe.ps1`;
-
-  const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      onShowToast(`已复制${label}`);
-    } catch {
-      onShowToast('复制失败，请手动选中复制');
-    }
-  };
-
-  const handleStartExeBuild = async () => {
-    setExeTriggering(true);
-    try {
-      const st = await startLocalExeBuild(false);
-      setExeStatus(st);
-      onShowToast('已启动 PyInstaller 打包任务，请稍候查看实时日志');
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.detail : String(err);
-      onShowToast(`启动打包失败: ${msg}`);
-    } finally {
-      setExeTriggering(false);
-    }
-  };
 
   const startCreateModel = (providerId = 'deepseek') => {
     setEditingId(null);
@@ -564,7 +500,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ? '外观'
       : activeTab === 'models'
       ? '模型服务与 API 接入'
-      : '本地 Agent 与打包';
+      : '本地 Agent';
 
   return (
     <div
@@ -1301,121 +1237,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         />
                       </div>
                     </div>
-                  </div>
-                </section>
-
-                <section>
-                  <h3 className="settings-section-title">PyInstaller 打包独立 .exe（免安装 Python）</h3>
-                  <div className="settings-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600 }}>
-                        <Package className="h-4 w-4 text-[var(--text-2)]" />
-                        <span>生成单文件 FlowChipStudio.exe</span>
-                      </span>
-                      {exeStatus && (
-                        <Badge
-                          variant={
-                            exeStatus.state === 'running'
-                              ? 'info'
-                              : exeStatus.state === 'failed'
-                              ? 'error'
-                              : exeStatus.exe_exists
-                              ? 'success'
-                              : 'neutral'
-                          }
-                          label={
-                            exeStatus.state === 'running'
-                              ? '正在打包…'
-                              : exeStatus.state === 'failed'
-                              ? '打包失败'
-                              : exeStatus.exe_exists
-                              ? `已就绪 (${exeStatus.exe_size_mb ?? '?'} MB)`
-                              : '尚未打包'
-                          }
-                        />
-                      )}
-                    </div>
-
-                    <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.65 }}>
-                      将后端引擎与内置前端（首页、案例库、浏览器 CAD 与工作台）通过 PyInstaller 打包为单个
-                      Windows 可执行文件 <code className="mono">dist\FlowChipStudio.exe</code>，分发给其他用户时无需安装 Python，双击即可启动。
-                    </p>
-
-                    <div className="local-guide-cmd-box">
-                      <div className="local-guide-cmd-head">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-2)' }}>
-                          <Terminal className="h-3.5 w-3.5" />
-                          <span>PowerShell 打包命令（自动安装 PyInstaller）</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="local-guide-copy"
-                          onClick={() => void copyText(pyInstallerCmd, 'PyInstaller 打包命令')}
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>复制命令</span>
-                        </button>
-                      </div>
-                      <pre className="local-guide-pre mono">{pyInstallerCmd}</pre>
-                    </div>
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        isLoading={exeTriggering || exeStatus?.state === 'running'}
-                        isDisabled={!apiHealthy || !localMode || !exeStatus?.supported}
-                        icon={<Package className="h-3.5 w-3.5" />}
-                        label={exeStatus?.state === 'running' ? '正在打包…' : '一键打包 FlowChipStudio.exe'}
-                        onClick={() => void handleStartExeBuild()}
-                      />
-                      {apiHealthy && localMode && exeStatus?.exe_exists && (
-                        <a
-                          href={getLocalExeDownloadUrl()}
-                          download="FlowChipStudio.exe"
-                          className="portal-btn portal-btn-outline portal-btn-sm"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>下载 FlowChipStudio.exe ({exeStatus.exe_size_mb} MB)</span>
-                        </a>
-                      )}
-                      {apiHealthy && localMode && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          isLoading={exeLoading}
-                          icon={<RefreshCw className="h-3.5 w-3.5" />}
-                          label="刷新状态"
-                          onClick={() => void refreshExeBuildStatus()}
-                        />
-                      )}
-                    </div>
-
-                    {(!apiHealthy || !localMode) && (
-                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-                        提示：连接本机源码运行的 Local Agent 后，可直接在上方点击「一键打包」并查看实时进度；未连接时可复制上方命令在本地终端执行。
-                      </div>
-                    )}
-
-                    {exeStatus?.error && (
-                      <Banner status="error" container="card" title="打包失败" description={exeStatus.error} />
-                    )}
-
-                    {exeStatus?.log_tail && (
-                      <pre
-                        className="local-guide-pre mono"
-                        style={{
-                          maxHeight: 180,
-                          overflowY: 'auto',
-                          borderRadius: 10,
-                          border: '1px solid var(--border)',
-                          background: 'var(--surface-2)',
-                          fontSize: 11.5,
-                        }}
-                      >
-                        {exeStatus.log_tail}
-                      </pre>
-                    )}
                   </div>
                 </section>
               </div>
