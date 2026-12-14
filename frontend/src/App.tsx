@@ -1761,6 +1761,10 @@ export const App: React.FC = () => {
           }
           void refreshProjectsAndTitle(snapshot.project_id);
         },
+        onAgentProgress: (agentProgress) => {
+          if (snapshot.project_id !== activeProjectIdRef.current) return;
+          setLiveRun((prev) => prev?.id === snapshot.id ? { ...prev, agentProgress } : prev);
+        },
         onToolProgress: (ev) => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;
           setLiveTools((prev) => {

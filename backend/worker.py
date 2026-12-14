@@ -16,7 +16,7 @@ from filelock import FileLock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend import agent
+from backend import agent, pi_runtime
 from backend import llm
 from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
@@ -115,9 +115,8 @@ def _is_cancelled(run_id: str, job_id: str | None = None) -> bool:
         return _is_cancelled_conn(conn, run_id, job_id)
 
 
-def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Exception) -> str | None:
+def _explain_outer_round_error(run_id: str, message: str, code: str) -> str | None:
     """Best-effort explanation via Agent so outer crashes don't only return a raw code."""
-    detail = _format_exception_chain(exc)[:400]
     try:
         with llm.use_config(run_model_config(run_id), run_id, run_id=run_id):
             res = agent.error_feedback({
@@ -127,7 +126,6 @@ def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Except
                     "kind": "llm_error",
                     "stage": "任务执行",
                     "code": code,
-                    "detail": detail,
                 },
             })
         text = (res or {}).get("answer", "") if isinstance(res, dict) else ""
@@ -217,14 +215,8 @@ def process_round(row):
                 LOG.info("Agent round %s cancelled before start", run_id)
                 return
             proj = conn.execute("SELECT name, owner FROM projects WHERE id=?", (row["project_id"],)).fetchone()
-            parent = (
-                conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
-                if row["parent_id"]
-                else conn.execute(
-                    "SELECT parameters FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
-                    (row["project_id"],),
-                ).fetchone()
-            )
+            parent = conn.execute("SELECT parameters FROM versions WHERE id=? AND project_id=?",
+                                  (row["parent_id"], row["project_id"])).fetchone()
             history = [
                 dict(r)
                 for r in conn.execute(
@@ -251,11 +243,12 @@ def process_round(row):
             project_id=row["project_id"],
             run_id=run_id,
         ):
-            output = agent.graph.invoke({
+            inputs = {
                 "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
-            })
+            }
+            output = pi_runtime.invoke(inputs, run_id, lambda: _is_cancelled(run_id))
             if _is_cancelled(run_id):
-                LOG.info("Agent round %s cancelled after graph; skipping post-processing", run_id)
+                LOG.info("Agent round %s cancelled after Pi; skipping post-processing", run_id)
                 return
             if need_title:
                 try:
@@ -287,10 +280,10 @@ def process_round(row):
     except Exception as exc:
         LOG.exception("Agent round %s crashed before error_code mapping", run_id)
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
-            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
+            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT", "PI_RUNTIME_UNAVAILABLE", "MODEL_MAX_TOKENS"
         } else llm.error_code(exc)
         LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
-        explanation = _explain_outer_round_error(run_id, row["message"], code, exc)
+        explanation = _explain_outer_round_error(run_id, row["message"], code)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
@@ -496,7 +489,8 @@ def process_job(job):
                         project_id=job["project_id"],
                         run_id=run_id,
                     ):
-                        notes = agent.explain_results(parameters, result["metrics"])
+                        notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
+                                                   lambda: _is_cancelled(run_id, job_id))
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})

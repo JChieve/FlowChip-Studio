@@ -14,7 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,7 +25,7 @@ from backend import llm
 from backend.compute_api import register_compute_routes
 from backend.logging_setup import install_fastapi_error_logging, setup_logging
 from backend.model_api import register_routes
-from backend.schema import Decision, Design, ID, LoginCodeInput, ProjectInput, RunInput
+from backend.schema import AgentRole, Decision, Design, ID, LoginCodeInput, ProjectInput, RunInput
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, generate as generate_cad, preview
 from engineering.comsol_client import solver_capabilities
@@ -104,6 +104,9 @@ def capabilities_payload(conn, identity: str):
     return {
         "model_configured": active is not None,
         "active_model": active,
+        "agent_runtime": "pi",
+        "agent_modes": ["subagents", "team"],
+        "agent_roles": list(get_args(AgentRole)),
         "templates": ["straight", "T_junction", "Y_junction"],
         "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
         "solver_configured": solver["solver_configured"],
@@ -210,7 +213,12 @@ def scoped(conn, table, resource_id, identity):
 
 
 def replay(conn, identity, scope, key, body):
-    fingerprint = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
+    data = body.model_dump(mode="json")
+    # Existing default-mode submissions must retain their pre-migration replay keys.
+    if isinstance(body, RunInput) and body.agent_mode == "subagents" and not body.agent_models:
+        data.pop("agent_mode")
+        data.pop("agent_models")
+    fingerprint = hashlib.sha256(encode(data).encode()).hexdigest()
     row = conn.execute("SELECT * FROM requests WHERE owner=? AND scope=? AND key=?",
                        (identity, scope, key)).fetchone()
     if row and row["fingerprint"] != fingerprint:
@@ -900,6 +908,8 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
             return snapshot(conn, scoped(conn, "runs", old, identity))
         try:
             model_config = llm.selected_config(conn, identity, body.model_config_id)
+            agent_models = {role: llm.selected_config(conn, identity, config_id)
+                            for role, config_id in body.agent_models.items()}
         except LookupError:
             raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND") from None
         if model_config is None:
@@ -916,6 +926,10 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
         parent = body.parent_version_id or (thread["version_id"] or thread["parent_id"] if thread else None)
         if parent:
             one(conn, "SELECT id FROM versions WHERE id=? AND project_id=?", parent, project_id)
+        else:
+            latest = conn.execute("SELECT id FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+                                  (project_id,)).fetchone()
+            parent = latest["id"] if latest else None
         active = conn.execute("""SELECT COUNT(*) FROM runs r JOIN projects p ON p.id=r.project_id
                                  WHERE p.owner=? AND r.status IN ('queued','parsing','engineering')""",
                               (identity,)).fetchone()[0]
@@ -926,6 +940,8 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
                         VALUES(?,?,?,?,?,'queued',?)""",
                      (run_id, project_id, body.thread_id or run_id, parent, body.message, now()))
         conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
+        conn.execute("INSERT INTO agent_settings VALUES(?,?,?)",
+                     (run_id, body.agent_mode, llm.encrypt(agent_models)))
         remember(conn, identity, scope, key, fingerprint, run_id)
         event(conn, run_id, "run.status", status="queued")
         return snapshot(conn, scoped(conn, "runs", run_id, identity))
@@ -935,6 +951,18 @@ def create_run(project_id: ID, body: RunInput, identity: Owner, key: Key):
 def get_run(run_id: ID, identity: Owner):
     with db() as conn:
         return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+
+@app.get("/api/runs/{run_id}/agents")
+def agent_board(run_id: ID, identity: Owner):
+    with db() as conn:
+        scoped(conn, "runs", run_id, identity)
+        row = conn.execute("SELECT mode FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
+        tasks = [dict(t) | {"skills": json.loads(t["skills"])} for t in conn.execute(
+            "SELECT * FROM agent_tasks WHERE run_id=? ORDER BY rowid", (run_id,))]
+        messages = [dict(m) for m in conn.execute(
+            "SELECT * FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))]
+        return {"mode": row["mode"] if row else "subagents", "tasks": tasks, "messages": messages}
 
 
 @app.post("/api/runs/{run_id}/cancel")
@@ -1032,6 +1060,22 @@ def decide(run_id: ID, body: Decision, identity: Owner, key: Key):
                             (identity,)).fetchone()[0] >= 8:
                 raise HTTPException(429, "Too many engineering jobs")
             parameters = body.parameters.model_dump(mode="json") if body.parameters else pending["parameters"]
+            if body.parameters and parameters != pending["parameters"]:
+                from backend import agent
+
+                try:
+                    agent._validate_design_geometry(body.parameters)
+                    if body.parameters.simulation:
+                        state = {"parent": parameters}
+                        payload = agent.prepare_simulation(state)
+                        if not payload.get("geometry_ports"):
+                            raise ValueError("无法匹配仿真端口，请检查修改后的几何。")
+                        checked = agent.validate_simulation(state, payload, {"simulation": parameters["simulation"]}, "")
+                        if "proposal" not in checked:
+                            raise ValueError(checked["answer"])
+                except ValueError as exc:
+                    raise HTTPException(422, agent._format_constraint_hint(exc)[:1000]) from None
+                event(conn, run_id, "decision.edited", source="user")
             version_id, job_id = uid(), uid()
             conn.execute("INSERT INTO versions VALUES(?,?,?,?,?)",
                          (version_id, row["project_id"], row["parent_id"], encode(parameters), now()))

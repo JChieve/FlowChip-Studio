@@ -88,6 +88,10 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
     assert worker.tick()
     done = client.get(f"/api/runs/{run['id']}").json()
     assert done["status"] == "completed", done
+    progress = client.get(f"/api/runs/{run['id']}/events").text
+    assert "event: agent.progress" in progress
+    assert '"agent":"main"' in progress and '"agent":"cad"' in progress
+    assert "fixture-only" not in progress
     assert len(calls) == 2
     job = client.get(f"/api/simulations/{done['job_id']}").json()
     assert job["output"]["simulation_status"] == "not_requested"
@@ -102,6 +106,160 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
     for path in (f"/api/runs/{run['id']}", f"/api/runs/{run['id']}/events",
                  f"/api/simulations/{done['job_id']}", f"/api/artifacts/{artifact['id']}"):
         assert client.get(path, headers=other).status_code == 404
+
+
+@pytest.mark.parametrize("scenario", ["retry", "cancel", "clarify", "simulate_current", "exhaust"])
+def test_pi_delegation(client, monkeypatch, scenario):
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
+    stages = []
+
+    def respond(model, messages, stage):
+        stages.append(stage)
+        if stage == "language":
+            if scenario == "clarify":
+                name, args = "ask_clarification", {"summary": "请确认高度", "questions": [
+                    {"id": "height", "label": "通道高度", "options": ["50", "80"]}]}
+            else:
+                name, args = "submit_design_spec", {"summary_steps": "生成 T 型",
+                    "spec": {"chip_summary": "T 型", "intent": "simulate_current" if scenario == "simulate_current"
+                             else "new_design"}}
+        else:
+            assert stage == "compiler"
+            if scenario == "cancel":
+                assert client.post(f"/api/runs/{run['id']}/cancel").status_code == 200
+            if len(stages) > 2:
+                assert isinstance(messages[-1], ToolMessage)
+                assert messages[-1].tool_call_id == str(len(stages) - 1)
+            invalid = scenario == "exhaust" or (scenario == "retry" and len(stages) == 2)
+            name, args = "propose_design", {"design": {} if invalid else DESIGN}
+        return AIMessage(content="", tool_calls=[{"id": str(len(stages)), "name": name, "args": args}])
+
+    monkeypatch.setattr(agent, "_invoke_llm", respond)
+    pid = project(client)
+    run = send(client, f"/api/projects/{pid}/agent-runs", {"message": "T 型"})
+    assert worker.tick()
+    result = client.get(f"/api/runs/{run['id']}").json()
+    assert client.get(f"/api/projects/{pid}/versions").json() == []
+    assert not worker.tick()
+    if scenario == "retry":
+        assert stages == ["language", "compiler", "compiler"]
+        assert result["status"] == "awaiting_confirmation"
+    elif scenario == "cancel":
+        assert result["status"] == "cancelled" and not result.get("pending")
+    elif scenario == "exhaust":
+        assert stages.count("compiler") == 5
+        assert result["status"] == "needs_input" and not result.get("pending")
+    else:
+        assert stages == ["language"]
+        assert result["status"] == "needs_input"
+        assert ("flowchip-options" if scenario == "clarify" else "几何结构") in result["answer"]
+
+
+SIMULATION = {"density_kg_m3": 998, "dynamic_viscosity_pa_s": 0.001,
+              "inlet_flow_ul_min": [4, 4], "outlet_pressure_pa": 0}
+
+
+@pytest.mark.parametrize("scenario", [
+    "geometry_rework", "flow_rework", "repeat_issue", "locked_geometry",
+    "disabled_3d", "unknown_port", "clarify_flow", "cad_only_review", "height_mismatch",
+])
+def test_pi_review_and_simulation(client, monkeypatch, scenario):
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
+    monkeypatch.setenv("FLOWCHIP_ENABLE_3D_SIM", "0")
+    stages = []
+    pid = project(client)
+    intent = {"locked_geometry": "simulate_current", "cad_only_review": "modify_current"}.get(scenario, "new_design")
+    if intent != "new_design":
+        approve(client, send(client, f"/api/projects/{pid}/design-runs", DESIGN))
+        assert worker.tick()
+
+    def respond(model, messages, stage):
+        stages.append(stage)
+        payload = json.loads(messages[1].content)
+        if stage == "language":
+            name = "submit_design_spec"
+            args = {"summary_steps": "设计 T 型", "spec": {
+                "intent": intent, "chip_summary": "T 型", "request_simulation": intent == "new_design",
+                "channel_height_um": 60 if scenario == "height_mismatch" else None,
+                "simulation_spec": {"dimension": "3D" if scenario == "disabled_3d" else "2D",
+                                    "inlet_flow_ul_min": [4, 4]},
+            }}
+        elif stage == "compiler":
+            height = 50
+            if stages.count(stage) == 2:
+                assert "60" in payload["review_issue"]
+                assert payload["previous_draft"]["geometry"]["channel_height"] == 50
+                height = 60
+            name, args = "propose_design", {"design": {**DESIGN, "geometry": {
+                **DESIGN["geometry"], "channel_height": height}}}
+        elif stage == "comsol":
+            assert len(payload["geometry_ports"]) == 3
+            sim = dict(SIMULATION)
+            if scenario == "geometry_rework":
+                height = 50 if stages.count(stage) == 1 else 60
+                assert payload["geometry_summary"]["channel_height_um"] == height
+                assert not payload["base_design"]["simulation"]
+                sim["mesh_level"] = stages.count(stage)
+            if scenario == "flow_rework":
+                if stages.count(stage) == 1:
+                    sim["inlet_flow_ul_min"] = [3, 4]
+                else:
+                    assert "inlet_flow_ul_min" in payload["review_issue"]
+            if scenario == "unknown_port":
+                if stages.count(stage) == 1:
+                    sim["inlet_port_names"] = ["bad1", "bad2"]
+                else:
+                    assert isinstance(messages[-1], ToolMessage)
+                    assert "bad1" in messages[-1].content
+            name, args = "configure_simulation", {"simulation": sim, "summary_note": "已配置 2D"}
+            if scenario == "clarify_flow":
+                name, args = "ask_clarification", {"summary": "请确认流量", "questions": [
+                    {"id": "flow", "label": "入口流量", "options": ["4", "8"]}]}
+        else:
+            assert stage == "review"
+            assert [t["function"]["name"] for t in model.kwargs["tools"]] == ["submit_review"]
+            name, args = "submit_review", {"target": "pass"}
+            if scenario == "repeat_issue":
+                args = {"target": "simulation", "issue": "请核实流量"}
+            if scenario == "locked_geometry" or (scenario == "geometry_rework" and stages.count(stage) == 1):
+                args = {"target": "cad", "issue": "高度改为 60"}
+        return AIMessage(content="", tool_calls=[{"id": str(len(stages)), "name": name, "args": args}])
+
+    monkeypatch.setattr(agent, "_invoke_llm", respond)
+    run = send(client, f"/api/projects/{pid}/agent-runs", {"message": "核对 T 型设计"})
+    assert worker.tick()
+    result = client.get(f"/api/runs/{run['id']}").json()
+    assert not worker.tick()
+    if scenario in {"repeat_issue", "locked_geometry", "disabled_3d", "clarify_flow"}:
+        assert result["status"] == "needs_input" and not result.get("pending"), result
+        if scenario == "locked_geometry":
+            assert stages == ["language", "comsol", "review"]
+        elif scenario == "disabled_3d":
+            assert stages == ["language", "compiler"] and "3D" in result["answer"]
+        elif scenario == "clarify_flow":
+            assert "flowchip-options" in result["answer"] and "review" not in stages
+        else:
+            assert stages.count("review") == stages.count("comsol") == 2
+        return
+    assert result["status"] == "awaiting_confirmation", result
+    proposal = result["pending"]["parameters"]
+    if scenario == "geometry_rework":
+        assert stages == ["language"] + ["compiler", "comsol", "review"] * 2
+        assert proposal["geometry"]["channel_height"] == 60
+        assert proposal["simulation"]["mesh_level"] == 2
+    elif scenario == "height_mismatch":
+        assert stages == ["language", "compiler", "compiler", "comsol", "review"]
+        assert proposal["geometry"]["channel_height"] == 60
+    elif scenario == "cad_only_review":
+        assert stages == ["language", "compiler", "review"]
+        assert not proposal["simulation"]
+    else:
+        assert stages == ["language", "compiler", "comsol", "comsol", "review"]
+        assert proposal["simulation"]["inlet_flow_ul_min"] == [4, 4]
 
 
 def test_idempotency_and_rejection(client):

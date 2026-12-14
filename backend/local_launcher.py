@@ -108,10 +108,17 @@ def main() -> int:
         return 0
 
     parser = argparse.ArgumentParser(description="FlowChip Studio Local Agent Launcher")
+    parser.add_argument("--check-agent", action="store_true", help="Verify the bundled Pi runtime offline")
     parser.add_argument("--port", type=int, default=int(os.getenv("FLOWCHIP_PORT", "18765")))
     parser.add_argument("--data-dir", type=str, default="")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the browser automatically")
     args = parser.parse_args()
+    if args.check_agent:
+        from backend.pi_runtime import check_runtime
+
+        check_runtime()
+        print("Pi runtime OK")
+        return 0
 
     data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else _default_data_dir()
     log_dir = data_dir / "logs"

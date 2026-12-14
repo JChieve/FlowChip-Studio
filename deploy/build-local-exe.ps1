@@ -12,6 +12,13 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 
+if (-not (Test-Path "agent/node_modules/.bin/esbuild.cmd")) {
+  & npm.cmd ci --prefix agent
+  if ($LASTEXITCODE -ne 0) { throw "Pi dependency installation failed" }
+}
+& npm.cmd --prefix agent run build
+if ($LASTEXITCODE -ne 0) { throw "Pi runtime build failed" }
+
 Write-Host "=== [1/3] Building frontend dist ===" -ForegroundColor Cyan
 if (-not $SkipFrontendBuild) {
   & npm.cmd --prefix frontend run build

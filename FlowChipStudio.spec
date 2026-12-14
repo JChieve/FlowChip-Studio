@@ -5,11 +5,17 @@ Build via:
     powershell -ExecutionPolicy Bypass -File deploy/build-local-exe.ps1
 """
 from pathlib import Path
+from shutil import which
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
 
-datas = []
+node = which("node.exe")
+if not node or not (ROOT / "agent/dist/main.mjs").is_file():
+    raise SystemExit("Install Node 24 and run npm --prefix agent run build before packaging")
+datas = [(node, "agent"), (str(ROOT / "agent/dist/main.mjs"), "agent/dist")]
+for folder in ("agents", "skills"):
+    datas.append((str(ROOT / "agent" / folder), f"agent/{folder}"))
 for pkg in ("certifi", "ezdxf", "shapely"):
     try:
         datas += collect_data_files(pkg)
@@ -51,7 +57,7 @@ hiddenimports = [
     "engineering.comsol_mcp",
 ]
 
-for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "langchain_openai", "langchain_anthropic", "langgraph"):
+for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "langchain_openai", "langchain_anthropic"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:

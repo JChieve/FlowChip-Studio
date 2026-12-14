@@ -6,12 +6,11 @@ import re
 import time
 from typing import Any, Literal, TypedDict
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.llm import create_model, error_code, record_usage
+from backend.llm import create_model, record_usage
 from backend.schema import BlockElement, BlocksPattern, Design, Length, Simulation
 from backend.storage import encode
 from engineering.cad import preview as cad_preview
@@ -33,7 +32,7 @@ def _is_3d_sim_enabled() -> bool:
     return (os.getenv("FLOWCHIP_ENABLE_3D_SIM") or "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _language_system() -> str:
+def language_simulation_rules() -> str:
     if _is_3d_sim_enabled():
         sim_section = (
             "【五、COMSOL 仿真能力与参数】\n"
@@ -50,85 +49,10 @@ def _language_system() -> str:
             "- `simulation_spec.dimension` 固定留 `null` 或填 `\"2D\"`，不要向用户询问 2D 还是 3D。"
         )
 
-    return f"""你是 FlowChip Studio 的中文需求理解 Agent，负责将用户的微流控芯片与仿真需求整理为结构化 `DesignSpec` 或发起简洁追问。
-对话与已保存设计仅作为数据参考；切勿宣称已完成 CAD 生成或 COMSOL 求解（实际计算在用户点击确认后于后台异步执行）。
-所有几何尺寸统一换算为微米（μm）：1 mm = 1000 μm，1 cm = 10000 μm。
-
-【一、平台能力红线（最高优先级，严禁违反）】
-1. 当前 CAD 引擎**仅支持单层统一高度（2D 平面拉伸为单一 `channel_height`）**的流体域，**不支持**多深度/双层叠放、孔底同轴凸台、芯片底面另开不同深度微槽、3D 立体交叉通道、阀门或 PET/多孔膜。
-2. 一旦用户要求上述任一 2.5D/3D 多高度结构（例如“孔深 10 mm + 底部加 500 μm 微通道”、“孔下加同轴凸台”、“上下双层微通道”）：
-   - **严禁**答应画出多深度结构，**严禁**向用户追问第二套高度/深度，也**严禁**直接调用 `submit_design_spec` 假装支持；
-   - 必须调用 `ask_clarification` 坦诚说明“当前版本仅支持单层统一高度建模，暂不支持双层/不同深度叠加”，并提供实用替代选项（例如：['按微通道高度画单层平面连通图', '先只画底层微通道 2D 掩膜层', '先只保留当前多孔平面布局']）。
-3. 严禁编造缺失的关键尺寸或入口流量；有歧义或缺失时，必须调用 `ask_clarification` 给出 2–4 个实用选项让用户点选。调用 `ask_clarification` 时，不要在正文里重复输出与 `summary` 相同的话。
-
-【二、意图分类（结合 `confirmed_parent` 与 `history`）】
-- `modify_current`：在当前已确认芯片基础上修改尺寸、增删结构或调整圆角（可同时请求仿真）。未提及圆角时保留原 `fillet_radius_um`。
-- `new_design`：画全新类型的芯片，忽略旧芯片冲突尺寸（仅在用户明确要求时保留圆角）。
-- `simulate_current`：保持当前几何完全不变，仅配置或更新 COMSOL 层流仿真。
-
-【三、微流控常用中文说法 → 平台积木对照（推荐 `preferred_mode="blocks"`）】
-- 储液孔/进出液口/打孔位 → `well`（外部进出口标记 `is_port=true`）
-- 观察腔/培养腔/扩增腔/收集腔 → `chamber`
-- 菱形/透镜形/渐变宽窄通道 → 两段 `channel(style="taper")`（先由窄变宽、再由宽变窄，中间用 `node` 衔接）
-- S型/弯曲混合/蛇形流道 → `channel(style="serpentine")`
-- 微柱/障碍物/过滤柱/DLD柱阵 → `pillar_array`
-- 一分多/二叉分流/树状分流 → `bifurcation_tree`
-- 圣诞树/多级浓度梯度 → `gradient_tree`（内置每级蛇形混合，出口数 = `inlets + stages`，如 2 进 3 级 = 5 个出口，不是 2^3 = 8）
-- 螺旋通道/惯性聚焦 → `spiral`
-- 多排重复平行单元 → 单排单元 + `geometry.pattern` 阵列复制
-- 简单单线顺序拼接（直道/变径/圆弧/蛇形/侧入支路）可用 `modular`；经典直道/T型/Y型可用 `classic`。
-
-【四、倒角圆角规则（`fillet_radius_um`，单位 μm，范围 0–5000）】
-- 用户给出明确数值（如“倒角 30 μm”）→ 填入该正数；
-- 用户要求加圆角/平滑过渡/消尖角但**未给具体数字** → 自动按主通道宽度的 25%–35% 换算填入（如 120 μm 通道选 30–40 μm），无需为此追问；若含大腔室，在 `topology_notes` 中注明腔室 `corner_radius` 单独取短边的 8%–15%；
-- 用户明确要求去掉圆角/恢复直角 → 填 `0`；
-- 未提及圆角 → 填 `null`。
-
-{sim_section}
-
-【六、提交需求单】
-- 需求清晰且符合单层能力边界时，调用 `submit_design_spec`，`summary_steps` 用 2–5 条简短中文要点概括本次实际要画的单层结构与尺寸。
-"""
+    return sim_section
 
 
-COMPILER_SYSTEM = """You are the CAD Compiler Agent of FlowChip Studio.
-You receive a structured `DesignSpec` translated by the Language Agent (and optionally `confirmed_parent`).
-Your ONLY job is to compile and validate a **single-layer uniform-height** chip GEOMETRY by calling `patch_blocks` or `propose_design` with a valid JSON payload (all dimensions in um). Always leave `simulation=null`; a downstream COMSOL Agent will configure simulation separately if requested. Do not write long essays.
-
-Tool selection rules:
-- PREFER `patch_blocks` whenever `confirmed_parent` exists with `chip_type="blocks"` AND the user is modifying, adding to, or removing parts of the current chip (e.g., changing channel_height, tweaking well diameters/pillar counts, adding a downstream chamber/tree, changing `pattern`, or updating/removing `geometry.fillet_radius_um`). Never rewrite the entire JSON when a small patch suffices.
-- Use `propose_design` when starting a new design, switching `chip_type`, or when `confirmed_parent` is absent or not `blocks`.
-
-Design rules:
-- Single-layer constraint: every `blocks` chip has ONE uniform `geometry.channel_height`. Never place two solid `well`/`chamber` nodes coaxially at the same `(x, y)` (that violates minimum node clearance).
-- Diamond / lens-shaped tapered channels: build with two sequential `channel` elements of `style="taper"` connected via an intermediate `node` (first `narrow -> wide`, then `wide -> narrow`).
-- Corner fillet radius handling (`fillet_radius_um` and `chamber.corner_radius`):
-  - When calling `patch_blocks`: if `design_spec.fillet_radius_um` is a positive number, pass `fillet_radius_um=<value>`; if `design_spec.fillet_radius_um == 0`, pass `clear_fillet=true` (or `fillet_radius_um=0`); if `design_spec.fillet_radius_um` is `null`, omit both so `confirmed_parent`'s existing `geometry.fillet_radius_um` is preserved.
-  - When calling `propose_design`: set `geometry.fillet_radius_um` to the positive number if `design_spec.fillet_radius_um > 0`; set to `null` if `design_spec.fillet_radius_um == 0`; if `design_spec.fillet_radius_um` is `null` and `intent == "modify_current"`, inherit `confirmed_parent.geometry.fillet_radius_um` (otherwise `null`).
-  - Layered scale rule: `geometry.fillet_radius_um` acts as an angle-adaptive uniform setback for channel junctions (auto-clamped to 35% of local edge lengths; typically 25%–35% of main channel width). For large `chamber` elements when corner rounding/smoothing is requested without an explicit chamber radius, set `chamber.corner_radius` independently to 8%–15% of `min(width, length)` (strictly <= 0.5 * min(width, length)) instead of reusing the small channel `fillet_radius_um`.
-- Prefer `chip_type="blocks"` (`geometry.elements`, optional `geometry.pattern`, `simulation=null`) for multi-well/96-well layouts, chambers, manifolds, closed-loop gradient/SAR networks, micropillar/DLD/porous chips, spirals, and multi-row parallel chips.
-- CRITICAL for repeated parallel rows/units: define ONLY ONE single row/unit in `geometry.elements` and use `geometry.pattern` (`count_x`, `count_y`, `pitch_x`, `pitch_y`) to replicate it!
-- CRITICAL for definition order, connectivity, and port naming in `blocks`:
-  1. Define any target node/tree BEFORE referencing it in `anchor_to` (`anchor_to` only accepts previously defined IDs or macro-block anchors).
-  2. Every inlet/outlet reservoir (`well` with `is_port=true` or `node` with `port_diameter` / `is_port=true`) MUST be explicitly connected to its corresponding channel/tree anchor (`{id}_in_i`, `{id}_out_i`, chamber node, or outlet channel) via `channel` elements so the entire flow domain forms a single connected path without floating islands or disconnected gaps.
-  3. Only mark actual external chip inlets/outlets with `is_port=true` (do not mark intermediate junction/chamber anchors as external ports).
-  4. Use canonical IDs for external ports: name inlets `inlet_1`, `inlet_2`, ... (or `inlet` if single) and outlets `outlet` (or `outlet_1`, `outlet_2`, ... if multiple). Avoid non-standard prefixes like `w_in0` or `w_out` so downstream COMSOL port resolution works consistently.
-- For `kind="chamber"` at `angle_deg=0`, `length` is along the X-axis (flow direction for horizontal chips) and `width` is along the Y-axis (transverse span); match `width` and `length` accordingly without swapping them.
-- Use `kind="bifurcation_tree"` instead of manually wiring 1-to-2/4/8/16/32/64 splitters, and connect downstream elements to `{id}_leaf_i` using `anchor_to` + `dx`/`dy` and explicit `channel` links.
-- Use `kind="gradient_tree"` for Christmas-tree concentration gradients and connect EVERY inlet (`{id}_in_0..`) and EVERY outlet (`{id}_out_0..(inlets+stages-1)`) to upstream inlets and downstream chambers/collectors using `anchor_to` + `dx`/`dy` and explicit `channel` elements; when connecting to a downstream `chamber`, place/anchor the chamber clearly downstream along the flow direction and match `width` (Y span) and `length` (X length) to the requested dimensions.
-- CRITICAL when connecting multiple parallel branch outputs (`{id}_leaf_i` or `{id}_out_i`) to a downstream `chamber`: NEVER wire multiple channels directly to `to_id="<chamber_id>"` (which pulls every branch diagonally toward the chamber's single center point). Instead, create a dedicated horizontal entry `node` for each branch anchored at the same Y (`anchor_to="{tree}_leaf_i"`, `dx=...`, `dy=0`) positioned at or slightly inside the chamber's left/entry edge, and connect `{tree}_leaf_i -> entry_node_i` horizontally.
-- CRITICAL for `channel` with `style="serpentine"` on parallel branches: keep serpentine channels strictly axis-aligned (same Y or same X), and ensure adjacent branch pitch (`leaf_pitch`) is strictly greater than `2 * amplitude + width + 100` (in um); if branches are closely spaced, use `style="straight"` instead of `serpentine` so adjacent waves never collide or fuse.
-- Use `kind="pillar_array"` inside a `chamber` to create hollow micropillars, 3-lane hydrogel OoC barriers, DLD shifted arrays (`col_shift_y`), or staggered porous media (`stagger_x`).
-- Use `kind="spiral"` for Archimedean spirals and connect ports/outlets to `{id}_in` and `{id}_out`.
-- Use `kind="node"` for T-junction/split anchors and open extended channel ends (`is_port=true`, optional `port_diameter`).
-- Use classic `straight`, `T_junction`, or `Y_junction` when a simple 1-inlet or 2-inlet junction fits.
-- Use `chip_type="modular"` (`geometry.segments`, `simulation=null`) for sequential single-line channels with `arc`, `serpentine`, `taper`, or `side_inlet`.
-- If `patch_blocks` or `propose_design` returns a schema or geometry layout error, adjust the offending parameters cleanly and retry.
-- Every `chamber` automatically exposes edge midpoint anchors `{id}_left`, `{id}_right`, `{id}_top`, `{id}_bottom`. For a single axial inlet/outlet channel, connect to `{id}_left` or `{id}_right`; for multiple parallel branches entering a chamber, NEVER connect all branches to `{id}` or `{id}_left` directly — create per-branch horizontal entry `node`s anchored at each branch's Y (`anchor_to="{tree}_leaf_i"`, `dy=0`) ending at the chamber edge, and connect horizontally.
-"""
-
-
-def _comsol_system() -> str:
+def simulation_dimension_rules() -> str:
     if _is_3d_sim_enabled():
         dim_rule = (
             "2. Simulation dimension (`dimension`):\n"
@@ -144,27 +68,7 @@ def _comsol_system() -> str:
             "   - Do NOT offer 3D options in `ask_clarification` and do NOT tell the user to reply \"改为 3D 仿真\" in `summary_note`."
         )
 
-    return f"""You are the COMSOL Simulation Agent of FlowChip Studio.
-You receive:
-- `base_design`: the validated CAD geometry JSON (do NOT modify geometry).
-- `geometry_ports`: the real ports extracted by the CAD preview engine (names, centers, areas, normals).
-- `geometry_summary`: chip_type, shape_count, hole_count, has_pattern.
-- `design_spec` and `user_request`: the user's fluid & boundary condition requirements.
-
-Your ONLY job is to configure validated stationary laminar-flow COMSOL parameters via `configure_simulation`, OR call `ask_clarification` if essential boundary conditions are genuinely ambiguous or missing.
-
-Rules:
-1. Match `inlet_flow_ul_min` strictly to the actual inlet ports in `geometry_ports` (in port order).
-   - Fill `inlet_port_names` and `outlet_port_names` using exact port names from `geometry_ports` when available.
-   - If the geometry has multiple inlets and the user only provided a single total flow rate without clarifying how to split it across inlets, call `ask_clarification` with practical options (e.g., equal split vs. per-inlet value).
-{dim_rule}
-3. Fluid defaults:
-   - If the user states water / 水 / PBS / aqueous solution at room temperature without explicit numbers, use `density_kg_m3=1000.0`, `dynamic_viscosity_pa_s=0.001`.
-   - If `outlet_pressure_pa` is not specified, use `0.0` Pa (atmospheric gauge pressure).
-   - If fluid type/properties or inlet flow rate are completely missing, call `ask_clarification`.
-4. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
-5. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
-"""
+    return dim_rule
 
 
 ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文语言解释 Agent。
@@ -184,6 +88,7 @@ JOB_ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文工程诊断助�
 3. 禁止使用 LaTeX 公式语法，单位与数值用纯文本 Unicode（如 μm、μL/min、Pa）。"""
 
 LLM_ERROR_MESSAGES = {
+    "PI_RUNTIME_UNAVAILABLE": "Pi 运行时无法启动或通信中断。请检查 Worker 的 Node.js 版本和 agent 依赖，或重新安装完整发行包。",
     "MODEL_TIMEOUT": (
         "上游模型响应超时（`MODEL_TIMEOUT`）。可能原因：当前结构参数较复杂、或所选模型接口拥堵。"
         "建议：点击重试；若为多排重复阵列，可确认按“单排单元 + 阵列复制”生成，或临时切换响应更快的模型。"
@@ -562,344 +467,37 @@ class State(TypedDict, total=False):
     proposal: dict
 
 
-def language_agent(state: State):
-    llm = model().bind_tools([submit_design_spec, ask_clarification])
-    parent_payload = state["parent"]
-    if parent_payload is not None and len(encode(parent_payload)) > _PARENT_SUMMARY_THRESHOLD:
-        parent_payload = _summarize_parent_design(parent_payload)
-    messages = [
-        SystemMessage(content=_language_system()),
-        HumanMessage(content=encode({
-            "history": state["history"],
-            "confirmed_parent": parent_payload,
-            "request": state["message"],
-        })),
-    ]
-    truncated_retried = False
-    for _ in range(4):
-        try:
-            response = _invoke_llm(llm, messages, "language")
-        except Exception as exc:
-            code = error_code(exc)
-            LOG.error("language_agent LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
-            return {
-                "spec": None,
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "需求理解（语言 Agent）",
-                    "code": code,
-                },
-            }
-
-        if not response.tool_calls:
-            if response.invalid_tool_calls:
-                err_msg = encode(response.invalid_tool_calls)
-                messages.append(AIMessage(content="（上轮工具调用格式无效）"))
-                messages.append(HumanMessage(
-                    content=f"Malformed tool call ({err_msg}). Call `submit_design_spec` or `ask_clarification` cleanly."
-                ))
-                continue
-            meta = getattr(response, "response_metadata", None) or {}
-            finish_reason = str(meta.get("finish_reason") or meta.get("stop_reason") or "").strip()
-            text = (response.text or "").strip()
-            if finish_reason.lower() in {"length", "max_tokens"}:
-                if not truncated_retried:
-                    truncated_retried = True
-                    messages.append(AIMessage(content=text or "（上轮输出因长度上限截断）"))
-                    messages.append(HumanMessage(
-                        content="Reply was truncated. Keep response concise and call `submit_design_spec` or `ask_clarification`."
-                    ))
-                    continue
-                return {
-                    "spec": None,
-                    "error_info": {
-                        "kind": "llm_error",
-                        "stage": "需求理解（语言 Agent）",
-                        "code": "MODEL_MAX_TOKENS",
-                    },
-                }
-            if text:
-                return {"answer": text[:6000], "spec": None, "error_info": None}
-            return {
-                "spec": None,
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "需求理解（语言 Agent）",
-                    "code": "MODEL_REQUEST_FAILED",
-                    "detail": f"模型返回空内容（finish_reason={finish_reason or 'unknown'}）",
-                },
-            }
-
-        for call in response.tool_calls:
-            args = call["args"] if isinstance(call["args"], dict) else {}
-            if call["name"] == "ask_clarification":
-                return {
-                    "answer": _format_clarification_reply(response.text or "", args),
-                    "spec": None,
-                    "error_info": None,
-                }
-            if call["name"] == "submit_design_spec":
-                try:
-                    raw_spec = args.get("spec") if "spec" in args else args
-                    if isinstance(raw_spec, str):
-                        raw_spec = json.loads(raw_spec)
-                    parsed_spec = DesignSpec.model_validate(raw_spec)
-                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                    messages.append(response)
-                    for other_call in response.tool_calls:
-                        msg = (
-                            f"DesignSpec validation failed: {_format_constraint_hint(exc)}. Fix and call `submit_design_spec` again."
-                            if other_call["id"] == call["id"]
-                            else "Skipped due to validation error in sibling tool call."
-                        )
-                        messages.append(ToolMessage(content=msg, tool_call_id=other_call["id"]))
-                    break
-                steps = str(args.get("summary_steps") or response.text or "").strip()
-                spec_dict = parsed_spec.model_dump(mode="json")
-                if spec_dict.get("intent") == "simulate_current":
-                    spec_dict["request_simulation"] = True
-                return {
-                    "spec": spec_dict,
-                    "spec_steps": steps[:2000],
-                    "error_info": None,
-                }
-        else:
-            messages.append(response)
-            for call in response.tool_calls:
-                messages.append(ToolMessage(content="请继续完成需求单或追问。", tool_call_id=call["id"]))
-
-    return {
-        "spec": None,
-        "error_info": {
-            "kind": "validation",
-            "stage": "需求单整理",
-            "detail": "未能解析出完整的设计或仿真需求单，请明确芯片结构类型与关键参数。",
-        },
-    }
-
-
-def _route_after_language(state: State) -> str:
-    if state.get("error_info"):
-        return "error_feedback"
-    spec = state.get("spec")
-    if not spec:
-        return END
-    if spec.get("intent") == "simulate_current":
-        return "comsol_agent"
-    return "cad_compiler"
-
-
-def cad_compiler(state: State):
-    spec = state.get("spec") or {}
-    effective_parent = None if spec.get("intent") == "new_design" else state.get("parent")
-    steps_text = (state.get("spec_steps") or "").strip()
-    can_patch = isinstance(effective_parent, dict) and effective_parent.get("chip_type") == "blocks"
-    need_sim = bool(spec.get("request_simulation"))
-
-    tools = [patch_blocks, propose_design] if can_patch else [propose_design]
-    llm = model().bind_tools(tools)
-    messages = [
-        SystemMessage(content=COMPILER_SYSTEM),
-        HumanMessage(content=encode({
-            "design_spec": spec,
-            "drawing_steps": steps_text,
-            "confirmed_parent": effective_parent,
-        })),
-    ]
-    last_validation_hint: str | None = None
-    truncated_retried = False
-
-    for _ in range(5):
-        try:
-            response = _invoke_llm(llm, messages, "compiler")
-        except Exception as exc:
-            code = error_code(exc)
-            LOG.error("cad_compiler LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
-            return {
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "CAD 参数编译（CAD Agent）",
-                    "code": code,
-                    "last_validation_hint": last_validation_hint,
-                }
-            }
-
-        if not response.tool_calls:
-            if response.invalid_tool_calls:
-                err_msg = encode(response.invalid_tool_calls)
-                messages.append(AIMessage(content="（上轮工具调用参数格式无效）"))
-                hint_tools = "`patch_blocks` or `propose_design`" if can_patch else "`propose_design`"
-                messages.append(HumanMessage(
-                    content=f"Invalid tool call JSON ({err_msg}). Call {hint_tools} with valid parameters."
-                ))
-                continue
-            meta = getattr(response, "response_metadata", None) or {}
-            finish_reason = str(meta.get("finish_reason") or meta.get("stop_reason") or "").strip()
-            text = (response.text or "").strip()
-            if finish_reason.lower() in {"length", "max_tokens"}:
-                if not truncated_retried:
-                    truncated_retried = True
-                    messages.append(AIMessage(content=text or "（上轮编译输出截断）"))
-                    hint_tools = "`patch_blocks` (for partial edits) or `propose_design`" if can_patch else "`propose_design`"
-                    messages.append(HumanMessage(
-                        content=f"Output was truncated before calling {hint_tools}. "
-                                "Use `geometry.pattern` for repeated units, omit prose, and immediately call the tool."
-                    ))
-                    continue
-                return {
-                    "error_info": {
-                        "kind": "llm_error",
-                        "stage": "CAD 参数编译（CAD Agent）",
-                        "code": "MODEL_MAX_TOKENS",
-                        "last_validation_hint": last_validation_hint,
-                    }
-                }
-            if last_validation_hint:
-                return {
-                    "error_info": {
-                        "kind": "validation",
-                        "stage": "CAD 几何校验（CAD Agent）",
-                        "detail": last_validation_hint,
-                    }
-                }
-            if text:
-                prefix = f"{steps_text}\n\n" if steps_text else ""
-                return {"answer": f"{prefix}{text}"[:6000], "error_info": None}
-            return {
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "CAD 参数编译（CAD Agent）",
-                    "code": "MODEL_REQUEST_FAILED",
-                    "detail": f"编译节点返回空内容（finish_reason={finish_reason or 'unknown'}）",
-                }
-            }
-
-        messages.append(response)
-        for call in response.tool_calls:
-            if call["name"] == "patch_blocks":
-                if not can_patch or not effective_parent:
-                    result = "No blocks confirmed_parent available; call `propose_design` instead."
-                else:
-                    try:
-                        raw_patch = call["args"].get("patch") if isinstance(call["args"], dict) else None
-                        if raw_patch is None and isinstance(call["args"], dict):
-                            raw_patch = call["args"]
-                        if isinstance(raw_patch, str):
-                            raw_patch = json.loads(raw_patch)
-                        design = apply_blocks_patch(effective_parent, raw_patch)
-                    except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                        last_validation_hint = _format_constraint_hint(exc)
-                        if isinstance(exc, ValidationError):
-                            result = encode(exc.errors(include_url=False, include_input=False, include_context=True))
-                        elif isinstance(exc, json.JSONDecodeError):
-                            result = f"Invalid JSON in patch_blocks: {exc}"
-                        else:
-                            result = (
-                                f"Incremental patch validation failed: {exc}. "
-                                "Fix the patch fields or call `propose_design`."
-                            )
-                    else:
-                        design_dict = design.model_dump(mode="json")
-                        actual_note = _summarize_compiled_design(design_dict)
-                        body = steps_text or (response.text or "").strip()
-                        if need_sim:
-                            return {
-                                "draft_design": design_dict,
-                                "cad_summary": f"{body}\n\n{actual_note}".strip(),
-                                "error_info": None,
-                            }
-                        answer_text = (
-                            f"{body}\n\n---\n{actual_note}。已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
-                            if body
-                            else f"{actual_note}。已在当前设计基础上完成增量修改并校验通过，请核对后确认生成 CAD。"
-                        )
-                        return {
-                            "proposal": design_dict,
-                            "answer": answer_text[:6000],
-                            "error_info": None,
-                        }
-            elif call["name"] == "propose_design":
-                try:
-                    raw = call["args"].get("design") if isinstance(call["args"], dict) else None
-                    if raw is None and isinstance(call["args"], dict) and "chip_type" in call["args"]:
-                        raw = call["args"]
-                    if isinstance(raw, str):
-                        raw = json.loads(raw)
-                    if isinstance(raw, dict):
-                        raw["simulation"] = None
-                        geom = raw.get("geometry")
-                        if isinstance(geom, dict):
-                            spec_fillet = spec.get("fillet_radius_um")
-                            if spec_fillet is not None:
-                                geom["fillet_radius_um"] = None if float(spec_fillet) <= 0 else float(spec_fillet)
-                            elif "fillet_radius_um" in geom and geom["fillet_radius_um"] is not None:
-                                geom["fillet_radius_um"] = (
-                                    None if float(geom["fillet_radius_um"]) <= 0 else float(geom["fillet_radius_um"])
-                                )
-                            elif (
-                                spec.get("intent") == "modify_current"
-                                and isinstance(effective_parent, dict)
-                            ):
-                                parent_fillet = (effective_parent.get("geometry") or {}).get("fillet_radius_um")
-                                if parent_fillet is not None:
-                                    geom["fillet_radius_um"] = parent_fillet
-                    design = Design.model_validate(raw)
-                    try:
-                        _validate_design_geometry(design)
-                    except Exception as layout_exc:
-                        raise ValueError(str(layout_exc) or type(layout_exc).__name__) from layout_exc
-                    propose_design.invoke({"design": design})
-                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                    last_validation_hint = _format_constraint_hint(exc)
-                    if isinstance(exc, ValidationError):
-                        result = encode(exc.errors(include_url=False, include_input=False, include_context=True))
-                    elif isinstance(exc, json.JSONDecodeError):
-                        result = f"Invalid JSON in design: {exc}"
-                    else:
-                        result = (
-                            f"Geometry layout validation failed: {exc}. "
-                            "Adjust spacing, diameters, lengths, channel links, or pattern pitch and call `propose_design` again."
-                        )
-                else:
-                    design_dict = design.model_dump(mode="json")
-                    actual_note = _summarize_compiled_design(design_dict)
-                    body = steps_text or (response.text or "").strip()
-                    if need_sim:
-                        return {
-                            "draft_design": design_dict,
-                            "cad_summary": f"{body}\n\n{actual_note}".strip(),
-                            "error_info": None,
-                        }
-                    answer_text = (
-                        f"{body}\n\n---\n{actual_note}。已将上述画图步骤转化为工程语言参数，请核对后确认生成 CAD。"
-                        if body
-                        else f"{actual_note}。已转化为工程语言参数，请核对后确认生成 CAD。"
-                    )
-                    return {
-                        "proposal": design_dict,
-                        "answer": answer_text[:6000],
-                        "error_info": None,
-                    }
-            else:
-                result = "Unsupported tool; call `patch_blocks` or `propose_design`."
-            messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
-
-    return {
-        "error_info": {
-            "kind": "validation",
-            "stage": "CAD 几何校验（CAD Agent）",
-            "detail": last_validation_hint or "参数编译多次校验未通过，请确认各尺寸数值、间距与通道宽度（单位 μm）。",
-        }
-    }
-
-
-def _route_after_compiler(state: State) -> str:
-    if state.get("error_info"):
-        return "error_feedback"
-    spec = state.get("spec") or {}
-    if state.get("draft_design") and spec.get("request_simulation"):
-        return "comsol_agent"
-    return END
+def validate_cad_proposal(args: dict, spec: dict, effective_parent: dict | None) -> Design:
+    raw = args.get("design") if isinstance(args, dict) else None
+    if raw is None and isinstance(args, dict) and "chip_type" in args:
+        raw = args
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    if isinstance(raw, dict):
+        raw["simulation"] = None
+        geom = raw.get("geometry")
+        if isinstance(geom, dict):
+            spec_fillet = spec.get("fillet_radius_um")
+            if spec_fillet is not None:
+                geom["fillet_radius_um"] = None if float(spec_fillet) <= 0 else float(spec_fillet)
+            elif "fillet_radius_um" in geom and geom["fillet_radius_um"] is not None:
+                geom["fillet_radius_um"] = (
+                    None if float(geom["fillet_radius_um"]) <= 0 else float(geom["fillet_radius_um"])
+                )
+            elif (
+                spec.get("intent") == "modify_current"
+                and isinstance(effective_parent, dict)
+            ):
+                parent_fillet = (effective_parent.get("geometry") or {}).get("fillet_radius_um")
+                if parent_fillet is not None:
+                    geom["fillet_radius_um"] = parent_fillet
+    design = Design.model_validate(raw)
+    try:
+        _validate_design_geometry(design)
+    except Exception as layout_exc:
+        raise ValueError(str(layout_exc) or type(layout_exc).__name__) from layout_exc
+    propose_design.invoke({"design": design})
+    return design
 
 
 def _inspect_geometry_for_comsol(design_dict: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -927,7 +525,7 @@ def _inspect_geometry_for_comsol(design_dict: dict[str, Any]) -> tuple[list[dict
     return ports_info, summary
 
 
-def comsol_agent(state: State):
+def prepare_simulation(state: State) -> dict:
     base_design = copy.deepcopy(state.get("draft_design") or state.get("parent"))
     if not isinstance(base_design, dict):
         return {
@@ -948,6 +546,20 @@ def comsol_agent(state: State):
         }
 
     ports_info, geom_summary = _inspect_geometry_for_comsol(base_design)
+    return {
+        "user_request": state.get("message", ""),
+        "design_spec": spec,
+        "geometry_summary": geom_summary,
+        "geometry_ports": ports_info,
+        "base_design": base_design,
+    }
+
+
+def validate_simulation(state: State, payload: dict, args: dict, text: str) -> dict:
+    base_design = payload["base_design"]
+    ports_info = payload["geometry_ports"]
+    spec_dim = (payload["design_spec"].get("simulation_spec") or {}).get("dimension")
+    cad_summary = (state.get("cad_summary") or state.get("spec_steps") or "").strip()
     available_port_names = {str(p.get("name", "")) for p in ports_info}
     inlet_ports = [
         p for p in ports_info
@@ -962,185 +574,73 @@ def comsol_agent(state: State):
             for cand in (f"{raw_name}_c0_r0", f"{raw_name}_r0", f"{raw_name}_c0")
         )
 
-    llm = model().bind_tools([configure_simulation, ask_clarification])
-    messages = [
-        SystemMessage(content=_comsol_system()),
-        HumanMessage(content=encode({
-            "user_request": state.get("message", ""),
-            "design_spec": spec,
-            "geometry_summary": geom_summary,
-            "geometry_ports": ports_info,
-            "base_design": base_design,
-        })),
-    ]
-    last_validation_hint: str | None = None
-    truncated_retried = False
-
-    for _ in range(4):
-        try:
-            response = _invoke_llm(llm, messages, "comsol")
-        except Exception as exc:
-            code = error_code(exc)
-            LOG.error("comsol_agent LLM error: %s (%s: %s)", code, type(exc).__name__, exc)
+    raw_sim = args.get("simulation") if "simulation" in args else args
+    if isinstance(raw_sim, str):
+        raw_sim = json.loads(raw_sim)
+    if isinstance(raw_sim, dict):
+        if not _is_3d_sim_enabled() and str(raw_sim.get("dimension") or "").upper() == "3D":
+            prefix = f"{cad_summary}\n\n---\n" if (state.get("draft_design") and cad_summary) else ""
             return {
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "COMSOL 仿真参数配置（COMSOL Agent）",
-                    "code": code,
-                    "last_validation_hint": last_validation_hint,
-                }
+                "answer": f"{prefix}{_3D_SIM_BLOCKED_MSG}"[:6000],
+                "error_info": None,
             }
-
-        if not response.tool_calls:
-            if response.invalid_tool_calls:
-                err_msg = encode(response.invalid_tool_calls)
-                messages.append(AIMessage(content="（上轮工具调用格式无效）"))
-                messages.append(HumanMessage(
-                    content=f"Invalid tool call JSON ({err_msg}). Call `configure_simulation` or `ask_clarification`."
-                ))
-                continue
-            meta = getattr(response, "response_metadata", None) or {}
-            finish_reason = str(meta.get("finish_reason") or meta.get("stop_reason") or "").strip()
-            text = (response.text or "").strip()
-            if finish_reason.lower() in {"length", "max_tokens"}:
-                if not truncated_retried:
-                    truncated_retried = True
-                    messages.append(AIMessage(content=text or "（上轮仿真配置输出截断）"))
-                    messages.append(HumanMessage(
-                        content="Reply was truncated. Call `configure_simulation` or `ask_clarification` concisely."
-                    ))
-                    continue
-                return {
-                    "error_info": {
-                        "kind": "llm_error",
-                        "stage": "COMSOL 仿真参数配置（COMSOL Agent）",
-                        "code": "MODEL_MAX_TOKENS",
-                        "last_validation_hint": last_validation_hint,
-                    }
-                }
-            if last_validation_hint:
-                return {
-                    "error_info": {
-                        "kind": "validation",
-                        "stage": "COMSOL 仿真参数校验（COMSOL Agent）",
-                        "detail": last_validation_hint,
-                    }
-                }
-            if text:
-                prefix = f"{cad_summary}\n\n" if cad_summary else ""
-                return {"answer": f"{prefix}{text}"[:6000], "error_info": None}
-            return {
-                "error_info": {
-                    "kind": "llm_error",
-                    "stage": "COMSOL 仿真参数配置（COMSOL Agent）",
-                    "code": "MODEL_REQUEST_FAILED",
-                    "detail": f"仿真配置节点返回空内容（finish_reason={finish_reason or 'unknown'}）",
-                }
-            }
-
-        messages.append(response)
-        for call in response.tool_calls:
-            args = call["args"] if isinstance(call["args"], dict) else {}
-            if call["name"] == "ask_clarification":
-                prefix = f"{cad_summary}\n\n" if (state.get("draft_design") and cad_summary) else ""
-                reply = _format_clarification_reply(response.text or "", args)
-                return {
-                    "answer": f"{prefix}{reply}"[:6000],
-                    "error_info": None,
-                }
-            if call["name"] == "configure_simulation":
-                try:
-                    raw_sim = args.get("simulation") if "simulation" in args else args
-                    if isinstance(raw_sim, str):
-                        raw_sim = json.loads(raw_sim)
-                    if isinstance(raw_sim, dict):
-                        if not _is_3d_sim_enabled() and str(raw_sim.get("dimension") or "").upper() == "3D":
-                            prefix = f"{cad_summary}\n\n---\n" if (state.get("draft_design") and cad_summary) else ""
-                            return {
-                                "answer": f"{prefix}{_3D_SIM_BLOCKED_MSG}"[:6000],
-                                "error_info": None,
-                            }
-                        if not raw_sim.get("dimension"):
-                            raw_sim["dimension"] = (spec_dim if _is_3d_sim_enabled() else None) or "2D"
-                    sim_obj = Simulation.model_validate(raw_sim)
-                    if available_port_names:
-                        if sim_obj.inlet_port_names:
-                            missing_in = [n for n in sim_obj.inlet_port_names if not _port_exists(n)]
-                            if missing_in:
-                                raise ValueError(
-                                    f"Unknown inlet_port_names {missing_in}; available ports: {sorted(available_port_names)}"
-                                )
-                        if sim_obj.outlet_port_names:
-                            missing_out = [n for n in sim_obj.outlet_port_names if not _port_exists(n)]
-                            if missing_out:
-                                raise ValueError(
-                                    f"Unknown outlet_port_names {missing_out}; available ports: {sorted(available_port_names)}"
-                                )
-                    if sim_obj.inlet_port_names:
-                        if len(sim_obj.inlet_port_names) != len(sim_obj.inlet_flow_ul_min):
-                            raise ValueError(
-                                f"inlet_port_names has {len(sim_obj.inlet_port_names)} port(s) "
-                                f"({sim_obj.inlet_port_names}), but inlet_flow_ul_min has "
-                                f"{len(sim_obj.inlet_flow_ul_min)} value(s)."
-                            )
-                    elif available_port_names and not inlet_ports:
-                        raise ValueError(
-                            f"Port names {sorted(available_port_names)} do not match standard inlet prefixes; "
-                            "explicitly specify `inlet_port_names` and `outlet_port_names` from `geometry_ports`."
-                        )
-                    elif inlet_ports and not sim_obj.single_unit_only and len(inlet_ports) != len(sim_obj.inlet_flow_ul_min):
-                        raise ValueError(
-                            f"Geometry has {len(inlet_ports)} inlet port(s) "
-                            f"({[p.get('name') for p in inlet_ports]}), "
-                            f"but inlet_flow_ul_min has {len(sim_obj.inlet_flow_ul_min)} value(s). "
-                            "Match inlet_flow_ul_min to the actual inlet ports or call `ask_clarification`."
-                        )
-                    merged = copy.deepcopy(base_design)
-                    merged["simulation"] = sim_obj.model_dump(mode="json", exclude_none=True)
-                    final_design = Design.model_validate(merged)
-                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
-                    last_validation_hint = _format_constraint_hint(exc)
-                    if isinstance(exc, ValidationError):
-                        result = encode(exc.errors(include_url=False, include_input=False, include_context=True))
-                    elif isinstance(exc, json.JSONDecodeError):
-                        result = f"Invalid JSON in simulation: {exc}"
-                    else:
-                        result = f"COMSOL simulation configuration failed: {exc}"
-                else:
-                    sim_note = str(args.get("summary_note") or (response.text or "")).strip()
-                    sections: list[str] = []
-                    if state.get("draft_design") and cad_summary:
-                        sections.append(cad_summary)
-                    if sim_note:
-                        sections.append(sim_note)
-                    dim_label = getattr(sim_obj, "dimension", "2D")
-                    footer = (
-                        f"已完成几何与 COMSOL {dim_label} 仿真参数配置，请核对后点击确认，后台将自动导出 CAD 并提交 COMSOL 求解。"
-                        if state.get("draft_design")
-                        else f"已基于当前芯片几何完成 COMSOL {dim_label} 仿真参数配置，请核对后点击确认提交后台求解。"
-                    )
-                    joined_sections = "\n\n".join(sections)
-                    answer_text = f"{joined_sections}\n\n---\n{footer}" if joined_sections else footer
-                    return {
-                        "proposal": final_design.model_dump(mode="json"),
-                        "answer": answer_text[:6000],
-                        "error_info": None,
-                    }
-            else:
-                result = "Unsupported tool; call `configure_simulation` or `ask_clarification`."
-            messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
-
+        if not raw_sim.get("dimension"):
+            raw_sim["dimension"] = (spec_dim if _is_3d_sim_enabled() else None) or "2D"
+    sim_obj = Simulation.model_validate(raw_sim)
+    if available_port_names:
+        if sim_obj.inlet_port_names:
+            missing_in = [n for n in sim_obj.inlet_port_names if not _port_exists(n)]
+            if missing_in:
+                raise ValueError(
+                    f"Unknown inlet_port_names {missing_in}; available ports: {sorted(available_port_names)}"
+                )
+        if sim_obj.outlet_port_names:
+            missing_out = [n for n in sim_obj.outlet_port_names if not _port_exists(n)]
+            if missing_out:
+                raise ValueError(
+                    f"Unknown outlet_port_names {missing_out}; available ports: {sorted(available_port_names)}"
+                )
+    if sim_obj.inlet_port_names:
+        if len(sim_obj.inlet_port_names) != len(sim_obj.inlet_flow_ul_min):
+            raise ValueError(
+                f"inlet_port_names has {len(sim_obj.inlet_port_names)} port(s) "
+                f"({sim_obj.inlet_port_names}), but inlet_flow_ul_min has "
+                f"{len(sim_obj.inlet_flow_ul_min)} value(s)."
+            )
+    elif available_port_names and not inlet_ports:
+        raise ValueError(
+            f"Port names {sorted(available_port_names)} do not match standard inlet prefixes; "
+            "explicitly specify `inlet_port_names` and `outlet_port_names` from `geometry_ports`."
+        )
+    elif inlet_ports and not sim_obj.single_unit_only and len(inlet_ports) != len(sim_obj.inlet_flow_ul_min):
+        raise ValueError(
+            f"Geometry has {len(inlet_ports)} inlet port(s) "
+            f"({[p.get('name') for p in inlet_ports]}), "
+            f"but inlet_flow_ul_min has {len(sim_obj.inlet_flow_ul_min)} value(s). "
+            "Match inlet_flow_ul_min to the actual inlet ports or call `ask_clarification`."
+        )
+    merged = copy.deepcopy(base_design)
+    merged["simulation"] = sim_obj.model_dump(mode="json", exclude_none=True)
+    final_design = Design.model_validate(merged)
+    sim_note = str(args.get("summary_note") or (text or "")).strip()
+    sections: list[str] = []
+    if state.get("draft_design") and cad_summary:
+        sections.append(cad_summary)
+    if sim_note:
+        sections.append(sim_note)
+    dim_label = getattr(sim_obj, "dimension", "2D")
+    footer = (
+        f"已完成几何与 COMSOL {dim_label} 仿真参数配置，请核对后点击确认，后台将自动导出 CAD 并提交 COMSOL 求解。"
+        if state.get("draft_design")
+        else f"已基于当前芯片几何完成 COMSOL {dim_label} 仿真参数配置，请核对后点击确认提交后台求解。"
+    )
+    joined_sections = "\n\n".join(sections)
+    answer_text = f"{joined_sections}\n\n---\n{footer}" if joined_sections else footer
     return {
-        "error_info": {
-            "kind": "validation",
-            "stage": "COMSOL 仿真参数校验（COMSOL Agent）",
-            "detail": last_validation_hint or "COMSOL 仿真参数多次校验未通过，请确认入口流量、流体物性与出口压力。",
-        }
+        "proposal": final_design.model_dump(mode="json"),
+        "answer": answer_text[:6000],
+        "error_info": None,
     }
-
-
-def _route_after_comsol(state: State) -> str:
-    return "error_feedback" if state.get("error_info") else END
 
 
 def error_feedback(state: State):
@@ -1214,59 +714,6 @@ def error_feedback(state: State):
     if steps_text and stage != "需求理解（语言 Agent）":
         parts.append(f"\n---\n语言 Agent 已整理好的步骤（可直接回复“按上述步骤重试”）：\n{steps_text}")
     return {"answer": "\n".join(parts)[:6000]}
-
-
-flow = StateGraph(State)
-flow.add_node("language_agent", language_agent)
-flow.add_node("cad_compiler", cad_compiler)
-flow.add_node("comsol_agent", comsol_agent)
-flow.add_node("error_feedback", error_feedback)
-
-flow.add_edge(START, "language_agent")
-flow.add_conditional_edges(
-    "language_agent",
-    _route_after_language,
-    {
-        "cad_compiler": "cad_compiler",
-        "comsol_agent": "comsol_agent",
-        "error_feedback": "error_feedback",
-        END: END,
-    },
-)
-flow.add_conditional_edges(
-    "cad_compiler",
-    _route_after_compiler,
-    {
-        "comsol_agent": "comsol_agent",
-        "error_feedback": "error_feedback",
-        END: END,
-    },
-)
-flow.add_conditional_edges(
-    "comsol_agent",
-    _route_after_comsol,
-    {"error_feedback": "error_feedback", END: END},
-)
-flow.add_edge("error_feedback", END)
-graph = flow.compile()
-
-
-def explain_results(parameters, metrics):
-    dim_hint = (
-        "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考（如需精确压降可切换 3D 仿真）。"
-        if _is_3d_sim_enabled()
-        else "若参数或结果标注为 2D 仿真，解读压降时简短说明 2D 模型未计入上下壁面黏性阻力、压降仅供参考。"
-    )
-    response = _invoke_llm(model(), [
-        SystemMessage(
-            content="用中文给出简短的仿真指标解读与优化建议。只能引用输入中已有的数据，"
-                    "不能把优化建议描述为已经验证。没有混合物种计算就不评估混合效率。"
-                    f"{dim_hint}"
-                    "禁止使用 LaTeX 公式语法（如 \\times、\\mathrm、\\(...\\)），科学计数法与单位请使用纯文本 Unicode（如 9.70 × 10⁻¹¹ m³/s、μL/min、Pa）。"
-        ),
-        HumanMessage(content=encode({"parameters": parameters, "validated_metrics": metrics})),
-    ], "analysis")
-    return response.text.strip()[:6000]
 
 
 def _canonical_title_fallback(message: str) -> str | None:

@@ -1,5 +1,52 @@
 # FlowChip 后端
 
+## Pi 多 Agent 运行时
+
+后端使用 Node.js 24（最低 22.19）与 Python 3.12。源码环境在仓库根目录安装依赖并检查运行时，之后按下文启动 API 和 Worker。
+
+```powershell
+python -m pip install -r requirements.txt
+npm.cmd ci --prefix agent
+npm.cmd --prefix agent run check
+python -m backend.local_launcher --check-agent
+```
+
+主 Agent 处理需求和澄清。Node 运行时依次创建独立的 Pi 实例，Python 负责指定下一个角色、校验工具参数和保管候选设计。通过 SSE 的 `agent.progress` 显示角色、阶段和尝试次数。
+
+| 请求 | 处理路径 |
+| --- | --- |
+| 新建纯 CAD | 需求 → CAD → 几何与明确尺寸校验 → 用户确认 |
+| 修改已有几何 | 需求 → CAD → 几何与明确尺寸校验 → 只读审查 → 用户确认 |
+| 新建或修改并仿真 | 需求 → CAD → 几何校验 → 仿真配置 → 只读审查 → 用户确认 |
+| 仅仿真 | 锁定父版本几何 → 仿真配置 → 只读审查 → 用户确认 |
+
+仿真角色只能配置参数或追问。Python 根据当前草稿提取端口，校验流量和指定的物性参数，并核对几何摘要。审查角色只可调用 `submit_review`，返回通过、退回 CAD、退回仿真或请求澄清。确定性检查和模型审查共享一次跨角色返工机会。几何返工后重新提取端口并生成仿真配置。再次发现偏差或仅仿真时要求改图，均转为追问。只有用户确认后才创建工程作业。
+
+Node 通过标准输入输出与 Worker 交换 JSONL。Python 保管模型凭证、调用模型并记录用量。单个实例的模型调用上限分别为主 Agent 4 次、CAD 5 次、仿真 4 次、审查 2 次。整轮 Pi 调度最多 16 次模型调用，标题与求解后解读另计。每次模型回复支持一个工具调用。Pi 异常不会自动切换到另一内核重放请求。
+
+### 团队模式和角色选模
+
+向 `POST /api/projects/{project_id}/agent-runs` 发送以下示例，按实际情况替换模型连接 ID。省略 `agent_models` 即可沿用本轮默认连接。
+
+```json
+{
+  "message": "核对当前芯片并配置仿真",
+  "agent_mode": "team",
+  "agent_models": {
+    "simulation": "11111111111111111111111111111111",
+    "audit": "22222222222222222222222222222222"
+  }
+}
+```
+
+- 默认 `subagents` 模式按需委派，简单问答只调用主角色。显式 `team` 模式对候选方案并行启动 review 和 audit，两个只读实例独立核对同一快照。按角色汇总意见，同一目标最多退回一次，目标冲突或要求用户选择时进入 needs_input。求解成功后独立的 analysis 角色仅接收已确认参数和实际指标。分析不可用时保留已生成的工程产物。
+- `GET /api/capabilities` 返回可用角色和模式。可按 main、cad、simulation、review、audit、analysis 指定当前用户的模型连接 ID，提交时加密保存配置快照。Worker 和 API 应共用数据目录。角色文件仅由部署方维护，客户端无法上传提示词或提升权限。
+- `GET /api/runs/{run_id}/agents` 返回 mode、tasks、messages，受项目归属控制。任务记录包含角色、阶段、次数、加载的技能和时间。SSE 的 agent.progress 带 task_id，agent.message 通知收发角色和消息 ID。取消或中断后关闭未完成任务。删除项目时清理关联记录。
+- 在 `agent/agents/*.md` 修改角色指令，文件头 tools 必须是 Python 已授权工具的子集。向 `agent/skills/<名称>/SKILL.md` 添加角色列表 roles、触发词 keywords 和正文即可扩展专业知识。技能按输入匹配，仅加载文本，不执行脚本。
+- Windows 使用 `deploy/build-local-exe.ps1`，发行包内置 Node、Pi、角色和技能。运行 `dist/FlowChipStudio.exe --check-agent` 检查内核，再用 `python -m scripts.smoke_pi_exe` 在隔离的临时数据库中运行本地模拟模型测试。源码回归使用 `python -m pytest tests -q`，须先安装 pytest 和 agent 依赖。
+
+## 启动与配置
+
 Python 3.12。安装 `python -m pip install -r requirements.txt`。在两个终端使用相同的环境变量启动：
 
 ```text

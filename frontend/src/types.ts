@@ -277,6 +277,8 @@ export type RunStatus =
   | 'cancelled';
 
 export interface RunSnapshot {
+  /** Transient status from the live SSE stream. */
+  agentProgress?: string;
   id: string;
   project_id: string;
   thread_id: string;

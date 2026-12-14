@@ -10,6 +10,8 @@ test ! -e "$base/current" || {
     printf '%s\n' "Existing release found. Install and test separately, then coordinate switching services."
     exit 2
 }
+node -e 'const [m,n]=process.versions.node.split(".").map(Number); if(m<22 || m===22 && n<19) throw Error("Install Node.js 24")'
+npm ci --prefix agent --omit=dev --ignore-scripts
 python3 -m venv .venv
 .venv/bin/python -m pip --disable-pip-version-check install -q -r requirements.txt
 .venv/bin/python -c 'from backend.api import app; from backend import worker; app.openapi()'

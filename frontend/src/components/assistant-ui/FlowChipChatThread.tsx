@@ -556,7 +556,7 @@ export const FlowChipChatThread: React.FC<FlowChipChatThreadProps> = (props) => 
       const rawAnswer =
         liveRun.answer ||
         (liveRun.status === 'queued' || liveRun.status === 'parsing'
-          ? '正在解析设计需求并校验拓扑约束…'
+          ? liveRun.agentProgress || '正在解析设计需求并校验拓扑约束…'
           : liveRun.status === 'cancelled'
           ? '已停止当前任务，可在下方继续修改需求或重新发送。'
           : liveRun.status === 'rejected'

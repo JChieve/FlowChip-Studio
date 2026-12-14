@@ -335,6 +335,7 @@ export async function fetchArtifactJson<T>(artifactId: string): Promise<T> {
 }
 
 export interface RunSSEHandlers {
+  onAgentProgress?: (text: string, eventId: number) => void;
   onStatus?: (status: RunSnapshot['status'], eventId: number) => void;
   onAssistantMessage?: (text: string, eventId: number) => void;
   onDecisionRequired?: (pending: NonNullable<RunSnapshot['pending']>, eventId: number) => void;
@@ -406,6 +407,25 @@ export function subscribeRunEvents(
       }
       case 'decision.required': {
         handlers.onDecisionRequired?.(payload as unknown as NonNullable<RunSnapshot['pending']>, id);
+        break;
+      }
+      case 'agent.progress': {
+        const roles = {
+          main: ['主 Agent', '正在分析设计需求'],
+          cad: ['CAD 工程师', '正在生成并校验几何草稿'],
+          simulation: ['仿真工程师', '正在匹配端口与仿真条件'],
+          review: ['审查工程师', '正在核对需求与设计方案'],
+        };
+        const agent = payload.agent;
+        if (agent !== 'main' && agent !== 'cad' && agent !== 'simulation' && agent !== 'review') break;
+        const [role, running] = roles[agent];
+        const attempt = Number(payload.attempt);
+        const suffix = Number.isInteger(attempt) && attempt > 1 ? `（第 ${attempt} 次）` : '';
+        const activity = payload.stage === 'retry' ? '正在修正参数'
+          : payload.stage === 'needs_input' ? '需要补充参数'
+          : payload.stage === 'rework' ? '已退回修正'
+          : payload.stage === 'completed' ? '已完成' : running;
+        handlers.onAgentProgress?.(`${role} · ${activity}${suffix}`, id);
         break;
       }
       case 'tool.progress': {

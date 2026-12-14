@@ -110,6 +110,21 @@ def init():
         CREATE TABLE IF NOT EXISTS run_model_configs (
           run_id TEXT PRIMARY KEY REFERENCES runs(id), config TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS agent_settings (
+          run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+          mode TEXT NOT NULL, models TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_tasks (
+          id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          role TEXT NOT NULL, state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0,
+          skills TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS agent_tasks_run ON agent_tasks(run_id);
+        CREATE TABLE IF NOT EXISTS agent_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_messages_run ON agent_messages(run_id);
         CREATE TABLE IF NOT EXISTS auth_sessions (
           token_hash TEXT PRIMARY KEY, identity TEXT NOT NULL,
           code_hash TEXT NOT NULL, created_at TEXT NOT NULL
@@ -166,6 +181,10 @@ def event(conn, run_id, kind, **payload):
 
 
 def set_run(conn, run_id, status, **fields):
+    if status in {"cancelled", "failed", "needs_input", "completed", "awaiting_confirmation"}:
+        conn.execute("""UPDATE agent_tasks SET state=?,finished_at=?
+                        WHERE run_id=? AND state='running'""",
+                     (status if status in {"failed", "cancelled", "needs_input"} else "completed", now(), run_id))
     allowed = {"pending", "answer", "version_id", "error"}
     if fields.keys() - allowed:
         raise ValueError("Invalid run fields")
