@@ -1,0 +1,844 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Cpu,
+  Eye,
+  EyeOff,
+  Moon,
+  Palette,
+  Plus,
+  RefreshCw,
+  Server,
+  Star,
+  Sun,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  ApiError,
+  DEFAULT_LOCAL_AGENT_URL,
+  createModelConfig,
+  deleteModelConfig,
+  fetchModelConfigModels,
+  setDefaultModelConfig,
+  testModelConfig,
+  updateModelConfig,
+} from '../../api';
+import type {
+  AgentMode,
+  AgentModels,
+  AgentRole,
+  Capabilities,
+  ModelConfigInput,
+  ModelConfigPublic,
+  ModelProviderInfo,
+  ModelTestResult,
+} from '../../types';
+import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
+import { AgentRoleModelSection } from '../AgentRoleModelSection';
+
+export type DesktopSettingsTab = 'providers' | 'agents' | 'engine' | 'appearance';
+
+const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
+  { id: 'openai', name: 'OpenAI', protocol: 'openai', base_url: 'https://api.openai.com/v1' },
+  { id: 'anthropic', name: 'Anthropic Claude', protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
+  { id: 'gemini', name: 'Google Gemini', protocol: 'openai', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  { id: 'qwen', name: '通义千问 / 百炼', protocol: 'openai', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', base_url: 'https://api.deepseek.com' },
+  { id: 'opencode_go', name: 'OpenCode Go', protocol: 'openai', base_url: 'https://opencode.ai/inference/go/openai/v1' },
+  { id: 'openrouter', name: 'OpenRouter', protocol: 'openai', base_url: 'https://openrouter.ai/api/v1' },
+  { id: 'ollama', name: 'Ollama', protocol: 'openai', base_url: 'http://localhost:11434/v1' },
+  { id: 'custom', name: '自定义 OpenAI 兼容', protocol: 'openai', base_url: null },
+];
+
+export interface SettingsDialogProps {
+  isOpen: boolean;
+  activeTab: DesktopSettingsTab;
+  onChangeTab: (tab: DesktopSettingsTab) => void;
+  onClose: () => void;
+  theme: 'dark' | 'light';
+  onChangeTheme: (theme: 'dark' | 'light') => void;
+  providers: ModelProviderInfo[];
+  modelConfigs: ModelConfigPublic[];
+  modelConfigsLoading: boolean;
+  onRefreshModels: () => Promise<void>;
+  capabilities: Capabilities | null;
+  availableAgentModes: AgentMode[];
+  agentMode: AgentMode;
+  onSelectAgentMode: (mode: AgentMode) => void;
+  agentModels: AgentModels;
+  invalidAgentRoles: AgentRole[];
+  onChangeRoleModel: (role: AgentRole, configId: string | null) => void;
+  onResetAllRoleModels: () => void;
+  apiHealthy: boolean | null;
+  localMode: boolean;
+  apiBaseUrl: string;
+  authToken: string;
+  onConnectServer: (url: string, token: string) => Promise<void>;
+  onLogout: () => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+export const SettingsDialog: React.FC<SettingsDialogProps> = ({
+  isOpen,
+  activeTab,
+  onChangeTab,
+  onClose,
+  theme,
+  onChangeTheme,
+  providers,
+  modelConfigs,
+  modelConfigsLoading,
+  onRefreshModels,
+  capabilities,
+  availableAgentModes,
+  agentMode,
+  onSelectAgentMode,
+  agentModels,
+  invalidAgentRoles,
+  onChangeRoleModel,
+  onResetAllRoleModels,
+  apiHealthy,
+  localMode,
+  apiBaseUrl,
+  authToken,
+  onConnectServer,
+  onLogout,
+  onToast,
+}) => {
+  const providerList = providers.length > 0 ? providers : FALLBACK_PROVIDERS;
+  const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
+  const [name, setName] = useState('DeepSeek');
+  const [provider, setProvider] = useState('deepseek');
+  const [model, setModel] = useState('deepseek-chat');
+  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com');
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [serverInput, setServerInput] = useState(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
+  const [tokenInput, setTokenInput] = useState(authToken);
+  const [connecting, setConnecting] = useState(false);
+
+  const editingConfig = useMemo(
+    () => modelConfigs.find((c) => c.id === editingId) || null,
+    [modelConfigs, editingId]
+  );
+
+  useEffect(() => {
+    if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
+      setEditingId(modelConfigs[0].id);
+    } else if (modelConfigs.length > 0 && editingId === null && isOpen) {
+      setEditingId(modelConfigs[0].id);
+    }
+  }, [modelConfigs, editingId, isOpen]);
+
+  useEffect(() => {
+    setServerInput(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
+    setTokenInput(authToken);
+  }, [apiBaseUrl, authToken, isOpen]);
+
+  useEffect(() => {
+    if (!editingConfig) return;
+    setName(editingConfig.name);
+    setProvider(editingConfig.provider);
+    setModel(editingConfig.model);
+    setBaseUrl(editingConfig.base_url || '');
+    setApiKey('');
+    setFormError(null);
+    setTestResult(null);
+  }, [editingConfig]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const startNewConfig = () => {
+    setEditingId(null);
+    setProvider('deepseek');
+    setName('DeepSeek');
+    setBaseUrl('https://api.deepseek.com');
+    setModel('deepseek-chat');
+    setApiKey('');
+    setFormError(null);
+    setTestResult(null);
+  };
+
+  const handleDiscover = async (configId: string) => {
+    setDiscovering(true);
+    try {
+      const res = await fetchModelConfigModels(configId);
+      await onRefreshModels();
+      onToast(res.models.length > 0 ? `已拉取 ${res.models.length} 个可用模型` : '该接口未返回模型列表');
+    } catch (err) {
+      onToast(err instanceof ApiError ? err.detail : '拉取模型列表失败');
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleSave = async (andTest: boolean) => {
+    setFormError(null);
+    if (!name.trim() || !model.trim() || !baseUrl.trim()) {
+      setFormError('请完整填写连接名称、Base URL 和模型 ID');
+      return;
+    }
+    if (!editingId && !apiKey.trim() && provider !== 'ollama') {
+      setFormError('请填写 API Key（Ollama 本地服务可留空）');
+      return;
+    }
+    const payload: ModelConfigInput = {
+      name: name.trim(),
+      provider,
+      model: model.trim(),
+      base_url: baseUrl.trim(),
+      api_key: apiKey.trim() || null,
+      max_tokens: 4096,
+      timeout: 60,
+      max_retries: 1,
+    };
+    setSaving(true);
+    try {
+      const saved = editingId
+        ? await updateModelConfig(editingId, payload)
+        : await createModelConfig(payload);
+      setEditingId(saved.id);
+      setApiKey('');
+      await onRefreshModels();
+      void fetchModelConfigModels(saved.id).then(() => onRefreshModels()).catch(() => {});
+      onToast(`已保存模型连接「${saved.name}」`);
+      if (andTest) {
+        setTesting(true);
+        try {
+          const res = await testModelConfig(saved.id);
+          setTestResult(res);
+        } finally {
+          setTesting(false);
+        }
+      }
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.detail : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (cfg: ModelConfigPublic) => {
+    try {
+      await deleteModelConfig(cfg.id);
+      if (editingId === cfg.id) startNewConfig();
+      await onRefreshModels();
+      onToast(`已删除「${cfg.name}」`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const handleSetDefault = async (cfg: ModelConfigPublic) => {
+    try {
+      await setDefaultModelConfig(cfg.id);
+      await onRefreshModels();
+      onToast(`已将「${cfg.name}」设为默认`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '设置失败');
+    }
+  };
+
+  const overrideCount = Object.values(agentModels).filter((v) => Boolean(v && v.trim())).length;
+
+  const navGroups: Array<{
+    title: string;
+    items: Array<{
+      id: DesktopSettingsTab;
+      label: string;
+      icon: React.ReactNode;
+      badge?: string | number;
+      warn?: boolean;
+    }>;
+  }> = [
+    {
+      title: 'AI 与模型',
+      items: [
+        {
+          id: 'providers',
+          label: '模型连接',
+          icon: <Cpu className="h-3.5 w-3.5" />,
+          badge: modelConfigs.length || undefined,
+          warn: Boolean(capabilities && !capabilities.model_configured),
+        },
+        {
+          id: 'agents',
+          label: 'Agent 与角色',
+          icon: <Users className="h-3.5 w-3.5" />,
+          badge: overrideCount || undefined,
+          warn: invalidAgentRoles.length > 0,
+        },
+      ],
+    },
+    {
+      title: '工程与系统',
+      items: [
+        {
+          id: 'engine',
+          label: '引擎与仿真',
+          icon: <Server className="h-3.5 w-3.5" />,
+          warn: apiHealthy === false,
+        },
+        {
+          id: 'appearance',
+          label: '外观与快捷键',
+          icon: <Palette className="h-3.5 w-3.5" />,
+        },
+      ],
+    },
+  ];
+
+  const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
+    providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
+    agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
+    engine: { title: '引擎与仿真', desc: '查看本地 Pi / COMSOL 状态，或切换远程后端服务' },
+    appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="桌面设置"
+        className="flex h-[min(660px,86vh)] w-[min(880px,94vw)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] shadow-[var(--shadow-lg)]"
+      >
+        {/* Left Grouped Sidebar */}
+        <aside className="flex w-[196px] shrink-0 flex-col justify-between border-r border-[var(--border)] bg-[var(--bg-sidebar)] p-3">
+          <div className="flex flex-col gap-4">
+            {navGroups.map((group) => (
+              <div key={group.title} className="flex flex-col gap-1">
+                <div className="px-2 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-3)] uppercase">
+                  {group.title}
+                </div>
+                {group.items.map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onChangeTab(item.id)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        {item.warn && <span className="h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />}
+                        {item.badge !== undefined && (
+                          <span className="mono rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]">
+                            {item.badge}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          <div className="mono border-t border-[var(--border)] pt-2.5 text-[10.5px] text-[var(--text-3)]">
+            FlowChip Desktop v0.3
+          </div>
+        </aside>
+
+        {/* Right Content Area */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-5 py-3">
+            <div>
+              <div className="text-[13.5px] font-semibold text-[var(--text)]">
+                {headerTitle[activeTab].title}
+              </div>
+              <div className="mt-0.5 text-[11.5px] text-[var(--text-3)]">
+                {headerTitle[activeTab].desc}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭设置"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </header>
+
+          {/* 1. Model Connections (Master-Detail Split) */}
+          {activeTab === 'providers' && (
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* Saved Connections List */}
+              <div className="flex w-[210px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)]/50 p-2.5">
+                <div className="mb-2 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={startNewConfig}
+                    className="fc-btn fc-btn-primary h-7 flex-1 text-[11.5px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>添加连接</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshModels()}
+                    title="刷新列表"
+                    className="fc-btn fc-btn-secondary h-7 px-2"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${modelConfigsLoading ? 'fc-spin' : ''}`} />
+                  </button>
+                </div>
+
+                <div className="fc-scroll flex flex-1 flex-col gap-1">
+                  {modelConfigs.length === 0 ? (
+                    <div className="px-2 py-6 text-center text-[11.5px] text-[var(--text-3)]">
+                      暂无已保存连接
+                    </div>
+                  ) : (
+                    modelConfigs.map((cfg) => {
+                      const active = editingId === cfg.id;
+                      return (
+                        <button
+                          key={cfg.id}
+                          type="button"
+                          onClick={() => setEditingId(cfg.id)}
+                          className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-transparent bg-transparent hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-[12px] font-medium text-[var(--text)]">
+                              {cfg.name}
+                            </span>
+                            {cfg.is_default && (
+                              <Star className="h-3 w-3 shrink-0 fill-current text-[var(--accent)]" />
+                            )}
+                          </div>
+                          <span className="mono truncate text-[10.5px] text-[var(--text-3)]">
+                            {cfg.model}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Connection Form */}
+              <div className="fc-scroll flex flex-1 flex-col gap-3.5 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-[var(--text)]">
+                    {editingConfig ? editingConfig.name : '新建模型连接'}
+                  </span>
+                  {editingConfig && (
+                    <div className="flex items-center gap-1.5">
+                      {!editingConfig.is_default && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSetDefault(editingConfig)}
+                          className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
+                        >
+                          <Star className="h-3 w-3" />
+                          <span>设为默认</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(editingConfig)}
+                        className="fc-btn fc-btn-danger h-6 px-2 text-[11px]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>删除</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-2)]">供应商</span>
+                    <select
+                      value={provider}
+                      onChange={(e) => {
+                        const pid = e.target.value;
+                        setProvider(pid);
+                        const info = providerList.find((p) => p.id === pid);
+                        if (info && !editingId) {
+                          setName(info.name);
+                          setBaseUrl(info.base_url || '');
+                        }
+                      }}
+                      className="fc-select w-full"
+                    >
+                      {providerList.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-2)]">连接名称</span>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="fc-input w-full"
+                    />
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-[var(--text-2)]">API Base URL</span>
+                  <input
+                    type="text"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    className="fc-input mono w-full"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                    <span>API Key</span>
+                    {editingConfig?.has_api_key && (
+                      <span className="text-[var(--success)]">● 已加密存储（留空不变）</span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder={editingConfig ? '留空保持原密钥不变' : 'sk-...'}
+                      className="fc-input mono flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((s) => !s)}
+                      className="fc-btn fc-btn-secondary h-[30px] px-2"
+                    >
+                      {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </label>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-[var(--text-2)]">默认模型 ID</span>
+                    {editingConfig && (
+                      <button
+                        type="button"
+                        disabled={discovering}
+                        onClick={() => void handleDiscover(editingConfig.id)}
+                        className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${discovering ? 'fc-spin' : ''}`} />
+                        <span>拉取可用模型</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="fc-input mono w-full"
+                  />
+                  {editingConfig?.available_models && editingConfig.available_models.length > 0 && (
+                    <div className="fc-scroll mt-1 flex max-h-[84px] flex-wrap gap-1">
+                      {editingConfig.available_models.slice(0, 40).map((mid) => (
+                        <button
+                          key={mid}
+                          type="button"
+                          onClick={() => setModel(mid)}
+                          className={`mono cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] ${
+                            model === mid
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                              : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {mid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {formError && (
+                  <div className="rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11.5px]">
+                    {formError}
+                  </div>
+                )}
+
+                {testResult && (
+                  <div
+                    className="rounded-md border px-2.5 py-1.5 text-[11.5px]"
+                    style={{
+                      borderColor: testResult.ok ? 'var(--success)' : 'var(--danger)',
+                      background: testResult.ok ? 'var(--success-soft)' : 'var(--danger-soft)',
+                    }}
+                  >
+                    {testResult.ok
+                      ? `连通测试通过 (${testResult.model} · ${testResult.latency_ms}ms)`
+                      : `测试失败：${testResult.error}`}
+                  </div>
+                )}
+
+                <div className="mt-auto flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave(false)}
+                    className="fc-btn fc-btn-secondary"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{saving ? '保存中…' : '保存'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || testing}
+                    onClick={() => void handleSave(true)}
+                    className="fc-btn fc-btn-primary"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>{testing ? '测试中…' : '保存并测试'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Agent & Role Routing */}
+          {activeTab === 'agents' && (
+            <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
+              {availableAgentModes.length > 0 && (
+                <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                  <div className="mb-2 text-[12.5px] font-semibold text-[var(--text)]">
+                    当前会话协作模式
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {availableAgentModes.map((mode) => {
+                      const meta = AGENT_MODE_OPTIONS[mode];
+                      const active = agentMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onSelectAgentMode(mode)}
+                          className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
+                              {mode === 'team' ? (
+                                <Users className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                              ) : (
+                                <UserCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                              )}
+                              <span>{meta.label}</span>
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                          </div>
+                          <div className="text-[11.5px] leading-relaxed text-[var(--text-2)]">
+                            {meta.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {capabilities?.agent_roles && capabilities.agent_roles.length > 0 ? (
+                <AgentRoleModelSection
+                  agentRoles={capabilities.agent_roles}
+                  modelConfigs={modelConfigs}
+                  agentModels={agentModels}
+                  invalidRoles={invalidAgentRoles}
+                  onChangeRoleModel={onChangeRoleModel}
+                  onResetAllRoles={onResetAllRoleModels}
+                />
+              ) : (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 text-[12px] text-[var(--text-2)]">
+                  当前后端未返回多 Agent 角色列表，将使用普通单通道对话模式。
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3. Engine & Simulation */}
+          {activeTab === 'engine' && (
+            <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">运行状态</div>
+                <div className="grid grid-cols-2 gap-2.5 text-[12px]">
+                  <span className="text-[var(--text-2)]">后端连接</span>
+                  <span
+                    className="text-right font-medium"
+                    style={{ color: apiHealthy ? 'var(--success)' : 'var(--danger)' }}
+                  >
+                    {apiHealthy ? (localMode ? '本机私有引擎在线' : '远程服务在线') : '未连接'}
+                  </span>
+                  <span className="text-[var(--text-2)]">多 Agent 内核</span>
+                  <span className="mono text-right text-[var(--text)]">
+                    {capabilities?.agent_runtime || '—'}
+                  </span>
+                  <span className="text-[var(--text-2)]">COMSOL 求解器</span>
+                  <span className="text-right text-[var(--text)]">
+                    {capabilities?.solver_configured
+                      ? `已就绪 (${capabilities.solver_mode || 'local'})`
+                      : '未检测到（CAD 生成正常可用）'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">
+                  服务地址与凭证
+                </div>
+                <div className="flex flex-col gap-2.5">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-2)]">后端 API 地址</span>
+                    <input
+                      type="text"
+                      value={serverInput}
+                      onChange={(e) => setServerInput(e.target.value)}
+                      placeholder={DEFAULT_LOCAL_AGENT_URL}
+                      className="fc-input mono w-full"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] text-[var(--text-2)]">
+                      Bearer Token（本机私有模式留空即可）
+                    </span>
+                    <input
+                      type="password"
+                      value={tokenInput}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      placeholder="连接远程服务时填写…"
+                      className="fc-input mono w-full"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void onLogout()}
+                      className="fc-btn fc-btn-ghost text-[var(--danger)]"
+                    >
+                      清除本地凭证与协作缓存
+                    </button>
+                    <button
+                      type="button"
+                      disabled={connecting}
+                      onClick={async () => {
+                        setConnecting(true);
+                        try {
+                          await onConnectServer(serverInput, tokenInput);
+                        } finally {
+                          setConnecting(false);
+                        }
+                      }}
+                      className="fc-btn fc-btn-primary"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${connecting ? 'fc-spin' : ''}`} />
+                      <span>连接并刷新</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. Appearance & Shortcuts */}
+          {activeTab === 'appearance' && (
+            <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">界面主题</div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeTheme('dark')}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-3 text-left ${
+                      theme === 'dark'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <Moon className="h-4 w-4 text-[var(--accent-text)]" />
+                    <div>
+                      <div className="text-[12.5px] font-medium text-[var(--text)]">石墨深色（默认）</div>
+                      <div className="text-[11px] text-[var(--text-3)]">低眩光工程暗色，适合长时间画图</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTheme('light')}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-3 text-left ${
+                      theme === 'light'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <Sun className="h-4 w-4 text-[var(--warning)]" />
+                    <div>
+                      <div className="text-[12.5px] font-medium text-[var(--text)]">图纸浅色</div>
+                      <div className="text-[11px] text-[var(--text-3)]">明亮制图纸风格，适合汇报演示</div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12px] text-[var(--text-2)]">
+                <div className="mb-2 font-semibold text-[var(--text)]">快捷键</div>
+                <div className="grid grid-cols-2 gap-y-2">
+                  <span>打开命令面板</span>
+                  <span className="mono text-right text-[var(--text)]">Ctrl + K</span>
+                  <span>新建芯片设计</span>
+                  <span className="mono text-right text-[var(--text)]">Ctrl + N</span>
+                  <span>发送对话消息</span>
+                  <span className="mono text-right text-[var(--text)]">Enter</span>
+                  <span>输入框换行</span>
+                  <span className="mono text-right text-[var(--text)]">Shift + Enter</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

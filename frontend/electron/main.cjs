@@ -1,0 +1,641 @@
+const { app, BrowserWindow, ipcMain, dialog, Notification, shell, session } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+
+function resolvePort(raw) {
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+    return parsed;
+  }
+  return 18765;
+}
+
+const DEFAULT_PORT = resolvePort(process.env.FLOWCHIP_PORT);
+const BACKEND_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
+const DEV_URL = (process.env.ELECTRON_DEV_URL || '').trim();
+
+const MAX_STDERR_BYTES = 4096;
+
+let mainWindow = null;
+let backendProcess = null;
+let backendBootPromise = null;
+let backendState = {
+  status: 'idle', // 'idle' | 'starting' | 'ready' | 'failed'
+  url: BACKEND_URL,
+  error: null,
+  stderrTail: '',
+};
+
+const PROD_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' http://127.0.0.1:* http://localhost:* https:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+
+const DEV_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+
+function getLiveWindow() {
+  return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
+
+function appendStderrTail(chunk) {
+  const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+  if (!text) return;
+  const combined = backendState.stderrTail + text;
+  backendState.stderrTail =
+    combined.length > MAX_STDERR_BYTES
+      ? combined.slice(combined.length - MAX_STDERR_BYTES)
+      : combined;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function probeHealth(url = BACKEND_URL) {
+  return new Promise((resolve) => {
+    const req = http.get(`${url}/healthz`, { timeout: 1200 }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function probeRootHtml(url = BACKEND_URL) {
+  return new Promise((resolve) => {
+    const req = http.get(`${url}/`, { timeout: 1200 }, (res) => {
+      const ct = String(res.headers['content-type'] || '');
+      res.resume();
+      resolve(res.statusCode === 200 && ct.includes('text/html'));
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function findPythonExecutable(repoRoot) {
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
+          'python.exe',
+          'python',
+        ]
+      : [
+          path.join(repoRoot, '.venv', 'bin', 'python'),
+          'python3',
+          'python',
+        ];
+  for (const cand of candidates) {
+    if (!cand.includes(path.sep) || fs.existsSync(cand)) {
+      return cand;
+    }
+  }
+  return 'python';
+}
+
+function broadcastBackendState() {
+  const win = getLiveWindow();
+  if (win) {
+    win.webContents.send('fc:backend-status', { ...backendState });
+  }
+}
+
+async function ensureLocalBackend() {
+  if (backendBootPromise) {
+    return backendBootPromise;
+  }
+
+  backendBootPromise = (async () => {
+    backendState = {
+      status: 'starting',
+      url: BACKEND_URL,
+      error: null,
+      stderrTail: '',
+    };
+    broadcastBackendState();
+
+    if (await probeHealth()) {
+      backendState.status = 'ready';
+      broadcastBackendState();
+      return true;
+    }
+
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const pythonBin = findPythonExecutable(repoRoot);
+    let exited = false;
+    let spawnErrorMsg = null;
+
+    try {
+      const child = spawn(
+        pythonBin,
+        ['-m', 'backend.local_launcher', '--port', String(DEFAULT_PORT), '--no-browser'],
+        {
+          cwd: repoRoot,
+          stdio: ['ignore', 'ignore', 'pipe'],
+          windowsHide: true,
+          env: { ...process.env, FLOWCHIP_LOCAL_MODE: '1' },
+        }
+      );
+      backendProcess = child;
+
+      if (child.stderr) {
+        child.stderr.on('data', (chunk) => {
+          appendStderrTail(chunk);
+        });
+      }
+
+      child.on('error', (err) => {
+        exited = true;
+        spawnErrorMsg = `无法启动 Python 进程 (${pythonBin}): ${err.message || err.code || 'spawn error'}`;
+        appendStderrTail(`${spawnErrorMsg}\n`);
+        if (backendProcess === child) {
+          backendProcess = null;
+        }
+      });
+
+      child.on('exit', (code, signal) => {
+        exited = true;
+        if (!spawnErrorMsg && backendState.status !== 'ready') {
+          spawnErrorMsg = `本地后端进程已提前退出 (code=${code ?? 'null'}, signal=${signal ?? 'none'})`;
+        }
+        if (backendProcess === child) {
+          backendProcess = null;
+        }
+      });
+    } catch (err) {
+      backendState.status = 'failed';
+      backendState.error = `启动本地后端异常: ${err instanceof Error ? err.message : String(err)}`;
+      broadcastBackendState();
+      return false;
+    }
+
+    for (let i = 0; i < 30; i += 1) {
+      if (await probeHealth()) {
+        backendState.status = 'ready';
+        backendState.error = null;
+        broadcastBackendState();
+        return true;
+      }
+      if (exited) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+
+    // One final check in case backend became ready right as loop exited
+    if (await probeHealth()) {
+      backendState.status = 'ready';
+      backendState.error = null;
+      broadcastBackendState();
+      return true;
+    }
+
+    backendState.status = 'failed';
+    backendState.error =
+      spawnErrorMsg || `等待本地引擎 (${BACKEND_URL}) 就绪超时，请检查 Python 环境或端口占用。`;
+    broadcastBackendState();
+    return false;
+  })().finally(() => {
+    backendBootPromise = null;
+  });
+
+  return backendBootPromise;
+}
+
+function stopOwnedBackend() {
+  if (!backendProcess || backendProcess.killed) {
+    backendProcess = null;
+    return;
+  }
+  const proc = backendProcess;
+  backendProcess = null;
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+      });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+function buildLoadingHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
+<title>FlowChip Studio</title>
+<style>
+  html,body{margin:0;height:100%;background:#0e1014;color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none}
+  .box{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
+  .spin{width:26px;height:26px;border:2.5px solid rgba(255,255,255,0.14);border-top-color:#4c8dff;border-radius:50%;animation:s .8s linear infinite}
+  .title{font-size:15px;font-weight:600;letter-spacing:.2px}
+  .sub{font-size:12px;color:#a0a6b5}
+  @keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="spin"></div>
+    <div class="title">正在启动 FlowChip Studio 本地引擎…</div>
+    <div class="sub">${escapeHtml(BACKEND_URL)}</div>
+  </div>
+</body>
+</html>`;
+}
+
+function buildDiagnosticHtml(title, message, stderrTail) {
+  const logBlock = stderrTail
+    ? `<pre class="log">${escapeHtml(stderrTail)}</pre>`
+    : '';
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>FlowChip Studio — 引擎诊断</title>
+<style>
+  html,body{margin:0;height:100%;background:#0e1014;color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center}
+  .card{width:min(560px,90vw);background:#16181f;border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:24px;box-shadow:0 16px 48px rgba(0,0,0,.5)}
+  h1{margin:0 0 8px;font-size:16px;color:#f87171}
+  p{margin:0 0 14px;font-size:13px;line-height:1.6;color:#a0a6b5;word-break:break-word}
+  .log{margin:0 0 16px;padding:10px 12px;max-height:220px;overflow:auto;border-radius:8px;background:#0a0b0e;border:1px solid rgba(255,255,255,.08);font-family:Consolas,monospace;font-size:11.5px;line-height:1.5;color:#cbd5e1;white-space:pre-wrap;word-break:break-all}
+  .actions{display:flex;gap:10px;justify-content:flex-end}
+  button{height:32px;padding:0 14px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#232733;color:#eceef2;font-size:12.5px;cursor:pointer}
+  button.primary{background:#4c8dff;border-color:transparent;color:#fff;font-weight:500}
+  button:disabled{opacity:.5;cursor:not-allowed}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(message)}</p>
+    ${logBlock}
+    <div class="actions">
+      <button type="button" id="closeBtn">关闭窗口</button>
+      <button type="button" class="primary" id="retryBtn">重试启动引擎</button>
+    </div>
+  </div>
+  <script>
+    const retryBtn = document.getElementById('retryBtn');
+    const closeBtn = document.getElementById('closeBtn');
+    retryBtn.addEventListener('click', async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = '正在重试…';
+      if (window.flowchipDesktop && window.flowchipDesktop.retryBackend) {
+        await window.flowchipDesktop.retryBackend();
+      } else {
+        location.reload();
+      }
+    });
+    closeBtn.addEventListener('click', () => {
+      if (window.flowchipDesktop && window.flowchipDesktop.windowClose) {
+        window.flowchipDesktop.windowClose();
+      } else {
+        window.close();
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function isAllowedNavigation(targetUrl) {
+  if (!targetUrl) return false;
+  if (targetUrl.startsWith('data:text/html')) return true;
+  if (DEV_URL && targetUrl.startsWith(DEV_URL)) return true;
+  if (targetUrl.startsWith(BACKEND_URL)) return true;
+  if (targetUrl.startsWith('file://')) return true;
+  return false;
+}
+
+function installCspHeaders() {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const url = details.url || '';
+    const isAppOrigin =
+      url.startsWith(BACKEND_URL) ||
+      (DEV_URL && url.startsWith(DEV_URL)) ||
+      url.startsWith('file://');
+
+    if (!isAppOrigin) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+
+    const headers = { ...(details.responseHeaders || {}) };
+    const hasCsp = Object.keys(headers).some((k) => k.toLowerCase() === 'content-security-policy');
+    if (!hasCsp) {
+      headers['Content-Security-Policy'] = [DEV_URL ? DEV_CSP : PROD_CSP];
+    }
+    callback({ responseHeaders: headers });
+  });
+}
+
+async function loadAppIntoWindow(win) {
+  if (!win || win.isDestroyed()) return;
+
+  if (DEV_URL) {
+    void ensureLocalBackend();
+    try {
+      await win.loadURL(DEV_URL);
+    } catch (err) {
+      if (!win.isDestroyed()) {
+        await win.loadURL(
+          `data:text/html;charset=utf-8,${encodeURIComponent(
+            buildDiagnosticHtml(
+              '无法连接开发服务器',
+              `加载 ${DEV_URL} 失败：${err instanceof Error ? err.message : String(err)}`,
+              ''
+            )
+          )}`
+        );
+      }
+    }
+    return;
+  }
+
+  // Show lightweight loading screen only if backend isn't already up
+  const alreadyUp = await probeHealth();
+  if (!alreadyUp) {
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildLoadingHtml())}`);
+    if (!win.isDestroyed() && !win.isVisible()) {
+      win.show();
+    }
+  }
+
+  const ok = alreadyUp ? true : await ensureLocalBackend();
+  if (!win || win.isDestroyed()) return;
+
+  if (ok) {
+    backendState.status = 'ready';
+    backendState.error = null;
+    const servesHtml = await probeRootHtml(BACKEND_URL);
+    if (servesHtml) {
+      await win.loadURL(BACKEND_URL);
+      return;
+    }
+    const indexHtml = path.join(__dirname, '..', 'dist', 'index.html');
+    if (!fs.existsSync(indexHtml)) {
+      await win.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(
+          buildDiagnosticHtml(
+            '未找到前端构建产物',
+            `本地引擎 (${BACKEND_URL}) 已启动，但未检测到 frontend/dist/index.html。请先在 frontend 目录执行 npm run build 后重试。`,
+            ''
+          )
+        )}`
+      );
+      return;
+    }
+    await win.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(
+        buildDiagnosticHtml(
+          '本地引擎未托管静态前端',
+          `本地后端 (${BACKEND_URL}) 正在运行但未提供静态工作台页面（可能是以非 LOCAL 模式启动）。请重启本地后端或通过 npm run dev / ELECTRON_DEV_URL 访问。`,
+          backendState.stderrTail
+        )
+      )}`
+    );
+    return;
+  }
+
+  await win.loadURL(
+    `data:text/html;charset=utf-8,${encodeURIComponent(
+      buildDiagnosticHtml(
+        '本地引擎启动失败',
+        backendState.error || `无法连接 ${BACKEND_URL}，请检查 Python 虚拟环境与端口占用。`,
+        backendState.stderrTail
+      )
+    )}`
+  );
+  if (!win.isDestroyed() && !win.isVisible()) {
+    win.show();
+  }
+}
+
+function createMainWindow() {
+  const win = new BrowserWindow({
+    width: 1460,
+    height: 920,
+    minWidth: 1020,
+    minHeight: 660,
+    frame: false,
+    titleBarStyle: 'hidden',
+    backgroundColor: '#0e1014',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow = win;
+
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show();
+    }
+  });
+
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+  });
+
+  win.on('maximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('fc:window-maximized', true);
+    }
+  });
+
+  win.on('unmaximize', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send('fc:window-maximized', false);
+    }
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (isAllowedNavigation(targetUrl)) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(targetUrl)) {
+      void shell.openExternal(targetUrl);
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || win.isDestroyed()) return; // -3 = ERR_ABORTED
+    if (validatedURL && validatedURL.startsWith('data:text/html')) return;
+    void win.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(
+        buildDiagnosticHtml(
+          '页面加载失败',
+          `加载 ${validatedURL || BACKEND_URL} 失败（${errorDescription}，错误码 ${errorCode}）。`,
+          backendState.stderrTail
+        )
+      )}`
+    );
+    if (!win.isVisible()) {
+      win.show();
+    }
+  });
+
+  void loadAppIntoWindow(win);
+}
+
+ipcMain.handle('fc:window-minimize', () => {
+  getLiveWindow()?.minimize();
+});
+
+ipcMain.handle('fc:window-toggle-maximize', () => {
+  const win = getLiveWindow();
+  if (!win) return false;
+  if (win.isMaximized()) {
+    win.unmaximize();
+    return false;
+  }
+  win.maximize();
+  return true;
+});
+
+ipcMain.handle('fc:window-is-maximized', () => {
+  return Boolean(getLiveWindow()?.isMaximized());
+});
+
+ipcMain.handle('fc:window-close', () => {
+  getLiveWindow()?.close();
+});
+
+ipcMain.handle('fc:notify', (_ev, payload) => {
+  const { title, body } = payload || {};
+  if (Notification.isSupported()) {
+    new Notification({ title: String(title || 'FlowChip Studio'), body: String(body || '') }).show();
+  }
+});
+
+ipcMain.handle('fc:save-file', async (_ev, payload) => {
+  const win = getLiveWindow();
+  if (!win) {
+    return { ok: false, saved: false, canceled: false, error: 'Window unavailable' };
+  }
+  const { defaultName, bytes } = payload || {};
+  try {
+    const result = await dialog.showSaveDialog(win, {
+      defaultPath: typeof defaultName === 'string' && defaultName.trim() ? defaultName.trim() : 'geometry.dxf',
+    });
+    if (result.canceled || !result.filePath) {
+      return { ok: false, saved: false, canceled: true };
+    }
+    let buf;
+    if (ArrayBuffer.isView(bytes)) {
+      buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    } else if (bytes instanceof ArrayBuffer) {
+      buf = Buffer.from(bytes);
+    } else if (Array.isArray(bytes)) {
+      buf = Buffer.from(bytes);
+    } else {
+      return { ok: false, saved: false, canceled: false, error: '无效的文件字节数据' };
+    }
+    await fs.promises.writeFile(result.filePath, buf);
+    return { ok: true, saved: true, canceled: false, path: result.filePath, filePath: result.filePath };
+  } catch (err) {
+    return {
+      ok: false,
+      saved: false,
+      canceled: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+});
+
+ipcMain.handle('fc:open-external', async (_ev, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    await shell.openExternal(url);
+  }
+});
+
+ipcMain.handle('fc:get-backend-url', () => BACKEND_URL);
+
+ipcMain.handle('fc:get-backend-status', () => ({ ...backendState }));
+
+ipcMain.handle('fc:retry-backend', async () => {
+  const win = getLiveWindow();
+  if (!win) return false;
+  await loadAppIntoWindow(win);
+  return backendState.status === 'ready';
+});
+
+app.whenReady().then(() => {
+  installCspHeaders();
+  createMainWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow();
+    } else if (!DEV_URL) {
+      void ensureLocalBackend();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  stopOwnedBackend();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    stopOwnedBackend();
+    app.quit();
+  }
+});

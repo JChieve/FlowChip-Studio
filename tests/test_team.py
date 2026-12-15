@@ -109,6 +109,8 @@ def test_team_corrects_once_and_rechecks(client, monkeypatch):
                 assert data["review_issue"] == "调整高度"
             name, args = "propose_design", {"design": DESIGN}
         else:
+            assert data["geometry_summary"]["shape_count"] == 1
+            assert len(data["ports"]) == 3
             name, args = "submit_review", {"target": "pass"}
             if stage == "audit" and not data["prior_issue"]:
                 args = {"target": "cad", "issue": "调整高度"}
@@ -122,6 +124,27 @@ def test_team_corrects_once_and_rechecks(client, monkeypatch):
     assert calls.count("compiler") == calls.count("audit") == calls.count("review") == 2
     assert any(m["recipient"] == "cad" and m["body"] == "调整高度"
                for m in client.get(path + "/agents").json()["messages"])
+
+
+def test_rework_exhausted_reports_clear_reason(client, monkeypatch):
+    create(client)
+
+    def respond(model, messages, stage):
+        if stage == "language":
+            name, args = "submit_design_spec", {"spec": {"chip_summary": "T 型"}}
+        elif stage == "compiler":
+            name, args = "propose_design", {"design": DESIGN}
+        else:
+            name, args = "submit_review", {"target": "cad", "issue": "通道宽度偏差"}
+        return AIMessage(content="", tool_calls=[{"id": stage, "name": name, "args": args}])
+
+    monkeypatch.setattr(agent, "_invoke_llm", respond)
+    run = send(client, f"/api/projects/{project(client)}/agent-runs", {"agent_mode": "team", "message": "T 型"})
+    assert worker.tick()
+    result = client.get(f"/api/runs/{run['id']}").json()
+    assert result["status"] == "needs_input"
+    assert "自动复核返工后仍存在未解决偏差" in result["answer"]
+    assert "通道宽度偏差" in result["answer"]
 
 
 def test_invalid_tool_is_never_executed(client, monkeypatch):

@@ -1,0 +1,266 @@
+import type {
+  AgentBoard,
+  RunSnapshot,
+  SimulationJobResponse,
+  ToolProgressItem,
+} from '../types';
+import { getAgentRoleLabel, getTaskStateLabel } from './agentBoardState';
+
+export type BufferStepStatus = 'done' | 'active' | 'pending';
+
+export interface BufferStep {
+  id: string;
+  label: string;
+  status: BufferStepStatus;
+}
+
+export interface ViewportBufferState {
+  kind: 'cad' | 'sim';
+  badge: string;
+  title: string;
+  detail: string;
+  steps: BufferStep[];
+  startedAt?: string | null;
+}
+
+export interface DeriveViewportBuffersInput {
+  actionBusy: boolean;
+  liveRun: RunSnapshot | null;
+  liveBoard: AgentBoard | null;
+  liveJob: SimulationJobResponse | null;
+  liveTools: ToolProgressItem[];
+  hasSimulationRequested: boolean;
+}
+
+export interface ViewportBuffers {
+  cad: ViewportBufferState | null;
+  sim: ViewportBufferState | null;
+}
+
+function getActiveRoleHint(
+  liveBoard: AgentBoard | null,
+  agentProgress?: string | null
+): { role: string | null; detail: string | null } {
+  const running = liveBoard?.tasks.filter((t) => t.state === 'running') ?? [];
+  if (running.length === 2) {
+    const roles = new Set(running.map((t) => t.role));
+    if (roles.has('review') && roles.has('audit')) {
+      return { role: 'review', detail: '审查工程师与独立复核员正在并行核对方案…' };
+    }
+  }
+  if (running.length > 0) {
+    const active = running[running.length - 1];
+    const attemptSuffix = active.attempt > 1 ? `（第 ${active.attempt} 次）` : '';
+    return {
+      role: active.role,
+      detail: `${getAgentRoleLabel(active.role)}：${getTaskStateLabel(active)}${attemptSuffix}`,
+    };
+  }
+  if (agentProgress?.trim()) {
+    return {
+      role: null,
+      detail: agentProgress.trim(),
+    };
+  }
+  return { role: null, detail: null };
+}
+
+function hasCompletedRole(liveBoard: AgentBoard | null, roles: string[]): boolean {
+  if (!liveBoard) return false;
+  return liveBoard.tasks.some((t) => roles.includes(t.role) && t.state === 'completed');
+}
+
+function hasRunningRole(liveBoard: AgentBoard | null, roles: string[]): boolean {
+  if (!liveBoard) return false;
+  return liveBoard.tasks.some((t) => roles.includes(t.role) && t.state === 'running');
+}
+
+const TERMINAL_RUN_STATUSES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'rejected',
+  'needs_input',
+]);
+
+export function deriveViewportBuffers(input: DeriveViewportBuffersInput): ViewportBuffers {
+  const { actionBusy, liveRun, liveBoard, liveJob, liveTools, hasSimulationRequested } = input;
+
+  const runStatus = liveRun?.status;
+  const isTerminalRun = Boolean(runStatus && TERMINAL_RUN_STATUSES.has(runStatus));
+  const analysisRunning = hasRunningRole(liveBoard, ['analysis']);
+
+  // Terminal run with no new submission in flight: never let stale tool/job states trap the overlay.
+  if (isTerminalRun && !actionBusy && !analysisRunning) {
+    return { cad: null, sim: null };
+  }
+
+  const isRunPlanning =
+    runStatus === 'queued' ||
+    runStatus === 'parsing' ||
+    (actionBusy && (!liveRun || isTerminalRun));
+  const isRunEngineering =
+    runStatus === 'engineering' ||
+    (actionBusy && runStatus === 'awaiting_confirmation');
+
+  const cadTool = isTerminalRun ? undefined : liveTools.find((t) => t.tool === 'build_cad');
+  const simTool = isTerminalRun ? undefined : liveTools.find((t) => t.tool === 'submit_simulation');
+
+  const isJobRunning =
+    !isTerminalRun && (liveJob?.state === 'queued' || liveJob?.state === 'running');
+  const isSimStage =
+    !isTerminalRun &&
+    (liveJob?.stage === 'submit_simulation' ||
+      simTool?.state === 'queued' ||
+      simTool?.state === 'running');
+  const isCadToolCompleted = cadTool?.state === 'completed' || isSimStage;
+  const isCadToolRunning =
+    cadTool?.state === 'queued' ||
+    cadTool?.state === 'running' ||
+    (isJobRunning && liveJob?.stage === 'build_cad');
+
+  const { role: activeRole, detail: activeRoleDetail } = isTerminalRun
+    ? { role: null, detail: null }
+    : getActiveRoleHint(liveBoard, liveRun?.agentProgress);
+
+  // 1. CAD Viewport Buffer
+  let cad: ViewportBufferState | null = null;
+
+  if (isRunPlanning) {
+    const activeBoard = isTerminalRun ? null : liveBoard;
+    const mainDone = hasCompletedRole(activeBoard, ['main']);
+    const cadDone = hasCompletedRole(activeBoard, ['cad']);
+    const cadRunning = hasRunningRole(activeBoard, ['cad']) || activeRole === 'cad';
+    const reviewRunning =
+      hasRunningRole(activeBoard, ['review', 'audit', 'simulation']) ||
+      activeRole === 'review' ||
+      activeRole === 'audit' ||
+      activeRole === 'simulation';
+
+    const steps: BufferStep[] = [
+      {
+        id: 'parse',
+        label: '需求解析',
+        status: mainDone || cadRunning || cadDone || reviewRunning ? 'done' : 'active',
+      },
+      {
+        id: 'cad',
+        label: 'CAD 几何编译',
+        status: cadDone ? 'done' : cadRunning || mainDone ? 'active' : 'pending',
+      },
+      {
+        id: 'review',
+        label: '拓扑与复核',
+        status: reviewRunning ? 'active' : 'pending',
+      },
+    ];
+
+    cad = {
+      kind: 'cad',
+      badge: 'CAD 生成中',
+      title: '正在构建微流控芯片 CAD 预览',
+      detail: activeRoleDetail || '正在解析微流控结构参数并生成 2D/3D 几何预览…',
+      steps,
+      startedAt: isTerminalRun ? null : liveRun?.created_at ?? null,
+    };
+  } else if (isCadToolRunning || (isRunEngineering && !isCadToolCompleted)) {
+    cad = {
+      kind: 'cad',
+      badge: 'CAD 构建中',
+      title: '正在生成标准 CAD 工程图纸',
+      detail: '后台几何引擎正在编译精确轮廓、端口拓扑与 DXF / STEP 文件…',
+      steps: [
+        { id: 'confirm', label: '方案已确认', status: 'done' },
+        { id: 'build', label: '几何与端口构建', status: 'active' },
+        { id: 'export', label: 'DXF / STEP 输出', status: 'pending' },
+      ],
+      startedAt: liveJob?.started_at ?? liveJob?.created_at ?? liveRun?.created_at ?? null,
+    };
+  }
+
+  // 2. Simulation Viewport Buffer
+  let sim: ViewportBufferState | null = null;
+
+  if (isRunPlanning) {
+    const activeBoard = isTerminalRun ? null : liveBoard;
+    const cadDone = hasCompletedRole(activeBoard, ['cad']);
+    const simDone = hasCompletedRole(activeBoard, ['simulation']);
+    const simRunning = hasRunningRole(activeBoard, ['simulation']) || activeRole === 'simulation';
+    const reviewRunning =
+      hasRunningRole(activeBoard, ['review', 'audit']) ||
+      activeRole === 'review' ||
+      activeRole === 'audit';
+
+    sim = {
+      kind: 'sim',
+      badge: '仿真准备中',
+      title: '正在准备层流仿真参数与边界条件',
+      detail:
+        activeRole === 'simulation'
+          ? activeRoleDetail || '仿真工程师正在匹配入口流量与流体物性…'
+          : activeRole === 'cad'
+            ? '等待 CAD 几何编译完成以提取进出口端口…'
+            : activeRoleDetail || '正在同步几何端口并配置层流求解条件…',
+      steps: [
+        {
+          id: 'ports',
+          label: '几何与端口提取',
+          status: cadDone || simRunning || simDone ? 'done' : 'active',
+        },
+        {
+          id: 'config',
+          label: '边界条件配置',
+          status: simDone ? 'done' : simRunning || cadDone ? 'active' : 'pending',
+        },
+        {
+          id: 'verify',
+          label: '复核校验',
+          status: reviewRunning ? 'active' : 'pending',
+        },
+      ],
+      startedAt: isTerminalRun ? null : liveRun?.created_at ?? null,
+    };
+  } else if (
+    isSimStage ||
+    analysisRunning ||
+    ((isRunEngineering || isJobRunning) && hasSimulationRequested)
+  ) {
+    const cadDone = isCadToolCompleted || analysisRunning;
+    const solveDone = analysisRunning || simTool?.state === 'completed';
+
+    sim = {
+      kind: 'sim',
+      badge: analysisRunning ? '结果解析中' : isSimStage ? 'COMSOL 求解中' : '等待求解',
+      title: analysisRunning
+        ? '正在整理仿真指标与流场分析'
+        : isSimStage
+          ? 'COMSOL 层流求解执行中'
+          : '等待 CAD 构建完成后启动层流求解',
+      detail: analysisRunning
+        ? '求解已收敛，正在生成速度场 / 压力场云图与工程解读…'
+        : isSimStage
+          ? '正在进行网格划分、稳态层流求解与质量守恒校验，请耐心等待…'
+          : '正在生成精确 CAD 几何与仿真端口，完成后将自动提交 COMSOL 求解…',
+      steps: [
+        {
+          id: 'cad',
+          label: 'CAD 几何与端口',
+          status: cadDone ? 'done' : 'active',
+        },
+        {
+          id: 'solve',
+          label: 'COMSOL 层流求解',
+          status: solveDone ? 'done' : cadDone ? 'active' : 'pending',
+        },
+        {
+          id: 'post',
+          label: '云图与指标校验',
+          status: analysisRunning ? 'active' : 'pending',
+        },
+      ],
+      startedAt: liveJob?.started_at ?? liveJob?.created_at ?? liveRun?.created_at ?? null,
+    };
+  }
+
+  return { cad, sim };
+}

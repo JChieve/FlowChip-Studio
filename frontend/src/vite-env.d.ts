@@ -1,1 +1,40 @@
 /// <reference types="vite/client" />
+
+export interface DesktopSaveFileResult {
+  ok: boolean;
+  saved: boolean;
+  canceled: boolean;
+  path?: string;
+  filePath?: string;
+  error?: string;
+}
+
+export interface DesktopBackendStatus {
+  status: 'idle' | 'starting' | 'ready' | 'failed';
+  url: string;
+  error: string | null;
+  stderrTail: string;
+}
+
+export interface FlowChipDesktopBridge {
+  isDesktop: true;
+  platform: string;
+  windowMinimize: () => Promise<void>;
+  windowToggleMaximize: () => Promise<boolean>;
+  windowIsMaximized: () => Promise<boolean>;
+  windowClose: () => Promise<void>;
+  onWindowMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
+  notify: (title: string, body: string) => Promise<void>;
+  saveFile: (defaultName: string, bytes: Uint8Array) => Promise<DesktopSaveFileResult>;
+  openExternal: (url: string) => Promise<void>;
+  getBackendUrl: () => Promise<string>;
+  getBackendStatus?: () => Promise<DesktopBackendStatus>;
+  retryBackend?: () => Promise<boolean>;
+  onBackendStatusChange?: (cb: (status: DesktopBackendStatus) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    flowchipDesktop?: FlowChipDesktopBridge;
+  }
+}

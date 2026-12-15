@@ -1,7 +1,4 @@
 import React, { useState } from 'react';
-import { Card } from '@astryxdesign/core/Card';
-import { Button } from '@astryxdesign/core/Button';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Check, Sparkles } from 'lucide-react';
 
 export interface ClarificationItem {
@@ -25,7 +22,7 @@ export function parseClarification(text: string): {
       return { cleanText, questions: parsed.questions };
     }
   } catch {
-    // JSON 解析失败时降级显示原文本
+    // fallback to plain text
   }
   return { cleanText: text, questions: null };
 }
@@ -33,16 +30,17 @@ export function parseClarification(text: string): {
 interface Props {
   questions: ClarificationItem[];
   disabled?: boolean;
-  onSubmit: (formattedText: string) => void;
+  onSubmit: (formattedText: string) => Promise<boolean | void> | boolean | void;
 }
 
 export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubmit }) => {
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [extraNote, setExtraNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     const parts: string[] = [];
     for (const q of questions) {
       const customVal = (custom[q.id] || '').trim();
@@ -58,39 +56,45 @@ export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubm
     if (extraNote.trim()) {
       parts.push(`其他说明：${extraNote.trim()}`);
     }
-    if (parts.length === 0) return;
-    setSubmitted(true);
-    onSubmit(`补充参数：${parts.join('；')}`);
+    if (parts.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await onSubmit(`补充参数：${parts.join('；')}`);
+      if (res !== false) {
+        setSubmitted(true);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const isLocked = disabled || submitted;
+  const isLocked = Boolean(disabled || submitting || submitted);
   const hasAnySelection =
     questions.some((q) => Boolean((custom[q.id] || '').trim() || selected[q.id])) ||
     Boolean(extraNote.trim());
 
   return (
-    <Card
-      elevation="low"
-      padding={4}
-      className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
-    >
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+    <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] p-3">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
+          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-text)]" />
           <span>补充设计参数</span>
         </div>
-        <Badge
-          variant={submitted ? 'success' : 'info'}
-          label={submitted ? '已提交' : `${questions.length} 项待确认`}
-        />
+        <span
+          className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+          style={{
+            color: submitted ? 'var(--success)' : 'var(--accent-text)',
+            background: submitted ? 'var(--success-soft)' : 'var(--accent-soft)',
+          }}
+        >
+          {submitted ? '已提交' : `${questions.length} 项待确认`}
+        </span>
       </div>
 
-      <div className="space-y-3.5">
+      <div className="space-y-2.5">
         {questions.map((q) => (
           <div key={q.id}>
-            <div className="mb-1.5 text-[12.5px] font-medium text-[var(--text-2)]">
-              {q.label}
-            </div>
+            <div className="mb-1 text-[12px] font-medium text-[var(--text-2)]">{q.label}</div>
             <div className="flex flex-wrap items-center gap-1.5">
               {(q.options || []).map((opt) => {
                 const active = selected[q.id] === opt && !(custom[q.id] || '').trim();
@@ -103,11 +107,11 @@ export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubm
                       setSelected((prev) => ({ ...prev, [q.id]: opt }));
                       setCustom((prev) => ({ ...prev, [q.id]: '' }));
                     }}
-                    className={`inline-flex h-7 items-center rounded-lg border px-2.5 text-[12px] transition-all ${
+                    className={`inline-flex h-6 items-center rounded-md border px-2 text-[11.5px] transition-colors ${
                       active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)] shadow-xs'
-                        : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:border-[var(--text-3)] hover:text-[var(--text)]'
-                    } ${isLocked ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)]'
+                        : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
+                    } ${isLocked ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'}`}
                   >
                     {opt}
                   </button>
@@ -118,43 +122,39 @@ export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubm
                 disabled={isLocked}
                 value={custom[q.id] || ''}
                 placeholder={
-                  q.unit ? `${q.placeholder || '自定义'} (${q.unit})` : q.placeholder || '自定义输入'
+                  q.unit ? `${q.placeholder || '自定义'} (${q.unit})` : q.placeholder || '自定义'
                 }
                 onChange={(e) => {
                   const val = e.target.value;
                   setCustom((prev) => ({ ...prev, [q.id]: val }));
-                  if (val.trim()) {
-                    setSelected((prev) => ({ ...prev, [q.id]: '' }));
-                  }
+                  if (val.trim()) setSelected((prev) => ({ ...prev, [q.id]: '' }));
                 }}
-                className="h-7 w-36 rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-2.5 text-[12px] text-[var(--text)] outline-none transition-colors placeholder:text-[var(--text-3)] focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+                className="fc-input h-6 w-32 px-2 text-[11.5px]"
               />
             </div>
           </div>
         ))}
       </div>
 
-      <div className="mt-3.5">
+      <div className="mt-2.5 flex items-center gap-2">
         <input
           type="text"
           disabled={isLocked}
           value={extraNote}
-          placeholder="可选：补充其他自然语言要求（或直接在底部自由输入）"
+          placeholder="可选：补充其他要求"
           onChange={(e) => setExtraNote(e.target.value)}
-          className="h-8 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 text-[12.5px] text-[var(--text)] outline-none transition-colors placeholder:text-[var(--text-3)] focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+          className="fc-input flex-1 text-[12px]"
         />
+        <button
+          type="button"
+          disabled={isLocked || !hasAnySelection}
+          onClick={() => void handleConfirm()}
+          className={`fc-btn ${submitted ? 'fc-btn-secondary' : 'fc-btn-primary'}`}
+        >
+          {submitted && <Check className="h-3.5 w-3.5" />}
+          <span>{submitted ? '已提交' : submitting ? '提交中…' : '确认补充'}</span>
+        </button>
       </div>
-
-      <div className="mt-3.5 flex items-center justify-end gap-2">
-        <Button
-          variant={submitted ? 'secondary' : 'primary'}
-          size="sm"
-          isDisabled={isLocked || !hasAnySelection}
-          icon={submitted ? <Check className="h-3.5 w-3.5" /> : undefined}
-          label={submitted ? '已提交补充参数' : '确认补充参数'}
-          onClick={handleConfirm}
-        />
-      </div>
-    </Card>
+    </div>
   );
 };

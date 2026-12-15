@@ -396,9 +396,71 @@ export interface ActiveModelSummary {
   source: 'user' | 'env';
 }
 
+export type AgentMode = 'subagents' | 'team';
+
+export type AgentRole = 'main' | 'cad' | 'simulation' | 'review' | 'audit' | 'analysis';
+
+export type AgentModels = Partial<Record<AgentRole, string>>;
+
+export type TaskState = 'running' | 'completed' | 'needs_input' | 'rework' | 'failed' | 'cancelled';
+
+export interface AgentTask {
+  id: string;
+  run_id: string;
+  role: AgentRole | (string & {});
+  state: TaskState;
+  /** Transient live stage from SSE (e.g. 'retry' while board state remains 'running'). */
+  stage?: string;
+  attempt: number;
+  skills: string[];
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface AgentMessage {
+  id: number;
+  run_id: string;
+  sender: string;
+  recipient: string;
+  body: string;
+  created_at: string;
+}
+
+export interface AgentBoard {
+  mode: AgentMode;
+  tasks: AgentTask[];
+  messages: AgentMessage[];
+}
+
+export interface AgentProgressEvent {
+  task_id: string;
+  agent: string;
+  stage: string;
+  attempt: number;
+}
+
+export interface AgentMessageEvent {
+  sender: string;
+  recipient: string;
+  message_id: number;
+}
+
+export interface StartAgentRunPayload {
+  message: string;
+  thread_id?: string | null;
+  parent_version_id?: string | null;
+  model_config_id?: string | null;
+  model?: string | null;
+  agent_mode?: AgentMode | null;
+  agent_models?: AgentModels | null;
+}
+
 export interface Capabilities {
   model_configured: boolean;
   active_model?: ActiveModelSummary | null;
+  agent_runtime?: string;
+  agent_modes?: AgentMode[];
+  agent_roles?: AgentRole[];
   templates: ChipType[];
   cad_formats: string[];
   solver_configured: boolean;

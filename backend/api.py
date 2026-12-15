@@ -889,6 +889,26 @@ def versions(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=10
             (project_id, limit, offset))]
 
 
+@app.post("/api/projects/{project_id}/versions", status_code=201)
+def create_version(project_id: ID, body: Design, identity: Owner):
+    params = body.model_dump(mode="json")
+    with db(write=True) as conn:
+        project(conn, project_id, identity)
+        version_id = uid()
+        created_at = now()
+        conn.execute(
+            "INSERT INTO versions VALUES(?,?,?,?,?)",
+            (version_id, project_id, None, encode(params), created_at),
+        )
+    return {
+        "id": version_id,
+        "project_id": project_id,
+        "parent_id": None,
+        "parameters": params,
+        "created_at": created_at,
+    }
+
+
 @app.get("/api/projects/{project_id}/runs")
 def runs(project_id: ID, identity: Owner, limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
     with db() as conn:

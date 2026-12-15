@@ -21,6 +21,22 @@ STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review
 LIMITS = {"main": 4, "cad": 5, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
 
 
+def _clip_issue(text: str, limit: int = 2400) -> str:
+    clean = (text or "").strip()
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit("\n", 1)[0].rstrip()
+    if len(cut) < limit // 2:
+        cut = clean[:limit].rstrip()
+    return f"{cut}…"
+
+
+def _review_inspect(proposal: dict, simulation: dict | None) -> tuple[list[dict], dict]:
+    if simulation:
+        return list(simulation.get("geometry_ports") or []), dict(simulation.get("geometry_summary") or {})
+    return agent._inspect_geometry_for_comsol(proposal)
+
+
 class Round:
     def __init__(self, team, cancelled, state=None):
         self.team = team
@@ -152,13 +168,13 @@ class Round:
                 raise ValueError("请说明具体偏差或需要用户确认的问题。")
             if self.team.parallel:
                 self.progress("completed")
-                self.output = {"target": verdict.target, "issue": verdict.issue.strip()[:1200]}
+                self.output = {"target": verdict.target, "issue": _clip_issue(verdict.issue)}
                 return
             if verdict.target == "pass":
                 self.progress("completed")
                 self.output = self.candidate
                 return
-            return self.revise(verdict.target, verdict.issue.strip()[:1200])
+            return self.revise(verdict.target, _clip_issue(verdict.issue))
         if name == "patch_blocks":
             patch = args.get("patch", args)
             design = agent.apply_blocks_patch(self.parent, json.loads(patch) if isinstance(patch, str) else patch)
@@ -214,10 +230,11 @@ class Round:
             self.output = candidate
             return
         self.candidate = candidate
+        ports, geom_summary = _review_inspect(proposal, self.simulation)
         payload = {
             "request": self.state["message"], "history": self.state["history"],
             "design_spec": spec, "confirmed_parent": self.parent, "proposal": proposal,
-            "ports": (self.simulation or {}).get("geometry_ports", []), "prior_issue": self.rework,
+            "geometry_summary": geom_summary, "ports": ports, "prior_issue": self.rework,
         }
         if not self.team.parallel:
             return self.task("review", payload, [pi_review.submit_review])
@@ -248,8 +265,8 @@ class Round:
             self.output = candidate
             return
         target = next(iter(problems)) if len(problems) == 1 else "user"
-        return self.revise(target, "；".join(dict.fromkeys(
-            issue for group in problems.values() for issue in group))[:1200])
+        return self.revise(target, _clip_issue("；".join(dict.fromkeys(
+            issue for group in problems.values() for issue in group))))
 
     def revise(self, target, issue):
         spec = self.state["spec"]
@@ -259,7 +276,12 @@ class Round:
                 or (target == "simulation" and not spec["request_simulation"])):
             self.progress("needs_input")
             self.team.tell("main", "user", issue)
-            self.output = {"answer": f"请确认以下问题后再继续。\n\n{issue}"}
+            header = (
+                "请确认以下问题后再继续。"
+                if target == "user"
+                else "方案经自动复核返工后仍存在未解决偏差，暂未提交生成。请核对以下复核意见并补充或调整需求："
+            )
+            self.output = {"answer": f"{header}\n\n{issue}"}
             return
         self.progress("rework")
         self.team.tell("main" if self.team.parallel or self.role != "review" else "review", target, issue)
