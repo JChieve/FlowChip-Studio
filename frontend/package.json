@@ -48,6 +48,7 @@
           ]
         }
       ],
+      "artifactName": "FlowChip-Studio-Portable-${version}-win-x64.${ext}",
       "signAndEditExecutable": false
     },
     "nsis": {
@@ -58,9 +59,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "FlowChip Studio",
       "artifactName": "FlowChip-Studio-Setup-${version}-win-x64.${ext}"
-    },
-    "zip": {
-      "artifactName": "FlowChip-Studio-Portable-${version}-win-x64.${ext}"
     }
   },
   "dependencies": {
