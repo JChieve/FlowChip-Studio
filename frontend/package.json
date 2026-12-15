@@ -3,7 +3,8 @@
   "private": true,
   "version": "1.2.0",
   "description": "FlowChip Studio Desktop — AI-Assisted Microfluidic Chip CAD & Simulation Workbench",
-  "author": "FlowChip Studio",
+  "author": "JChieve",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
