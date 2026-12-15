@@ -103,6 +103,23 @@ function probeRootHtml(url = BACKEND_URL) {
   });
 }
 
+function findBundledBackendExecutable(repoRoot) {
+  const exeName = process.platform === 'win32' ? 'FlowChipStudio.exe' : 'FlowChipStudio';
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'backend', exeName));
+  }
+  if (!app.isPackaged) {
+    candidates.push(path.join(repoRoot, 'dist', exeName));
+  }
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      return cand;
+    }
+  }
+  return null;
+}
+
 function findPythonExecutable(repoRoot) {
   const candidates =
     process.platform === 'win32'
@@ -152,21 +169,38 @@ async function ensureLocalBackend() {
     }
 
     const repoRoot = path.resolve(__dirname, '..', '..');
-    const pythonBin = findPythonExecutable(repoRoot);
+    const bundledBackend = findBundledBackendExecutable(repoRoot);
+    const useBundledExe = Boolean(bundledBackend && (app.isPackaged || !fs.existsSync(path.join(repoRoot, 'backend', 'local_launcher.py'))));
+    const launchBin = useBundledExe ? bundledBackend : findPythonExecutable(repoRoot);
+    const launchArgs = useBundledExe
+      ? ['--port', String(DEFAULT_PORT), '--no-browser']
+      : ['-m', 'backend.local_launcher', '--port', String(DEFAULT_PORT), '--no-browser'];
+    const launchCwd = useBundledExe ? path.dirname(bundledBackend) : repoRoot;
+    const launchEnv = {
+      ...process.env,
+      FLOWCHIP_LOCAL_MODE: '1',
+      ...(useBundledExe && !process.env.FLOWCHIP_DATA
+        ? { FLOWCHIP_DATA: path.join(app.getPath('home'), '.flowchip-studio') }
+        : {}),
+    };
+
+    if (app.isPackaged && !useBundledExe) {
+      backendState.status = 'failed';
+      backendState.error = '未在应用安装目录找到内置后端引擎 (resources/backend/FlowChipStudio.exe)，请重新下载完整安装包。';
+      broadcastBackendState();
+      return false;
+    }
+
     let exited = false;
     let spawnErrorMsg = null;
 
     try {
-      const child = spawn(
-        pythonBin,
-        ['-m', 'backend.local_launcher', '--port', String(DEFAULT_PORT), '--no-browser'],
-        {
-          cwd: repoRoot,
-          stdio: ['ignore', 'ignore', 'pipe'],
-          windowsHide: true,
-          env: { ...process.env, FLOWCHIP_LOCAL_MODE: '1' },
-        }
-      );
+      const child = spawn(launchBin, launchArgs, {
+        cwd: launchCwd,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        env: launchEnv,
+      });
       backendProcess = child;
 
       if (child.stderr) {
@@ -177,7 +211,7 @@ async function ensureLocalBackend() {
 
       child.on('error', (err) => {
         exited = true;
-        spawnErrorMsg = `无法启动 Python 进程 (${pythonBin}): ${err.message || err.code || 'spawn error'}`;
+        spawnErrorMsg = `无法启动本地引擎进程 (${launchBin}): ${err.message || err.code || 'spawn error'}`;
         appendStderrTail(`${spawnErrorMsg}\n`);
         if (backendProcess === child) {
           backendProcess = null;
@@ -200,7 +234,10 @@ async function ensureLocalBackend() {
       return false;
     }
 
-    for (let i = 0; i < 30; i += 1) {
+    // Bundled PyInstaller onefile executables need extra time on cold start to unpack.
+    const maxPolls = useBundledExe ? 120 : 40;
+    const pollMs = useBundledExe ? 500 : 350;
+    for (let i = 0; i < maxPolls; i += 1) {
       if (await probeHealth()) {
         backendState.status = 'ready';
         backendState.error = null;
@@ -210,7 +247,7 @@ async function ensureLocalBackend() {
       if (exited) {
         break;
       }
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, pollMs));
     }
 
     // One final check in case backend became ready right as loop exited
@@ -223,7 +260,10 @@ async function ensureLocalBackend() {
 
     backendState.status = 'failed';
     backendState.error =
-      spawnErrorMsg || `等待本地引擎 (${BACKEND_URL}) 就绪超时，请检查 Python 环境或端口占用。`;
+      spawnErrorMsg ||
+      (useBundledExe
+        ? `等待内置后端引擎 (${BACKEND_URL}) 就绪超时，请检查杀毒软件拦截或端口占用后重试。`
+        : `等待本地引擎 (${BACKEND_URL}) 就绪超时，请检查 Python 环境或端口占用。`);
     broadcastBackendState();
     return false;
   })().finally(() => {

@@ -5,6 +5,7 @@
 node_modules/
 dist/
 build/
+frontend/release/
 __pycache__/
 *.pyc
 .venv/
