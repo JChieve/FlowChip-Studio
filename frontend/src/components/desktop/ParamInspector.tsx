@@ -169,6 +169,21 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
       });
       return;
     }
+    if (nextType === 'script') {
+      onChange({
+        chip_type: 'script',
+        geometry: {
+          unit: 'um',
+          channel_height: design.geometry.channel_height || 50,
+          script_summary: design.geometry.script_summary || '参数化 Python 微流控脚本',
+          script_code:
+            design.geometry.script_code ||
+            'def build(chip: ChipBuilder):\n    chip.set_height(50)\n    w1 = chip.well(500, (-1000, 0))\n    w2 = chip.well(500, (1000, 0))\n    chip.channel((-1000, 0), (1000, 0), 100)\n    chip.mark_inlet("inlet_1", w1)\n    chip.mark_outlet("outlet_1", w2)\n',
+        },
+        simulation: null,
+      });
+      return;
+    }
     onChange({
       chip_type: 'blocks',
       geometry: {
@@ -211,7 +226,7 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
           onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
           className="fc-select w-full"
         >
-          {(['straight', 'T_junction', 'Y_junction', 'modular', 'blocks'] as ChipType[]).map((t) => (
+          {(['straight', 'T_junction', 'Y_junction', 'modular', 'blocks', 'script'] as ChipType[]).map((t) => (
             <option key={t} value={t}>
               {CHIP_TYPE_LABELS[t]}
             </option>

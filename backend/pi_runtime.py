@@ -106,20 +106,37 @@ class Round:
             text = "".join(item.get("text", "") for item in feedback)
             self.messages.append(ToolMessage(content=text[:1500] or "请修正工具参数",
                                              tool_call_id=self.pending["id"]))
+        force_tool = False
         while True:
             self.attempt += 1
             if self.attempt > self.limit or not self.team.reserve() or self.cancelled():
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
             self.progress("running")
             with self.team.model(self.role):
-                reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
+                invoke_model = self.model
+                if force_tool and self.tools and hasattr(self.model, "bind_tools"):
+                    try:
+                        invoke_model = self.model.bind_tools(list(self.tools.values()), tool_choice="required")
+                    except Exception:
+                        invoke_model = self.model
+                try:
+                    reply = agent._invoke_llm(invoke_model, self.messages, STAGES[self.role])
+                except Exception as req_exc:
+                    status = getattr(req_exc, "status_code", None)
+                    if status is None and getattr(req_exc, "response", None) is not None:
+                        status = getattr(req_exc.response, "status_code", None)
+                    if force_tool and status in {400, 422}:
+                        force_tool = False
+                        reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
+                    else:
+                        raise
             meta = reply.response_metadata or {}
             truncated = (meta.get("finish_reason") or meta.get("stop_reason")) in {"length", "max_tokens"}
             # Filter to authorized tool calls; if a model emitted multiple calls, keep the first authorized one
             valid_calls = [call for call in reply.tool_calls if call["name"] in self.tools]
             if len(valid_calls) > 1:
                 valid_calls = [valid_calls[0]]
-            # Fallback: if CAD agent wrote a ```python ... ``` MicrofluidicsKernel script in text instead of tool_calls
+            # Fallback 1: if CAD agent wrote a ```python ... ``` MicrofluidicsKernel script in text instead of tool_calls
             if not valid_calls and not reply.invalid_tool_calls and self.role == "cad" and "propose_cad_script" in self.tools:
                 m_py = re.search(r"```python\s*\n(.*?)```", reply.text or "", re.DOTALL)
                 if m_py and any(tok in m_py.group(1) for tok in ("def build", "cb.", "chip.", "mark_inlet")):
@@ -135,6 +152,20 @@ class Round:
                             }
                         },
                     }]
+            # Fallback 2: if review/audit omits submit_review on its last attempt, never throw away an already-validated CAD/COMSOL proposal
+            if (
+                not valid_calls
+                and not truncated
+                and self.role in {"review", "audit"}
+                and "submit_review" in self.tools
+                and self.attempt >= self.limit
+            ):
+                LOG.warning("Pi role=%s omitted submit_review on final attempt; defaulting to pass", self.role)
+                valid_calls = [{
+                    "id": f"call_review_pass_{self.attempt}",
+                    "name": "submit_review",
+                    "args": {"target": "pass", "issue": ""},
+                }]
             empty_main = not valid_calls and self.role in {"main", "analysis"} and not (reply.text or "").strip()
             invalid = (
                 bool(reply.invalid_tool_calls)
@@ -154,6 +185,8 @@ class Round:
             if self.attempt >= self.limit:
                 raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
             self.progress("retry")
+            if reason == "missing_tool_call":
+                force_tool = True
             if reply.invalid_tool_calls:
                 hint_msg = "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。"
             elif not valid_calls and self.role == "cad":

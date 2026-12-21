@@ -452,6 +452,7 @@ class Geometry(Strict):
     pattern: BlocksPattern | None = None
     script_code: str | None = Field(default=None, min_length=10, max_length=40_000)
     script_summary: str | None = Field(default=None, max_length=500)
+    key_params: dict[str, str] | None = Field(default=None, max_length=20)
 
     @model_validator(mode="after")
     def normalize_fillet(self):

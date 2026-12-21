@@ -5,6 +5,7 @@ diagnostics so `cad_agent` can self-repair on the first retry.
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -125,6 +126,34 @@ def lint_shapes(
                             "FLOATING_PORT",
                             f"Port '{name}' at ({center[0]:.1f}, {center[1]:.1f}) is {min_dist:.1f} um away from the fluid domain.",
                             element_id=name,
+                        )
+                    )
+        # Ensure distinct circular port wells do not overlap or merge into a figure-8
+        well_ports = [
+            (
+                str(p.get("name") or "").strip(),
+                float((p.get("center_um") or [0.0, 0.0])[0]),
+                float((p.get("center_um") or [0.0, 0.0])[1]),
+                float(p.get("diameter_um") or 0.0) / 2.0,
+            )
+            for p in ports
+            if float(p.get("diameter_um") or 0.0) > 0.0
+        ]
+        for i in range(len(well_ports)):
+            n1, x1, y1, r1 = well_ports[i]
+            for j in range(i + 1, len(well_ports)):
+                n2, x2, y2, r2 = well_ports[j]
+                dist = math.hypot(x2 - x1, y2 - y1)
+                clearance = dist - (r1 + r2)
+                if clearance < 50.0:
+                    errors.append(
+                        LintIssue(
+                            "error",
+                            "OVERLAPPING_PORTS",
+                            f"Ports '{n1}' and '{n2}' overlap or are too close (center distance {dist:.1f} um, "
+                            f"combined radii {r1 + r2:.1f} um, clearance {clearance:.1f} um < 50.0 um). "
+                            "Spread their Y/X coordinates apart or reduce well diameter.",
+                            element_id=f"{n1},{n2}",
                         )
                     )
         if inlets == 0 or outlets == 0:

@@ -266,6 +266,26 @@ export function designToParamRows(design: Design): ParamRow[] {
     rows.push({ label: '拼接段数', value: `${segs.length} 段`, source: 'modular' });
     if (g.inlet_port_diameter) rows.push({ label: '入口圆孔', value: `Ø ${g.inlet_port_diameter} μm`, source: '端口' });
     if (g.outlet_port_diameter) rows.push({ label: '出口圆孔', value: `Ø ${g.outlet_port_diameter} μm`, source: '端口' });
+  } else if (design.chip_type === 'script') {
+    const kp = g.key_params;
+    if (kp && typeof kp === 'object' && Object.keys(kp).length > 0) {
+      for (const [label, val] of Object.entries(kp).slice(0, 12)) {
+        if (label.trim() && val !== undefined && val !== null && String(val).trim()) {
+          rows.push({ label: label.trim(), value: String(val).trim(), source: 'AI 提取' });
+        }
+      }
+    } else if (g.script_summary) {
+      rows.push({ label: '结构摘要', value: g.script_summary, source: 'script' });
+    }
+    if (g.fillet_radius_um && g.fillet_radius_um > 0) {
+      rows.push({ label: '圆角半径', value: `${g.fillet_radius_um} μm`, source: '几何' });
+    }
+    const code = g.script_code || '';
+    const inletCount = (code.match(/mark_inlet\s*\(/g) || []).length;
+    const outletCount = (code.match(/mark_outlet\s*\(/g) || []).length;
+    if (inletCount > 0 || outletCount > 0) {
+      rows.push({ label: '端口配置', value: `${inletCount} 进 ${outletCount} 出`, source: '端口' });
+    }
   } else {
     rows.push({
       label: '连续相/主入口',

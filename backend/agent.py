@@ -422,6 +422,11 @@ class CadScriptInput(BaseModel):
     channel_height: Length = Field(description="Uniform single-layer channel height in um")
     fillet_radius_um: float | None = Field(default=None, ge=0.0, le=5000.0, allow_inf_nan=False)
     script_summary: str = Field(min_length=1, max_length=400, description="Brief Chinese summary of the scripted geometry")
+    key_params: dict[str, str] | None = Field(
+        default=None,
+        max_length=12,
+        description="3-8 concise Chinese parameter name -> formatted value pairs tailored to this chip (e.g. {'主腔室尺寸': '3000 × 800 μm', '微柱直径': '40 μm', '偏移周期': 'N = 10'})",
+    )
     script_code: str = Field(
         min_length=20,
         max_length=40_000,
@@ -452,6 +457,7 @@ def validate_cad_script_proposal(args: dict[str, Any], spec: dict[str, Any]) -> 
             "fillet_radius_um": fillet,
             "script_code": script_obj.script_code,
             "script_summary": script_obj.script_summary,
+            "key_params": script_obj.key_params,
         },
         "simulation": None,
     })

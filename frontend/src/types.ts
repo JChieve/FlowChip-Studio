@@ -217,6 +217,7 @@ export interface Geometry {
   pattern?: BlocksPattern | null;
   script_code?: string | null;
   script_summary?: string | null;
+  key_params?: Record<string, string> | null;
 }
 
 export interface StorageStats {

@@ -230,7 +230,9 @@ class ChipBuilder:
         add: bool = True,
     ) -> ShapeRef:
         cx, cy = _as_xy(center)
-        poly = Point(cx, cy).buffer(float(diameter) / 2.0, resolution=24)
+        # Adaptive polygon resolution: keeps micropillar arrays lightweight for COMSOL meshing
+        res = 10 if (not add or float(diameter) <= 150.0) else 20
+        poly = Point(cx, cy).buffer(float(diameter) / 2.0, resolution=res)
         ref = ShapeRef(geom=poly, diameter=float(diameter))
         if add:
             self._solids.append(poly)

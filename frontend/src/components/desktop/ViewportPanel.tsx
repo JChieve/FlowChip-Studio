@@ -252,7 +252,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
             {/* Pending Draft Preview Banner */}
             {hasPendingConfirmation && !cadBuffer && (
-              <div className="pointer-events-none absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
+              <div className="pointer-events-none absolute top-12 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
                 <span className="font-medium text-[var(--warning)]">待确认草稿预览 · 尚未生成正式 CAD</span>
                 <span className="hidden text-[11px] text-[var(--text-2)] sm:inline">

@@ -43,3 +43,5 @@ def build(chip: ChipBuilder):
 1. The final fluid domain MUST be a **single connected polygon** (no floating islands) after `subtract()`.
 2. Every external inlet/outlet well MUST overlap/connect to the main fluid domain via `chip.channel(...)` and be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`.
 3. Never create obstacle circles with default `add=True` before `subtract()` — always pass `add=False`!
+4. Keep distinct circular port wells separated by at least 100 μm edge-to-edge clearance (`center_distance >= r1 + r2 + 100`) so inlet/outlet punch holes never merge.
+5. ALWAYS fill `key_params` with 3–8 concise, domain-specific Chinese parameter name → value pairs tailored to this chip (e.g., `{"主分选腔室": "3000 × 800 μm", "微柱直径": "40 μm", "微柱中心距": "80 μm", "周期偏移": "N = 10", "入口/出口通道宽": "200 / 250 μm"}`) so the UI displays clean, chip-specific parameters instead of generic placeholders.

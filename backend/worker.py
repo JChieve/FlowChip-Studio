@@ -669,6 +669,24 @@ def recover(mode="all"):
                 event(conn, job["run_id"], "run.error", code="WORKER_INTERRUPTED")
 
 
+def _claim_next_run():
+    with db(write=True) as conn:
+        row = conn.execute(
+            """SELECT r.* FROM runs r
+               WHERE r.status='queued'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM runs active
+                     WHERE active.project_id = r.project_id
+                       AND active.status = 'parsing'
+                 )
+               ORDER BY r.created_at LIMIT 1"""
+        ).fetchone()
+        if row is None:
+            return None
+        set_run(conn, row["id"], "parsing")
+        return dict(row)
+
+
 def run_worker(mode="all"):
     if mode not in MODES:
         raise ValueError(f"Unsupported worker mode: {mode}")
@@ -677,10 +695,30 @@ def run_worker(mode="all"):
         for name in lock_names:
             stack.enter_context(FileLock(str(root() / name), timeout=0))
         recover(mode)
-        LOG.info("Worker started in mode=%s", mode)
-        while True:
-            if not tick(mode, use_subprocess=True):
-                time.sleep(.5)
+        if mode == "runs":
+            from concurrent.futures import ThreadPoolExecutor
+
+            max_workers = max(1, min(6, int(os.getenv("FLOWCHIP_MAX_CONCURRENT_RUNS", "3") or "3")))
+            LOG.info("Worker started in mode=runs (max_concurrent_runs=%d)", max_workers)
+            active_futures = set()
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fc-run") as pool:
+                while True:
+                    active_futures = {f for f in active_futures if not f.done()}
+                    dispatched = False
+                    while len(active_futures) < max_workers:
+                        row = _claim_next_run()
+                        if row is None:
+                            break
+                        dispatched = True
+                        fut = pool.submit(_run_cancellable_subprocess, "--exec-run", row["id"], row["id"])
+                        active_futures.add(fut)
+                    if not dispatched:
+                        time.sleep(.4)
+        else:
+            LOG.info("Worker started in mode=%s", mode)
+            while True:
+                if not tick(mode, use_subprocess=True):
+                    time.sleep(.5)
 
 
 def main(argv: list[str] | None = None):
