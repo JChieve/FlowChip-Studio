@@ -40,6 +40,7 @@ import {
   getApiBase,
   setDefaultModelConfig,
   testModelConfig,
+  toggleFastModelConfig,
   updateModelConfig,
 } from '../api';
 import {
@@ -51,6 +52,7 @@ import {
   type FontSizePref,
   type ThemePreset,
 } from '../themes';
+import { StorageCacheSection } from './StorageCacheSection';
 import type {
   Capabilities,
   ModelConfigInput,
@@ -495,6 +497,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleToggleFastModel = async (configId: string) => {
+    try {
+      const updated = await toggleFastModelConfig(configId);
+      await onRefreshModels();
+      onShowToast(
+        updated.tier === 'fast'
+          ? `已将「${updated.name}」设为快模型（用于路由/追问/诊断提速）`
+          : `已取消「${updated.name}」的快模型标记`
+      );
+    } catch (err) {
+      onShowToast(err instanceof ApiError ? formatBackendError(err.detail) : '设置快模型失败');
+    }
+  };
+
   const tabTitle =
     activeTab === 'appearance'
       ? '外观'
@@ -818,6 +834,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </section>
+
+                <StorageCacheSection onShowToast={onShowToast} />
               </div>
             )}
 
@@ -879,6 +897,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : cfg.model}
                           </span>
                           {cfg.is_default && <Star className="h-3 w-3 text-[var(--accent)] fill-current" />}
+                          {cfg.tier === 'fast' && (
+                            <span
+                              title="快模型（用于路由/追问/诊断）"
+                              style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--success)' }}
+                            >
+                              <Zap className="h-3 w-3" />
+                            </span>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -900,6 +926,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             onClick={() => void handleSetDefaultModel(editingConfig.id)}
                           />
                         )}
+                        <Button
+                          variant={editingConfig.tier === 'fast' ? 'primary' : 'secondary'}
+                          size="sm"
+                          icon={<Zap className="h-3.5 w-3.5" />}
+                          label={editingConfig.tier === 'fast' ? '取消快模型' : '设为快模型'}
+                          onClick={() => void handleToggleFastModel(editingConfig.id)}
+                        />
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1239,6 +1272,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </section>
+
+                <StorageCacheSection onShowToast={onShowToast} />
               </div>
             )}
           </div>

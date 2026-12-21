@@ -4,10 +4,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from langchain_openai import ChatOpenAI
 
 from backend import agent, worker
 from backend.api import app
+from backend.llm_client import NativeChatModel
 
 DESIGN = {
     "chip_type": "T_junction",
@@ -74,8 +74,10 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
 
     monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
     http = httpx.Client(transport=httpx.MockTransport(model_api))
-    monkeypatch.setattr(agent, "model", lambda: ChatOpenAI(model="qwen-plus", api_key="fixture",
-                        base_url="https://fixture.invalid/v1", http_client=http, max_retries=0))
+    monkeypatch.setattr(agent, "model", lambda **kwargs: NativeChatModel(
+        protocol="openai", model="qwen-plus", api_key="fixture",
+        base_url="https://fixture.invalid/v1", http_client=http, max_retries=0,
+    ))
     pid = project(client)
     run = send(client, f"/api/projects/{pid}/agent-runs", {"message": "生成 T 型芯片，测试 CAD"})
     assert worker.tick()

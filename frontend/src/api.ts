@@ -14,6 +14,8 @@ import {
   RunRecord,
   RunSnapshot,
   SimulationJobResponse,
+  StorageCleanupResult,
+  StorageStats,
   VersionRecord,
   PreviewData,
   PortInfo,
@@ -357,6 +359,7 @@ export interface RunSSEHandlers {
     eventId: number,
     meta?: { category?: string; analysis?: string | null }
   ) => void;
+  onAssistantDelta?: (delta: string, eventId: number) => void;
   onSnapshotRefresh?: (snapshot: RunSnapshot) => void;
   onConnectionError?: (err: unknown) => void;
 }
@@ -395,6 +398,12 @@ export function subscribeRunEvents(
           if (TERMINAL_STATUSES.has(status)) {
             terminalReached = true;
           }
+        }
+        break;
+      }
+      case 'assistant.delta': {
+        if (typeof payload.delta === 'string' && payload.delta) {
+          handlers.onAssistantDelta?.(payload.delta, id);
         }
         break;
       }
@@ -665,6 +674,12 @@ export async function setDefaultModelConfig(configId: string): Promise<ModelConf
   });
 }
 
+export async function toggleFastModelConfig(configId: string): Promise<ModelConfigPublic> {
+  return requestJson<ModelConfigPublic>(`/api/model-configs/${configId}/fast`, {
+    method: 'POST',
+  });
+}
+
 export async function deleteModelConfig(configId: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/api/model-configs/${configId}`, {
     method: 'DELETE',
@@ -790,6 +805,21 @@ export async function openArtifactLocally(
 ): Promise<{ opened: boolean; path?: string }> {
   return requestJson<{ opened: boolean; path?: string }>(
     `/api/artifacts/${artifactId}/open-local`,
+    { method: 'POST' }
+  );
+}
+
+/* ---------- v2.0 Local Storage Stats & Cache Cleanup ---------- */
+
+export async function fetchStorageStats(): Promise<StorageStats> {
+  return requestJson<StorageStats>('/api/storage/stats');
+}
+
+export async function cleanupStorageCache(
+  keepLatestJobs = 3
+): Promise<StorageCleanupResult> {
+  return requestJson<StorageCleanupResult>(
+    `/api/storage/cleanup?keep_latest_jobs=${encodeURIComponent(String(keepLatestJobs))}`,
     { method: 'POST' }
   );
 }

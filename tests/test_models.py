@@ -2,9 +2,8 @@ import json
 
 import httpx
 import pytest
-from langchain_core.messages import AIMessage
-
 from backend import agent, llm, worker
+from backend.llm_client import LLMResponse
 from backend.storage import db, init
 from test_flow import client, project, send
 
@@ -61,7 +60,7 @@ def test_submission_freezes_model_and_worker_uses_it(client, monkeypatch):
 
         def invoke(self, messages):
             used.append(llm.active_config.get())
-            return AIMessage(content="请提供通道宽度。")
+            return LLMResponse(content="请提供通道宽度。")
 
     monkeypatch.setattr(agent, "model", lambda: FakeModel())
     assert worker.tick()
@@ -150,7 +149,7 @@ def test_agent_run_model_override(client, monkeypatch):
 
         def invoke(self, messages):
             used.append(llm.active_config.get())
-            return AIMessage(content="请提供通道宽度。")
+            return LLMResponse(content="请提供通道宽度。")
 
     monkeypatch.setattr(agent, "model", lambda: FakeModel())
     assert worker.tick()
@@ -160,12 +159,12 @@ def test_agent_run_model_override(client, monkeypatch):
 def test_anthropic_protocol():
     from anthropic import Anthropic
     import httpx2
-    from langchain_core.messages import HumanMessage, SystemMessage
+    from backend.llm_client import LLMMessage
     calls = []
 
     def respond(request):
         calls.append(json.loads(request.content))
-        assert request.headers["authorization"] == "Bearer test"
+        assert request.headers.get("x-api-key") == "test" or request.headers.get("authorization") == "Bearer test"
         return httpx2.Response(200, json={"id": "test", "type": "message", "role": "assistant",
             "model": "test-model", "content": [{"type": "tool_use", "id": "tool-1", "name": "llm_probe",
                                                   "input": {"value": "ok"}}],
@@ -175,7 +174,7 @@ def test_anthropic_protocol():
     model = llm.create_model(config)
     model._client = Anthropic(api_key="test", http_client=httpx2.Client(transport=httpx2.MockTransport(respond)))
     result = model.bind_tools([llm_probe], tool_choice="llm_probe").invoke([
-        SystemMessage(content="Test"), HumanMessage(content="hello"),
+        LLMMessage(role="system", content="Test"), LLMMessage(role="user", content="hello"),
     ])
     assert result.tool_calls[0]["args"] == {"value": "ok"}
     assert calls[0]["system"] == "Test"
@@ -191,7 +190,7 @@ def test_connection_test_and_safe_error(client, monkeypatch):
             return self
 
         def invoke(self, messages):
-            return AIMessage(content="", tool_calls=[
+            return LLMResponse(content="", tool_calls=[
                 {"name": "connection_probe", "args": {"value": "ok"}, "id": "test"},
             ])
 

@@ -7,9 +7,9 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from filelock import FileLock
-from langchain_openai import ChatOpenAI
 from pydantic import Field, SecretStr, model_validator
 
+from backend.llm_client import NativeChatModel
 from backend.schema import Strict
 from backend.storage import db, encode, now, root, uid
 
@@ -94,8 +94,9 @@ def public_config(row):
     config = decrypt(row["config"])
     has_key = bool(config.pop("api_key", ""))
     config.setdefault("available_models", [])
+    tier = row["tier"] if "tier" in row.keys() and row["tier"] else "main"
     return config | {"id": row["id"], "is_default": bool(row["is_default"]),
-                     "has_api_key": has_key, "created_at": row["created_at"]}
+                     "tier": tier, "has_api_key": has_key, "created_at": row["created_at"]}
 
 
 def environment_config():
@@ -143,14 +144,24 @@ def selected_config_summary(conn, owner):
     return None
 
 
+def selected_fast_config(conn, owner):
+    row = conn.execute(
+        "SELECT * FROM model_configs WHERE owner=? AND tier='fast' ORDER BY created_at DESC LIMIT 1",
+        (owner,),
+    ).fetchone()
+    return decrypt(row["config"]) if row else None
+
+
 active_config = ContextVar("flowchip_model_config", default=None)
+active_fast_config = ContextVar("flowchip_fast_model_config", default=None)
 active_session = ContextVar("flowchip_model_session", default=None)
 active_usage_context = ContextVar("flowchip_usage_context", default=None)
 
 
 @contextmanager
-def use_config(config, session_id=None, *, owner=None, project_id=None, run_id=None):
+def use_config(config, session_id=None, *, owner=None, project_id=None, run_id=None, fast_config=None):
     token = active_config.set(config)
+    fast_token = active_fast_config.set(fast_config)
     session_token = active_session.set(session_id)
     usage_token = active_usage_context.set(
         {"owner": owner, "project_id": project_id, "run_id": run_id}
@@ -161,6 +172,7 @@ def use_config(config, session_id=None, *, owner=None, project_id=None, run_id=N
         yield
     finally:
         active_config.reset(token)
+        active_fast_config.reset(fast_token)
         active_session.reset(session_token)
         active_usage_context.reset(usage_token)
 
@@ -266,28 +278,36 @@ def provider_headers(config):
     return {}
 
 
-def create_model(config=None):
+def create_model(config=None, *, tier: str = "main"):
+    if config is None and tier == "fast":
+        config = active_fast_config.get()
     config = config or active_config.get() or environment_config()
     if not config:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
     provider_info = PROVIDERS.get(config["provider"])
     if not provider_info:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
-    options = {key: config[key] for key in ("model", "base_url", "timeout", "max_retries", "max_tokens")}
+    model_name = config["model"]
+    if tier == "fast":
+        fast_override = (os.getenv("FLOWCHIP_FAST_LLM_MODEL") or "").strip()
+        if fast_override:
+            model_name = fast_override
     min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
     min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "4096")
-    options["timeout"] = max(float(options.get("timeout") or 0), min_timeout)
-    options["max_tokens"] = max(int(options.get("max_tokens") or 0), min_max_tokens)
-    options["api_key"] = config["api_key"] or "ollama"
-    if config.get("temperature") is not None:
-        options["temperature"] = config["temperature"]
+    timeout = max(float(config.get("timeout") or 0), min_timeout)
+    max_tokens = max(int(config.get("max_tokens") or 0), min_max_tokens)
     headers = provider_headers(config)
-    if headers:
-        options["default_headers"] = headers
-    if provider_info[1] == "anthropic":
-        from langchain_anthropic import ChatAnthropic
-        return ChatAnthropic(**options)
-    return ChatOpenAI(**options)
+    return NativeChatModel(
+        protocol=provider_info[1],
+        model=model_name,
+        api_key=config["api_key"] or "ollama",
+        base_url=config.get("base_url"),
+        timeout=timeout,
+        max_retries=int(config.get("max_retries") if config.get("max_retries") is not None else 1),
+        max_tokens=max_tokens,
+        temperature=config.get("temperature"),
+        default_headers=headers or None,
+    )
 
 
 def error_code(exc):

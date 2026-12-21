@@ -10,7 +10,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 ROOT = Path(SPECPATH).resolve()
 
 datas = []
-for pkg in ("certifi", "ezdxf", "shapely"):
+for pkg in ("certifi", "ezdxf", "shapely", "webview", "pythonnet", "clr_loader"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -20,9 +20,9 @@ frontend_dist = ROOT / "frontend" / "dist"
 if frontend_dist.is_dir():
     datas.append((str(frontend_dist), "frontend_dist"))
 
-freecad_script = ROOT / "engineering" / "freecad_export.py"
+freecad_script = ROOT / "engineering" / "cad" / "freecad_export.py"
 if freecad_script.is_file():
-    datas.append((str(freecad_script), "engineering"))
+    datas.append((str(freecad_script), "engineering/cad"))
 
 hiddenimports = [
     "uvicorn.logging",
@@ -37,21 +37,18 @@ hiddenimports = [
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "backend.api",
+    "backend.auth",
     "backend.worker",
     "backend.agent",
     "backend.llm",
-    "backend.model_api",
-    "backend.compute_api",
+    "backend.llm_client",
     "backend.storage",
     "backend.schema",
-    "engineering.server",
     "engineering.cad",
-    "engineering.comsol_client",
-    "engineering.comsol_solver",
-    "engineering.comsol_mcp",
+    "engineering.comsol",
 ]
 
-for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "langchain_openai", "langchain_anthropic", "langgraph"):
+for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "webview", "backend.agents", "backend.storage", "backend.routers", "engineering.cad", "engineering.comsol"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:
@@ -66,7 +63,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "tkinter"],
+    excludes=["pytest", "tkinter", "langchain", "langchain_core", "langchain_openai", "langchain_anthropic", "langgraph", "langsmith"],
     noarchive=False,
     optimize=0,
 )
@@ -85,7 +82,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

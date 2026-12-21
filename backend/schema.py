@@ -450,6 +450,8 @@ class Geometry(Strict):
     branch_angle_deg: float | None = Field(default=None, ge=30, le=150, allow_inf_nan=False)
     elements: list[BlockElement] | None = Field(default=None, min_length=1, max_length=120)
     pattern: BlocksPattern | None = None
+    script_code: str | None = Field(default=None, min_length=10, max_length=40_000)
+    script_summary: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def normalize_fillet(self):
@@ -485,13 +487,21 @@ class Simulation(Strict):
 
 
 class Design(Strict):
-    chip_type: Literal["straight", "T_junction", "Y_junction", "modular", "blocks"]
+    chip_type: Literal["straight", "T_junction", "Y_junction", "modular", "blocks", "script"]
     geometry: Geometry
     simulation: Simulation | None = None
 
     @model_validator(mode="after")
     def check_topology(self):
         g = self.geometry
+        if self.chip_type != "script" and g.script_code is not None:
+            raise ValueError("script_code is only supported when chip_type='script'")
+        if self.chip_type == "script":
+            if not g.script_code or not g.script_code.strip():
+                raise ValueError("script design requires non-empty geometry.script_code")
+            if g.elements is not None or g.segments is not None:
+                raise ValueError("script design uses geometry.script_code rather than elements/segments")
+            return self
         if self.chip_type != "blocks" and (g.elements is not None or g.pattern is not None):
             raise ValueError("elements and pattern are only supported when chip_type='blocks'")
 

@@ -30,7 +30,7 @@ if ($Cores -gt 0) {
     $env:FLOWCHIP_COMSOL_CORES = "$Cores"
 }
 
-$argsList = @("-m", "engineering.comsol_mcp", "--transport", "http", "--host", $HostAddr, "--port", "$Port")
+$argsList = @("-m", "engineering.comsol.mcp_server", "--transport", "http", "--host", $HostAddr, "--port", "$Port")
 if ($Token) {
     $argsList += @("--token", $Token)
 }

@@ -12,8 +12,8 @@ from backend import worker
 from backend.api import app
 from backend.schema import Design
 from engineering.cad import generate
-from engineering.comsol_mcp import create_http_app
-from engineering.comsol_solver import (
+from engineering.comsol.mcp_server import create_http_app
+from engineering.comsol.solver import (
     DEFAULT_TEMPLATE_VERSION,
     REQUIRED_RESULT_FILES,
     generate_java_source,
@@ -208,8 +208,8 @@ def test_remote_compute_relay_end_to_end(tmp_path, monkeypatch):
 
 def test_build_sim_field_3d_and_optional_artifact(tmp_path):
     import base64
-    from engineering.comsol_client import write_artifacts_b64
-    from engineering.comsol_solver import build_sim_field_3d
+    from engineering.comsol.client import write_artifacts_b64
+    from engineering.comsol.solver import build_sim_field_3d
 
     (tmp_path / "field_raw.txt").write_text(
         """% Model: FlowChip

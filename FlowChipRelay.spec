@@ -6,7 +6,7 @@ datas += collect_data_files('certifi')
 
 
 a = Analysis(
-    ['engineering/comsol_relay.py'],
+    ['engineering/comsol/relay.py'],
     pathex=['.'],
     binaries=[],
     datas=datas,

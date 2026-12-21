@@ -32,7 +32,7 @@ if ($Cores -gt 0) {
     $env:FLOWCHIP_COMSOL_CORES = "$Cores"
 }
 
-$argsList = @("-m", "engineering.comsol_relay", "--server", $Server, "--token", $Token)
+$argsList = @("-m", "engineering.comsol.relay", "--server", $Server, "--token", $Token)
 if ($NodeId) {
     $argsList += @("--node-id", $NodeId)
 }

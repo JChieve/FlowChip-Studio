@@ -1,4 +1,4 @@
-export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular' | 'blocks';
+export type ChipType = 'straight' | 'T_junction' | 'Y_junction' | 'modular' | 'blocks' | 'script';
 
 export interface ModularSegment {
   type?: 'straight' | 'taper' | 'serpentine' | 'side_inlet' | 'arc' | string;
@@ -215,6 +215,22 @@ export interface Geometry {
   segments?: ModularSegment[] | null;
   elements?: BlockElement[] | null;
   pattern?: BlocksPattern | null;
+  script_code?: string | null;
+  script_summary?: string | null;
+}
+
+export interface StorageStats {
+  data_dir: string;
+  db_size_mb: number;
+  jobs_size_mb: number;
+  heavy_cache_mb: number;
+  heavy_file_count: number;
+  job_count: number;
+}
+
+export interface StorageCleanupResult {
+  removed_files: number;
+  freed_mb: number;
 }
 
 export interface Simulation {
@@ -454,6 +470,7 @@ export interface ModelConfigPublic {
   timeout: number;
   max_retries: number;
   is_default: boolean;
+  tier?: 'main' | 'fast';
   has_api_key: boolean;
   created_at: string;
 }

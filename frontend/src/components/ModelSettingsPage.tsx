@@ -30,6 +30,7 @@ import {
   fetchModelConfigModels,
   setDefaultModelConfig,
   testModelConfig,
+  toggleFastModelConfig,
   updateModelConfig,
 } from '../api';
 import {
@@ -393,6 +394,21 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
     }
   };
 
+  const handleToggleFast = async (configId: string) => {
+    try {
+      const updated = await toggleFastModelConfig(configId);
+      await onRefresh();
+      onShowToast(
+        updated.tier === 'fast'
+          ? `已将「${updated.name}」设为快模型（路由/追问/诊断加速）`
+          : `已取消「${updated.name}」的快模型标记`
+      );
+    } catch (err) {
+      const msg = err instanceof ApiError ? formatBackendError(err.detail) : String(err);
+      onShowToast(`设置快模型失败: ${msg}`);
+    }
+  };
+
   const handleDelete = async (config: ModelConfigPublic) => {
     try {
       await deleteModelConfig(config.id);
@@ -586,6 +602,7 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                           <div className="dir-item-title">
                             <span>{cfg.name}</span>
                             {cfg.is_default && <span className="dir-pill-default">默认</span>}
+                            {cfg.tier === 'fast' && <span className="dir-pill-default">快模型</span>}
                           </div>
                           <div className="dir-item-sub mono">{cfg.model}</div>
                         </div>
@@ -679,6 +696,12 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                         label="当前默认"
                       />
                     )}
+                    {editingConfig?.tier === 'fast' && (
+                      <Badge
+                        variant="info"
+                        label="快模型 (Fast)"
+                      />
+                    )}
                   </div>
                   <div className="inspector-endpoint mono">
                     {cleanBaseUrl ? `POST ${cleanBaseUrl}${endpointSuffix}` : '请填写 API Base URL'}
@@ -694,6 +717,14 @@ export const ModelSettingsPage: React.FC<ModelSettingsPageProps> = ({
                     icon={<Star className="h-3.5 w-3.5" />}
                     label="设为默认"
                     onClick={() => void handleSetDefault(editingConfig.id)}
+                  />
+                )}
+                {editingConfig && (
+                  <Button
+                    variant={editingConfig.tier === 'fast' ? 'primary' : 'secondary'}
+                    size="sm"
+                    label={editingConfig.tier === 'fast' ? '取消快模型' : '设为快模型'}
+                    onClick={() => void handleToggleFast(editingConfig.id)}
                   />
                 )}
                 {editingConfig && (
