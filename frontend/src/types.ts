@@ -562,6 +562,7 @@ export type ModelTestResult =
   | {
       ok: false;
       error: string;
+      detail?: string;
     };
 
 export interface ModelDiscoveryResult {

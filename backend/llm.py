@@ -51,6 +51,8 @@ class ModelConfig(Strict):
         if self.provider not in PROVIDERS:
             raise ValueError("Unsupported provider")
         base = (self.base_url or PROVIDERS[self.provider][2] or "").strip().rstrip("/")
+        if base.endswith("/chat/completions"):
+            base = base[:-len("/chat/completions")].rstrip("/")
         if PROVIDERS[self.provider][1] == "anthropic" and base.endswith("/v1"):
             base = base[:-3].rstrip("/")
         self.base_url = base
@@ -288,6 +290,8 @@ def create_model(config=None, *, tier: str = "main"):
     if not provider_info:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
     model_name = config["model"]
+    if config["provider"] == "gemini" and isinstance(model_name, str) and model_name.startswith("models/"):
+        model_name = model_name[len("models/"):]
     if tier == "fast":
         fast_override = (os.getenv("FLOWCHIP_FAST_LLM_MODEL") or "").strip()
         if fast_override:

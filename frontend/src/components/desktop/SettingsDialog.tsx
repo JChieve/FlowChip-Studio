@@ -43,6 +43,21 @@ import { StorageCacheSection } from '../StorageCacheSection';
 
 export type DesktopSettingsTab = 'providers' | 'agents' | 'engine' | 'appearance';
 
+const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
+  openai: 'gpt-4o',
+  anthropic: 'claude-3-5-sonnet-latest',
+  gemini: 'gemini-2.5-flash',
+  qwen: 'qwen-plus',
+  deepseek: 'deepseek-chat',
+  moonshot: 'moonshot-v1-8k',
+  glm: 'glm-4-plus',
+  doubao: 'doubao-pro-32k',
+  siliconflow: 'deepseek-ai/DeepSeek-V3',
+  openrouter: 'openai/gpt-4o-mini',
+  opencode_go: 'deepseek-chat',
+  ollama: 'qwen2.5:14b',
+};
+
 const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
   { id: 'openai', name: 'OpenAI', protocol: 'openai', base_url: 'https://api.openai.com/v1' },
   { id: 'anthropic', name: 'Anthropic Claude', protocol: 'anthropic', base_url: 'https://api.anthropic.com' },
@@ -114,6 +129,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 }) => {
   const providerList = providers.length > 0 ? providers : FALLBACK_PROVIDERS;
   const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
+  const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [name, setName] = useState('DeepSeek');
   const [provider, setProvider] = useState('deepseek');
   const [model, setModel] = useState('deepseek-chat');
@@ -137,16 +153,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   useEffect(() => {
     if (modelConfigs.length > 0 && editingId && !modelConfigs.some((c) => c.id === editingId)) {
+      setIsCreatingNew(false);
       setEditingId(modelConfigs[0].id);
-    } else if (modelConfigs.length > 0 && editingId === null && isOpen) {
+    } else if (modelConfigs.length > 0 && editingId === null && !isCreatingNew && isOpen) {
       setEditingId(modelConfigs[0].id);
     }
-  }, [modelConfigs, editingId, isOpen]);
+  }, [modelConfigs, editingId, isCreatingNew, isOpen]);
 
   useEffect(() => {
     setServerInput(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
     setTokenInput(authToken);
   }, [apiBaseUrl, authToken, isOpen]);
+
+  const editingConfigId = editingConfig?.id ?? null;
 
   useEffect(() => {
     if (!editingConfig) return;
@@ -157,7 +176,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setApiKey('');
     setFormError(null);
     setTestResult(null);
-  }, [editingConfig]);
+  }, [editingConfigId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -171,6 +190,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   if (!isOpen) return null;
 
   const startNewConfig = () => {
+    setIsCreatingNew(true);
     setEditingId(null);
     setProvider('deepseek');
     setName('DeepSeek');
@@ -219,6 +239,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       const saved = editingId
         ? await updateModelConfig(editingId, payload)
         : await createModelConfig(payload);
+      setIsCreatingNew(false);
       setEditingId(saved.id);
       setApiKey('');
       await onRefreshModels();
@@ -455,7 +476,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         <button
                           key={cfg.id}
                           type="button"
-                          onClick={() => setEditingId(cfg.id)}
+                          onClick={() => {
+                            setIsCreatingNew(false);
+                            setEditingId(cfg.id);
+                          }}
                           className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-md border px-2.5 py-2 text-left transition-colors ${
                             active
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
@@ -516,12 +540,22 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <select
                       value={provider}
                       onChange={(e) => {
+                        const prevPid = provider;
                         const pid = e.target.value;
                         setProvider(pid);
+                        const prevInfo = providerList.find((p) => p.id === prevPid);
                         const info = providerList.find((p) => p.id === pid);
-                        if (info && !editingId) {
-                          setName(info.name);
+                        if (info) {
                           setBaseUrl(info.base_url || '');
+                          if (!editingId || !name.trim() || name === prevInfo?.name) {
+                            setName(info.name);
+                          }
+                          if (
+                            DEFAULT_MODEL_BY_PROVIDER[pid] &&
+                            (!editingId || !model.trim() || model === DEFAULT_MODEL_BY_PROVIDER[prevPid])
+                          ) {
+                            setModel(DEFAULT_MODEL_BY_PROVIDER[pid]);
+                          }
                         }
                       }}
                       className="fc-select w-full"
@@ -535,22 +569,24 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   </label>
 
                   <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-2)]">连接名称</span>
+                    <span className="text-[11px] text-[var(--text-2)]">连接名称（自定义备注）</span>
                     <input
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
+                      placeholder="例如：DeepSeek 官方 / 我的中转站"
                       className="fc-input w-full"
                     />
                   </label>
                 </div>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-2)]">API Base URL</span>
+                  <span className="text-[11px] text-[var(--text-2)]">API Base URL（中转站一般以 /v1 结尾）</span>
                   <input
                     type="text"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.deepseek.com 或 https://中转站域名/v1"
                     className="fc-input mono w-full"
                   />
                 </label>
@@ -637,7 +673,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   >
                     {testResult.ok
                       ? `连通测试通过 (${testResult.model} · ${testResult.latency_ms}ms)`
-                      : `测试失败：${testResult.error}`}
+                      : `测试失败：${testResult.error}${testResult.detail ? ` — ${testResult.detail}` : ''}`}
                   </div>
                 )}
 

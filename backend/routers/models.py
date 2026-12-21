@@ -1,4 +1,5 @@
 """Authenticated per-owner model connection management."""
+import logging
 import time
 
 import httpx
@@ -8,6 +9,15 @@ from backend import llm
 from backend.llm_client import LLMMessage
 from backend.schema import ID
 from backend.storage import db, now, uid
+
+LOG = logging.getLogger("flowchip.models")
+
+
+def _safe_error_detail(exc: Exception, api_key: str) -> str:
+    msg = str(exc).strip().replace("\n", " ")
+    if api_key and len(api_key) >= 6:
+        msg = msg.replace(api_key, "***")
+    return msg[:240]
 
 
 def owned(conn, config_id, identity):
@@ -102,9 +112,19 @@ def register_routes(app, owner):
         with db() as conn:
             config = llm.decrypt(owned(conn, config_id, identity)["config"])
         started = time.monotonic()
+        probe_msg = [LLMMessage(role="user", content="Call connection_probe with value 'ok'.")]
         try:
-            model = llm.create_model(config).bind_tools([connection_probe], tool_choice="connection_probe")
-            response = model.invoke([LLMMessage(role="user", content="Call connection_probe with value 'ok'.")])
+            base_model = llm.create_model(config)
+            try:
+                response = base_model.bind_tools([connection_probe], tool_choice="connection_probe").invoke(probe_msg)
+            except Exception as first_exc:
+                status = getattr(first_exc, "status_code", None)
+                if status is None and getattr(first_exc, "response", None) is not None:
+                    status = getattr(first_exc.response, "status_code", None)
+                if status in {400, 422}:
+                    response = base_model.bind_tools([connection_probe], tool_choice="auto").invoke(probe_msg)
+                else:
+                    raise
             valid = any(call["name"] == "connection_probe" and call["args"] == {"value": "ok"}
                         for call in response.tool_calls)
             if not valid:
@@ -112,7 +132,11 @@ def register_routes(app, owner):
             return {"ok": True, "model": config["model"], "tool_calling": True,
                     "latency_ms": round((time.monotonic() - started) * 1000)}
         except Exception as exc:
-            return {"ok": False, "error": llm.error_code(exc)}
+            code = llm.error_code(exc)
+            detail = _safe_error_detail(exc, config.get("api_key", ""))
+            LOG.warning("Model test failed provider=%s model=%s code=%s detail=%s",
+                        config.get("provider"), config.get("model"), code, detail)
+            return {"ok": False, "error": code, "detail": detail}
 
     @app.get("/api/model-configs/{config_id}/models")
     def models(config_id: ID, identity: str = Depends(owner)):
@@ -136,8 +160,10 @@ def register_routes(app, owner):
             if raw_items is None and isinstance(data, dict):
                 raw_items = data.get("models", [])
             items = raw_items if isinstance(raw_items, list) else []
+            strip_prefix = config["provider"] == "gemini"
             model_ids = list(dict.fromkeys(
-                item["id"].strip() for item in items
+                (item["id"].strip()[len("models/"):] if strip_prefix and item["id"].strip().startswith("models/") else item["id"].strip())
+                for item in items
                 if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
             ))
             with db(write=True) as conn:
