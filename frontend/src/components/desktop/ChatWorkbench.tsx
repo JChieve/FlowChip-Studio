@@ -1,0 +1,890 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowUp,
+  Box,
+  Check,
+  CheckCircle2,
+  Loader2,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Square,
+  Waves,
+} from 'lucide-react';
+import type {
+  AgentMode,
+  AgentModels,
+  AgentRole,
+  Design,
+  ModelConfigPublic,
+  RunSnapshot,
+  RunStatus,
+  SimulationJobResponse,
+  SimulationMetrics,
+  ToolProgressItem,
+} from '../../types';
+import type { AgentBoardEntry } from '../../hooks/useAgentBoard';
+import { ClarificationCard, parseClarification } from '../../ClarificationCard';
+import { AgentModePicker } from '../AgentModePicker';
+import { AgentRunCard } from '../AgentRunCard';
+import { MarkdownMessage } from '../MarkdownMessage';
+import { ModelPicker } from './ModelPicker';
+import { designToParamRows } from '../../utils/designHelpers';
+import type { StandardChipTemplate } from '../../presets/standardChips';
+
+export interface ProjectRunItem {
+  id: string;
+  message: string;
+  answer: string | null;
+  status: string;
+  version_id?: string | null;
+  created_at: string;
+}
+
+export interface ChatWorkbenchProps {
+  projectId: string | null;
+  projectRuns: ProjectRunItem[];
+  liveRun: RunSnapshot | null;
+  liveRunDesign: Design | null;
+  liveJob: SimulationJobResponse | null;
+  liveTools: ToolProgressItem[];
+  liveUserMessage: string;
+  formDesign: Design;
+  actionBusy: boolean;
+  cancelling: boolean;
+  simConverged: boolean;
+  liveMetrics?: SimulationMetrics;
+  draftText: string;
+  onDraftChange: (text: string) => void;
+  onSendPrompt: (text: string) => Promise<boolean | void> | boolean | void;
+  onCancelRun: () => Promise<void> | void;
+  onLiveDecision: (decision: 'approve' | 'reject') => void;
+  onEditParams: () => void;
+  modelConfigs: ModelConfigPublic[];
+  selectedModelConfigId: string | null;
+  onSelectModelConfig: (id: string | null) => void;
+  onOpenModelSettings: () => void;
+  supportsMultiAgent: boolean;
+  availableAgentModes: AgentMode[];
+  agentMode: AgentMode;
+  onSelectAgentMode: (mode: AgentMode) => void;
+  agentModels: AgentModels;
+  invalidAgentRoles: AgentRole[];
+  onOpenRoleSettings: () => void;
+  capabilitiesError: string | null;
+  onRetryCapabilities: () => void;
+  sseNotice?: { tone: 'reconnecting' | 'error'; message: string } | null;
+  loadedTemplate?: StandardChipTemplate | null;
+  onSubmitTemplateDesign?: () => void;
+  getAgentBoardEntry: (runId: string) => AgentBoardEntry | null;
+  onLoadAgentBoard: (runId: string, opts?: { force?: boolean; runStatus?: RunStatus }) => void;
+}
+
+const STARTER_PROMPTS = [
+  {
+    title: 'T 型液滴芯片',
+    tag: 'T_junction',
+    prompt: '设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm',
+  },
+  {
+    title: 'Y 型微流控混合器',
+    tag: 'Y_junction',
+    prompt: '设计一个 Y 型微流控混合器，双入口宽 80 μm，出口宽 120 μm，通道高度 50 μm，配置 2D 层流仿真，双入口流量 2 μL/min',
+  },
+  {
+    title: '蛇形模块化混合道',
+    tag: 'modular',
+    prompt: '设计一个模块化芯片：直通道入口接 4 周期蛇形混合通道，通道宽 100 μm，高度 50 μm',
+  },
+];
+
+export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
+  projectId,
+  projectRuns,
+  liveRun,
+  liveRunDesign,
+  liveJob,
+  liveTools,
+  liveUserMessage,
+  formDesign,
+  actionBusy,
+  cancelling,
+  simConverged,
+  liveMetrics,
+  draftText,
+  onDraftChange,
+  onSendPrompt,
+  onCancelRun,
+  onLiveDecision,
+  onEditParams,
+  modelConfigs,
+  selectedModelConfigId,
+  onSelectModelConfig,
+  onOpenModelSettings,
+  supportsMultiAgent,
+  availableAgentModes,
+  agentMode,
+  onSelectAgentMode,
+  agentModels,
+  invalidAgentRoles,
+  onOpenRoleSettings,
+  capabilitiesError,
+  onRetryCapabilities,
+  sseNotice,
+  loadedTemplate = null,
+  onSubmitTemplateDesign,
+  getAgentBoardEntry,
+  onLoadAgentBoard,
+}) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const lastAutoScrollRunIdRef = useRef<string | null>(null);
+
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [liveExpandedByRunId, setLiveExpandedByRunId] = useState<Record<string, boolean>>({});
+  const [historyExpandedByRunId, setHistoryExpandedByRunId] = useState<Record<string, boolean>>({});
+  const prevLiveStatusRef = useRef<{ runId: string | null; status: RunStatus | null }>({
+    runId: null,
+    status: null,
+  });
+
+  useEffect(() => {
+    setHistoryExpandedByRunId({});
+    setShowAllHistory(false);
+    isNearBottomRef.current = true;
+  }, [projectId]);
+
+  useEffect(() => {
+    const runId = liveRun?.id ?? null;
+    const status = liveRun?.status ?? null;
+    const prev = prevLiveStatusRef.current;
+    if (
+      runId &&
+      status === 'awaiting_confirmation' &&
+      (prev.runId !== runId || prev.status !== 'awaiting_confirmation')
+    ) {
+      setLiveExpandedByRunId((map) => ({ ...map, [runId]: false }));
+    }
+    prevLiveStatusRef.current = { runId, status };
+  }, [liveRun?.id, liveRun?.status]);
+
+  const isRunning = Boolean(
+    actionBusy ||
+      (liveRun &&
+        (liveRun.status === 'queued' ||
+          liveRun.status === 'parsing' ||
+          liveRun.status === 'engineering'))
+  );
+
+  const canCancel = Boolean(
+    liveRun &&
+      !cancelling &&
+      (liveRun.status === 'queued' ||
+        liveRun.status === 'parsing' ||
+        liveRun.status === 'engineering')
+  );
+
+  const isLiveRunExpanded = useCallback(
+    (runId: string) => {
+      if (Object.prototype.hasOwnProperty.call(liveExpandedByRunId, runId)) {
+        return Boolean(liveExpandedByRunId[runId]);
+      }
+      return Boolean(
+        liveRun &&
+          liveRun.id === runId &&
+          (liveRun.status === 'queued' || liveRun.status === 'parsing')
+      );
+    },
+    [liveExpandedByRunId, liveRun]
+  );
+
+  const toggleLiveRunExpanded = useCallback(
+    (runId: string) => {
+      setLiveExpandedByRunId((prev) => {
+        const cur = Object.prototype.hasOwnProperty.call(prev, runId)
+          ? Boolean(prev[runId])
+          : Boolean(
+              liveRun &&
+                liveRun.id === runId &&
+                (liveRun.status === 'queued' || liveRun.status === 'parsing')
+            );
+        return { ...prev, [runId]: !cur };
+      });
+    },
+    [liveRun]
+  );
+
+  const toggleHistoryExpanded = useCallback(
+    (runId: string, runStatus?: RunStatus) => {
+      const next = !historyExpandedByRunId[runId];
+      setHistoryExpandedByRunId((prev) => ({ ...prev, [runId]: next }));
+      if (next) {
+        onLoadAgentBoard(runId, { force: false, runStatus });
+      }
+    },
+    [historyExpandedByRunId, onLoadAgentBoard]
+  );
+
+  // Auto-resize composer textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [draftText]);
+
+  // Build ordered timeline (historical runs + active liveRun)
+  const { timeline, hiddenHistoryCount } = useMemo(() => {
+    const allHistory = projectRuns.filter((r) => !liveRun || r.id !== liveRun.id);
+    const limit = showAllHistory ? allHistory.length : 12;
+    const visible = allHistory.slice(0, limit).reverse();
+    return {
+      timeline: visible,
+      hiddenHistoryCount: Math.max(0, allHistory.length - visible.length),
+    };
+  }, [projectRuns, liveRun, showAllHistory]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  // Auto-scroll to bottom on new activity only when user is near bottom or a new live run starts
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const isNewLiveRun = Boolean(liveRun?.id && liveRun.id !== lastAutoScrollRunIdRef.current);
+    if (liveRun?.id) {
+      lastAutoScrollRunIdRef.current = liveRun.id;
+    }
+    if (isNewLiveRun || isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [timeline.length, liveRun?.id, liveRun?.status, liveRun?.answer, liveTools.length, liveJob?.state]);
+
+  const activeUserText = useMemo(() => {
+    if (!liveRun) return liveUserMessage;
+    return (
+      projectRuns.find((r) => r.id === liveRun.id)?.message ||
+      liveUserMessage ||
+      '参数化建模请求'
+    );
+  }, [liveRun, projectRuns, liveUserMessage]);
+
+  const parsedLiveReply = useMemo(() => {
+    if (!liveRun) return { cleanText: '', questions: null };
+    const raw =
+      liveRun.answer ||
+      (liveRun.status === 'queued' || liveRun.status === 'parsing'
+        ? liveRun.agentProgress || '正在分析设计需求并校验微流控约束…'
+        : liveRun.status === 'cancelled'
+        ? '已停止当前任务。'
+        : liveRun.status === 'rejected'
+        ? '该方案已拒绝，可修改需求后重新发送。'
+        : liveRun.pending
+        ? '已生成候选设计参数，请核对后确认：'
+        : '正在同步状态…');
+    return parseClarification(raw);
+  }, [liveRun]);
+
+  const handleSubmit = () => {
+    const clean = draftText.trim();
+    if (!clean || isRunning) return;
+    onDraftChange('');
+    void onSendPrompt(clean);
+  };
+
+  const isEmpty =
+    timeline.length === 0 && !liveRun && !(liveUserMessage && actionBusy) && !loadedTemplate;
+  const cardDesign = liveRun?.pending?.parameters || liveRunDesign || formDesign;
+  const isCancelled = Boolean(
+    liveRun && (liveRun.status === 'cancelled' || liveRun.error === 'USER_CANCELLED')
+  );
+  const isJobFailed = Boolean(
+    liveRun && ((liveRun.error && !isCancelled) || liveJob?.state === 'failed')
+  );
+
+  return (
+    <section className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+      {/* Message Stream */}
+      <div ref={scrollRef} onScroll={handleScroll} className="fc-scroll flex-1 px-4 py-4">
+        {isEmpty ? (
+          <div className="mx-auto flex h-full max-w-[600px] flex-col items-center justify-center text-center">
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--accent-text)]">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <h2 className="m-0 text-[16px] font-semibold text-[var(--text)]">
+              新建微流控芯片设计
+            </h2>
+            <p className="mt-1.5 mb-5 max-w-[420px] text-[12.5px] leading-relaxed text-[var(--text-2)]">
+              描述流道拓扑、通道尺寸或层流仿真目标，多 Agent 协作生成 CAD 几何并进入人工确认。
+            </p>
+            <div className="grid w-full grid-cols-1 gap-2 text-left sm:grid-cols-3">
+              {STARTER_PROMPTS.map((item) => (
+                <button
+                  key={item.title}
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => void onSendPrompt(item.prompt)}
+                  className="flex cursor-pointer flex-col gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-left transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-medium text-[var(--text)]">{item.title}</span>
+                    <span className="mono rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)]">
+                      {item.tag}
+                    </span>
+                  </div>
+                  <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-2)]">
+                    {item.prompt}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
+            {/* Loaded Template Opening Assistant Inquiry */}
+            {loadedTemplate && (
+              <div className="flex flex-col gap-2.5 pl-1">
+                <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--surface)] p-3.5 shadow-[var(--shadow-sm)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                        <Sparkles className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="text-[12.5px] font-semibold text-[var(--text)]">
+                        已新建对话并载入模板：{loadedTemplate.name}
+                      </span>
+                    </div>
+                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--accent-text)]">
+                      {loadedTemplate.tag}
+                    </span>
+                  </div>
+
+                  <p className="mt-2 mb-0 text-[12.5px] leading-relaxed text-[var(--text-2)]">
+                    {loadedTemplate.desc}。右侧已同步展示 2D/3D 预览，
+                    <strong className="font-medium text-[var(--text)]">
+                      请问你希望在这个模板基础上怎么修改？
+                    </strong>
+                    （可直接告诉我尺寸、通道数、圆角或仿真需求）
+                  </p>
+
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {loadedTemplate.specs.map((spec) => (
+                      <span
+                        key={spec}
+                        className="mono rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)]"
+                      >
+                        {spec}
+                      </span>
+                    ))}
+                  </div>
+
+                  {timeline.length === 0 && !liveRun && !(liveUserMessage && actionBusy) && (
+                    <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2.5">
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => {
+                          onDraftChange('在当前模板基础上，把通道高度改成 100 μm，并');
+                          textareaRef.current?.focus();
+                        }}
+                        className="fc-btn fc-btn-secondary h-7 px-2.5 text-[11.5px]"
+                      >
+                        修改通道尺寸…
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          void onSendPrompt('在当前模板基础上，给通道交汇处和腔室四角加上平滑圆角过渡，其余尺寸不变。')
+                        }
+                        className="fc-btn fc-btn-secondary h-7 px-2.5 text-[11.5px]"
+                      >
+                        加平滑圆角过渡
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          void onSendPrompt('保持当前模板几何不变，配置常温水 2D 层流仿真，每个入口流量设为 10 μL/min，出口常压。')
+                        }
+                        className="fc-btn fc-btn-secondary h-7 px-2.5 text-[11.5px]"
+                      >
+                        配置常温水层流仿真
+                      </button>
+                      {onSubmitTemplateDesign && (
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={onSubmitTemplateDesign}
+                          className="fc-btn fc-btn-primary h-7 px-2.5 text-[11.5px]"
+                        >
+                          暂不修改，直接生成 CAD
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Historical Runs */}
+            {hiddenHistoryCount > 0 && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllHistory(true)}
+                  className="fc-btn fc-btn-secondary h-7 px-3 text-[11.5px]"
+                >
+                  显示更早的 {hiddenHistoryCount} 条历史记录
+                </button>
+              </div>
+            )}
+            {timeline.map((run) => {
+              const isManual =
+                run.message.startsWith('参数化建模') ||
+                run.message.startsWith('手动提交设计参数') ||
+                run.message.startsWith('COMSOL ');
+              const boardEntry = supportsMultiAgent ? getAgentBoardEntry(run.id) : null;
+              const cleanAnswer = run.answer ? parseClarification(run.answer).cleanText : null;
+              const fallbackStatusText = !cleanAnswer
+                ? run.status === 'cancelled'
+                  ? '已停止当前任务。'
+                  : run.status === 'rejected'
+                  ? '该参数方案已拒绝。'
+                  : run.status === 'failed'
+                  ? '该轮任务执行异常结束，可展开协作记录查看详情。'
+                  : run.status === 'awaiting_confirmation'
+                  ? '该轮参数方案未确认。'
+                  : null
+                : null;
+              const showHistoryCard =
+                supportsMultiAgent && (!isManual || (boardEntry?.board?.tasks.length ?? 0) > 0);
+
+              return (
+                <div key={run.id} className="flex flex-col gap-2.5">
+                  <div className="flex justify-end">
+                    <div className="selectable max-w-[85%] rounded-xl rounded-br-sm border border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-2 text-[13px] leading-relaxed text-[var(--text)]">
+                      {run.message}
+                    </div>
+                  </div>
+                  {(showHistoryCard || cleanAnswer || fallbackStatusText) && (
+                    <div className="flex flex-col gap-1.5 pl-1">
+                      {showHistoryCard && (
+                        <AgentRunCard
+                          runId={run.id}
+                          board={boardEntry?.board ?? null}
+                          loading={Boolean(boardEntry?.loading)}
+                          error={boardEntry?.error ?? null}
+                          loaded={Boolean(boardEntry?.loaded)}
+                          isLive={false}
+                          runStatus={run.status as RunStatus}
+                          hasEngineeringPhase={Boolean(run.version_id)}
+                          expanded={Boolean(historyExpandedByRunId[run.id])}
+                          onToggleExpand={() =>
+                            toggleHistoryExpanded(run.id, run.status as RunStatus)
+                          }
+                          onRetryLoad={() =>
+                            onLoadAgentBoard(run.id, {
+                              force: true,
+                              runStatus: run.status as RunStatus,
+                            })
+                          }
+                        />
+                      )}
+                      {cleanAnswer ? (
+                        <MarkdownMessage content={cleanAnswer} className="md-prose" />
+                      ) : fallbackStatusText ? (
+                        <div className="text-[12px] text-[var(--text-3)]">{fallbackStatusText}</div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Pending optimistic send before snapshot arrives */}
+            {!liveRun && liveUserMessage && actionBusy && (
+              <div className="flex flex-col gap-2.5">
+                <div className="flex justify-end">
+                  <div className="selectable max-w-[85%] rounded-xl rounded-br-sm border border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-2 text-[13px] text-[var(--text)]">
+                    {liveUserMessage}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 pl-1 text-[12.5px] text-[var(--text-2)]">
+                  <Loader2 className="fc-spin h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  <span>正在创建运行并调度 Agent…</span>
+                </div>
+              </div>
+            )}
+
+            {/* Active Live Run */}
+            {liveRun && (
+              <div className="flex flex-col gap-2.5">
+                <div className="flex justify-end">
+                  <div className="selectable max-w-[85%] rounded-xl rounded-br-sm border border-[var(--border-strong)] bg-[var(--surface-2)] px-3.5 py-2 text-[13px] leading-relaxed text-[var(--text)]">
+                    {activeUserText}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2.5 pl-1">
+                  {supportsMultiAgent && (
+                    <AgentRunCard
+                      runId={liveRun.id}
+                      board={getAgentBoardEntry(liveRun.id)?.board ?? null}
+                      loading={Boolean(getAgentBoardEntry(liveRun.id)?.loading)}
+                      error={getAgentBoardEntry(liveRun.id)?.error ?? null}
+                      loaded={Boolean(getAgentBoardEntry(liveRun.id)?.loaded)}
+                      isLive
+                      runStatus={liveRun.status}
+                      hasEngineeringPhase={Boolean(liveRun.version_id)}
+                      expanded={isLiveRunExpanded(liveRun.id)}
+                      onToggleExpand={() => toggleLiveRunExpanded(liveRun.id)}
+                      onRetryLoad={() =>
+                        onLoadAgentBoard(liveRun.id, {
+                          force: true,
+                          runStatus: liveRun.status,
+                        })
+                      }
+                    />
+                  )}
+
+                  {parsedLiveReply.cleanText && (
+                    <MarkdownMessage content={parsedLiveReply.cleanText} className="md-prose" />
+                  )}
+
+                  {parsedLiveReply.questions && (
+                    <ClarificationCard
+                      key={liveRun.id}
+                      questions={parsedLiveReply.questions}
+                      disabled={isRunning}
+                      onSubmit={(text) => onSendPrompt(text)}
+                    />
+                  )}
+
+                  {/* Parameter Confirmation Card */}
+                  {(liveRun.pending || liveRun.version_id) && (
+                    <div className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]">
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
+                        <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text)]">
+                          <Sliders className="h-3.5 w-3.5 text-[var(--text-2)]" />
+                          <span>结构参数方案</span>
+                        </span>
+                        <span
+                          className="mono rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                          style={{
+                            color:
+                              liveRun.status === 'awaiting_confirmation'
+                                ? 'var(--warning)'
+                                : liveRun.status === 'rejected' || liveRun.status === 'cancelled'
+                                ? 'var(--text-3)'
+                                : 'var(--success)',
+                            background:
+                              liveRun.status === 'awaiting_confirmation'
+                                ? 'var(--warning-soft)'
+                                : liveRun.status === 'rejected' || liveRun.status === 'cancelled'
+                                ? 'var(--surface-2)'
+                                : 'var(--success-soft)',
+                          }}
+                        >
+                          {liveRun.status === 'awaiting_confirmation'
+                            ? '待确认'
+                            : liveRun.status === 'cancelled'
+                            ? '已停止'
+                            : liveRun.status === 'rejected'
+                            ? '已拒绝'
+                            : liveRun.version_id
+                            ? `已确认 · ${liveRun.version_id.slice(0, 6)}`
+                            : '已确认'}
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-[var(--border)] px-3">
+                        {designToParamRows(cardDesign).map((row) => (
+                          <div
+                            key={row.label}
+                            className="flex items-center justify-between gap-3 py-1.5 text-[12px]"
+                          >
+                            <span className="text-[var(--text-2)]">{row.label}</span>
+                            <span className="mono text-right text-[var(--text)]">{row.value}</span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-2)] px-3 py-2">
+                        <span className="flex items-center gap-1 text-[11px] text-[var(--text-3)]">
+                          <ShieldCheck className="h-3.5 w-3.5 text-[var(--success)]" />
+                          <span>拓扑与端口约束已校验</span>
+                        </span>
+                        {liveRun.status === 'awaiting_confirmation' ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => onLiveDecision('reject')}
+                              className="fc-btn fc-btn-ghost"
+                            >
+                              拒绝
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={onEditParams}
+                              className="fc-btn fc-btn-secondary"
+                            >
+                              编辑参数
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => onLiveDecision('approve')}
+                              className="fc-btn fc-btn-primary"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              <span>确认并生成</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11.5px] text-[var(--text-2)]">
+                            {liveRun.status === 'cancelled'
+                              ? '任务已停止'
+                              : liveRun.status === 'rejected'
+                              ? '已拒绝该方案'
+                              : '已提交工程执行'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Engineering Job Progress (CAD / COMSOL) */}
+                  {liveTools.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      {liveTools.map((tool) => {
+                        const isSim = tool.tool === 'submit_simulation';
+                        const isToolRun = tool.state === 'running' || tool.state === 'queued';
+                        return (
+                          <div
+                            key={tool.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[12px]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[var(--surface-2)] text-[var(--text-2)]">
+                                {isSim ? <Waves className="h-3.5 w-3.5" /> : <Box className="h-3.5 w-3.5" />}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="font-medium text-[var(--text)]">{tool.title}</div>
+                                <div className="mono truncate text-[11px] text-[var(--text-3)]">
+                                  {tool.meta}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium"
+                              style={{
+                                color:
+                                  tool.state === 'completed'
+                                    ? 'var(--success)'
+                                    : tool.state === 'failed'
+                                    ? 'var(--danger)'
+                                    : isToolRun
+                                    ? 'var(--accent-text)'
+                                    : 'var(--text-3)',
+                              }}
+                            >
+                              {isToolRun ? (
+                                <Loader2 className="fc-spin h-3.5 w-3.5" />
+                              ) : tool.state === 'completed' ? (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              ) : tool.state === 'failed' ? (
+                                <AlertCircle className="h-3.5 w-3.5" />
+                              ) : (
+                                <Square className="h-3 w-3 fill-current" />
+                              )}
+                              <span>
+                                {tool.state === 'completed'
+                                  ? '已完成'
+                                  : tool.state === 'failed'
+                                  ? tool.error || '失败'
+                                  : tool.state === 'cancelled'
+                                  ? '已停止'
+                                  : tool.state === 'running'
+                                  ? '运行中'
+                                  : '排队中'}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Error Banner */}
+                  {liveRun.error && !isCancelled && (
+                    <div className="flex items-start gap-2 rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--text)]">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
+                      <div>
+                        <div className="font-semibold">运行异常：{liveRun.error}</div>
+                        <div className="mt-0.5 text-[11.5px] text-[var(--text-2)]">
+                          {liveRun.error === 'SOLVER_NOT_CONFIGURED'
+                            ? '当前未检测到 COMSOL 求解器，因此不显示仿真数值；CAD 文件已生成，可在右侧“文件”标签下载。'
+                            : '请检查参数约束或查看下方诊断说明。'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Simulation Metrics Strip */}
+                  {simConverged && liveMetrics && (
+                    <div className="grid grid-cols-3 gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div>
+                        <div className="text-[11px] text-[var(--text-3)]">最大流速</div>
+                        <div className="mono text-[14px] font-semibold text-[var(--text)]">
+                          {(liveMetrics.max_velocity_m_s * 1000).toFixed(2)}{' '}
+                          <span className="text-[11px] font-normal text-[var(--text-3)]">mm/s</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[var(--text-3)]">入口-出口压降</div>
+                        <div className="mono text-[14px] font-semibold text-[var(--text)]">
+                          {liveMetrics.pressure_drop_pa.toFixed(1)}{' '}
+                          <span className="text-[11px] font-normal text-[var(--text-3)]">Pa</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-[var(--text-3)]">质量守恒误差</div>
+                        <div className="mono text-[14px] font-semibold text-[var(--text)]">
+                          {(liveMetrics.mass_balance_error_fraction * 100).toFixed(2)}%
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* AI Analysis / Failure Diagnosis */}
+                  {liveJob?.output?.analysis && (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <span className="text-[12px] font-semibold text-[var(--text)]">
+                          {isJobFailed ? 'AI 排障诊断' : 'AI 结果解读'}
+                        </span>
+                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--accent-text)]">
+                          {isJobFailed ? '诊断建议' : '只读分析'}
+                        </span>
+                      </div>
+                      <MarkdownMessage content={liveJob.output.analysis} className="md-prose" />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* SSE Reconnection / Connection Error Notice */}
+      {sseNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 border-t border-[var(--border)] px-4 py-1.5"
+          style={{
+            background: sseNotice.tone === 'error' ? 'var(--danger-soft)' : 'var(--warning-soft)',
+          }}
+        >
+          <div className="mx-auto flex w-full max-w-[760px] items-center gap-2 text-[11.5px] text-[var(--text)]">
+            {sseNotice.tone === 'reconnecting' ? (
+              <Loader2 className="fc-spin h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+            ) : (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+            )}
+            <span>{sseNotice.message}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Docked Desktop Composer */}
+      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 py-3">
+        <div className="mx-auto w-full max-w-[760px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] transition-colors focus-within:border-[var(--accent)]">
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            value={draftText}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+            placeholder="输入微流控芯片设计需求或修改指令（Enter 发送，Shift+Enter 换行）…"
+            className="block max-h-[160px] min-h-[52px] w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
+          />
+
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] px-2.5 py-2">
+            {availableAgentModes.length > 0 && (
+              <AgentModePicker
+                availableModes={availableAgentModes}
+                value={agentMode}
+                onChange={onSelectAgentMode}
+                disabled={isRunning}
+                agentModels={agentModels}
+                invalidRoles={invalidAgentRoles}
+                onOpenRoleSettings={onOpenRoleSettings}
+                placement="up"
+              />
+            )}
+
+            <ModelPicker
+              modelConfigs={modelConfigs}
+              value={selectedModelConfigId}
+              onChange={onSelectModelConfig}
+              disabled={isRunning}
+              onOpenModelSettings={onOpenModelSettings}
+            />
+
+            {capabilitiesError && (
+              <button
+                type="button"
+                onClick={onRetryCapabilities}
+                className="agent-cap-retry"
+                title={capabilitiesError}
+              >
+                <span>能力重试</span>
+              </button>
+            )}
+
+            <div className="ml-auto flex items-center">
+              {isRunning ? (
+                <button
+                  type="button"
+                  disabled={!canCancel}
+                  onClick={() => void onCancelRun()}
+                  aria-label="停止当前任务"
+                  title={cancelling ? '正在停止…' : '停止整轮任务'}
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-[var(--danger)] text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!draftText.trim()}
+                  onClick={handleSubmit}
+                  aria-label="发送"
+                  title="发送 (Enter)"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-[var(--accent)] text-white transition-opacity hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};

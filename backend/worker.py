@@ -1,7 +1,6 @@
 """Durable supervisor for Agent rounds and approved engineering jobs."""
 import argparse
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
@@ -17,26 +16,13 @@ from filelock import FileLock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend import agent
+from backend import agent, pi_runtime
 from backend import llm
-from backend.agents.state import format_constraint_hint, use_stream_callback
 from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
-from backend.storage import (
-    db,
-    encode,
-    event,
-    init,
-    load_last_simulation_summary,
-    load_thread_checkpoint,
-    now,
-    record_verified_sample,
-    root,
-    set_run,
-    uid,
-)
+from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
-from engineering.comsol.client import active_solver_mode, effective_template_version, solve_with_comsol
+from engineering.comsol_client import active_solver_mode, effective_template_version, solve_with_comsol
 
 LOG = logging.getLogger("flowchip.worker")
 MODES = ("all", "runs", "jobs")
@@ -129,9 +115,8 @@ def _is_cancelled(run_id: str, job_id: str | None = None) -> bool:
         return _is_cancelled_conn(conn, run_id, job_id)
 
 
-def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Exception) -> str | None:
+def _explain_outer_round_error(run_id: str, message: str, code: str) -> str | None:
     """Best-effort explanation via Agent so outer crashes don't only return a raw code."""
-    detail = _format_exception_chain(exc)[:400]
     try:
         with llm.use_config(run_model_config(run_id), run_id, run_id=run_id):
             res = agent.error_feedback({
@@ -141,7 +126,6 @@ def _explain_outer_round_error(run_id: str, message: str, code: str, exc: Except
                     "kind": "llm_error",
                     "stage": "任务执行",
                     "code": code,
-                    "detail": detail,
                 },
             })
         text = (res or {}).get("answer", "") if isinstance(res, dict) else ""
@@ -231,14 +215,8 @@ def process_round(row):
                 LOG.info("Agent round %s cancelled before start", run_id)
                 return
             proj = conn.execute("SELECT name, owner FROM projects WHERE id=?", (row["project_id"],)).fetchone()
-            parent = (
-                conn.execute("SELECT parameters FROM versions WHERE id=?", (row["parent_id"],)).fetchone()
-                if row["parent_id"]
-                else conn.execute(
-                    "SELECT parameters FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
-                    (row["project_id"],),
-                ).fetchone()
-            )
+            parent = conn.execute("SELECT parameters FROM versions WHERE id=? AND project_id=?",
+                                  (row["parent_id"], row["project_id"])).fetchone()
             history = [
                 dict(r)
                 for r in conn.execute(
@@ -248,9 +226,6 @@ def process_round(row):
                     (row["project_id"], run_id, row["created_at"]),
                 )
             ][::-1]
-            checkpoint = load_thread_checkpoint(conn, row["project_id"], row["thread_id"])
-            last_sim = load_last_simulation_summary(conn, row["project_id"])
-            fast_cfg = llm.selected_fast_config(conn, proj["owner"]) if proj else None
         need_title = bool(
             proj
             and (
@@ -261,46 +236,19 @@ def process_round(row):
                 )
             )
         new_title = ""
-        delta_buf: list[str] = []
-        last_flush = [time.monotonic()]
-
-        def _flush_deltas(*, force: bool = False) -> None:
-            if not delta_buf:
-                return
-            joined = "".join(delta_buf)
-            if not force and len(joined) < 24 and (time.monotonic() - last_flush[0]) < 0.15:
-                return
-            delta_buf.clear()
-            last_flush[0] = time.monotonic()
-            try:
-                with db(write=True) as conn:
-                    event(conn, run_id, "assistant.delta", delta=joined)
-            except Exception:
-                pass
-
-        def _on_delta(piece: str) -> None:
-            if piece:
-                delta_buf.append(piece)
-                _flush_deltas(force=False)
-
         with llm.use_config(
             run_model_config(run_id),
             row["thread_id"],
             owner=proj["owner"] if proj else None,
             project_id=row["project_id"],
             run_id=run_id,
-            fast_config=fast_cfg,
-        ), use_stream_callback(_on_delta):
-            output = agent.graph.invoke({
-                "message": row["message"],
-                "history": history,
-                "parent": json.loads(parent["parameters"]) if parent else None,
-                "checkpoint": checkpoint,
-                "last_simulation_summary": last_sim,
-            })
-            _flush_deltas(force=True)
+        ):
+            inputs = {
+                "message": row["message"], "history": history, "parent": json.loads(parent["parameters"]) if parent else None,
+            }
+            output = pi_runtime.invoke(inputs, run_id, lambda: _is_cancelled(run_id))
             if _is_cancelled(run_id):
-                LOG.info("Agent round %s cancelled after graph; skipping post-processing", run_id)
+                LOG.info("Agent round %s cancelled after Pi; skipping post-processing", run_id)
                 return
             if need_title:
                 try:
@@ -309,20 +257,14 @@ def process_round(row):
                     LOG.warning("Auto-title for %s skipped (%s)", row["project_id"], type(title_exc).__name__)
         pending = None
         answer_text = output["answer"]
-        new_checkpoint = output.get("new_checkpoint")
         if output.get("proposal"):
             try:
                 design = Design.model_validate(output["proposal"])
                 pending = {"decision_id": uid(), "parameters": output["proposal"], "preview": preview(design)}
-                new_checkpoint = None
             except Exception as val_exc:
                 LOG.warning("Agent round %s geometry/schema rejected (%s: %s)",
                             run_id, type(val_exc).__name__, str(val_exc)[:500])
-                answer_text = (
-                    "当前参数未通过几何/工程约束校验，暂无法直接提交：\n\n"
-                    f"- 校验提示：{format_constraint_hint(val_exc)}\n\n"
-                    "请根据上述提示调整对应尺寸或流体边界条件后告诉我。"
-                )
+                answer_text = agent._constraint_reply(agent._format_constraint_hint(val_exc))
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled before commit; discarding output", run_id)
@@ -332,22 +274,16 @@ def process_round(row):
             event(conn, run_id, "assistant.message", text=answer_text)
             if pending:
                 event(conn, run_id, "decision.required", **pending)
-            set_run(
-                conn,
-                run_id,
-                "awaiting_confirmation" if pending else "needs_input",
-                answer=answer_text,
-                pending=encode(pending) if pending else None,
-                checkpoint_state=encode(new_checkpoint) if new_checkpoint else None,
-            )
+            set_run(conn, run_id, "awaiting_confirmation" if pending else "needs_input",
+                    answer=answer_text, pending=encode(pending) if pending else None)
         LOG.info("Agent round %s finished (pending=%s)", run_id, bool(pending))
     except Exception as exc:
         LOG.exception("Agent round %s crashed before error_code mapping", run_id)
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
-            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT"
+            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT", "PI_RUNTIME_UNAVAILABLE", "MODEL_MAX_TOKENS"
         } else llm.error_code(exc)
         LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
-        explanation = _explain_outer_round_error(run_id, row["message"], code, exc)
+        explanation = _explain_outer_round_error(run_id, row["message"], code)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
@@ -359,7 +295,7 @@ def process_round(row):
 
 
 async def mcp_build(job_id: str, directory: Path | None = None):
-    mcp_args = ["--internal-cad-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.cad.mcp_server"]
+    mcp_args = ["--internal-cad-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.server"]
     server = StdioServerParameters(
         command=sys.executable,
         args=mcp_args,
@@ -553,7 +489,8 @@ def process_job(job):
                         project_id=job["project_id"],
                         run_id=run_id,
                     ):
-                        notes = agent.explain_results(parameters, result["metrics"])
+                        notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
+                                                   lambda: _is_cancelled(run_id, job_id))
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})
@@ -568,21 +505,6 @@ def process_job(job):
                                  (now(), encode(output), job_id))
                     event(conn, run_id, "tool.progress", tool=stage, state="completed", job_id=job_id)
                     set_run(conn, run_id, "completed")
-                try:
-                    run_row = None
-                    with db() as conn:
-                        run_row = conn.execute("SELECT message FROM runs WHERE id=?", (run_id,)).fetchone()
-                    ports_path = directory / "ports.json"
-                    ports_list = json.loads(ports_path.read_text("utf-8")).get("ports", []) if ports_path.is_file() else []
-                    record_verified_sample(
-                        prompt=run_row["message"] if run_row else "",
-                        design=parameters or {},
-                        ports=ports_list,
-                        metrics=output.get("metrics"),
-                        stage="simulation_succeeded",
-                    )
-                except Exception:
-                    pass
                 LOG.info("Job %s simulation succeeded", job_id)
             else:
                 with db(write=True) as conn:
@@ -591,20 +513,6 @@ def process_job(job):
                     conn.execute("UPDATE jobs SET state='succeeded',finished_at=?,output=? WHERE id=?",
                                  (now(), encode(output), job_id))
                     set_run(conn, run_id, "completed")
-                try:
-                    run_row = None
-                    with db() as conn:
-                        run_row = conn.execute("SELECT message FROM runs WHERE id=?", (run_id,)).fetchone()
-                    ports_path = directory / "ports.json"
-                    ports_list = json.loads(ports_path.read_text("utf-8")).get("ports", []) if ports_path.is_file() else []
-                    record_verified_sample(
-                        prompt=run_row["message"] if run_row else "",
-                        design=parameters or {},
-                        ports=ports_list,
-                        stage="cad_succeeded",
-                    )
-                except Exception:
-                    pass
                 LOG.info("Job %s completed (CAD only)", job_id)
         except _TaskCancelled:
             LOG.info("Job %s (run %s) cancelled; stopping execution", job_id, run_id)
@@ -763,33 +671,14 @@ def run_worker(mode="all"):
     if mode not in MODES:
         raise ValueError(f"Unsupported worker mode: {mode}")
     lock_names = ("worker-jobs.lock", "worker-runs.lock") if mode == "all" else (f"worker-{mode}.lock",)
-    run_concurrency = max(1, min(8, int(os.getenv("FLOWCHIP_RUN_CONCURRENCY", "4"))))
     with ExitStack() as stack:
         for name in lock_names:
             stack.enter_context(FileLock(str(root() / name), timeout=0))
         recover(mode)
-        LOG.info("Worker started in mode=%s (run_concurrency=%d)", mode, run_concurrency)
-        if mode == "runs":
-            # Resident thread pool eliminates Windows subprocess cold-start latency for LLM runs
-            active_futures: set = set()
-            with ThreadPoolExecutor(max_workers=run_concurrency, thread_name_prefix="run-exec") as pool:
-                while True:
-                    active_futures = {f for f in active_futures if not f.done()}
-                    if len(active_futures) < run_concurrency:
-                        claimed = None
-                        with db(write=True) as conn:
-                            row = conn.execute("SELECT * FROM runs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
-                            if row is not None:
-                                set_run(conn, row["id"], "parsing")
-                                claimed = dict(row)
-                        if claimed is not None:
-                            active_futures.add(pool.submit(process_round, claimed))
-                            continue
-                    time.sleep(0.25)
-        else:
-            while True:
-                if not tick(mode, use_subprocess=True):
-                    time.sleep(0.5)
+        LOG.info("Worker started in mode=%s", mode)
+        while True:
+            if not tick(mode, use_subprocess=True):
+                time.sleep(.5)
 
 
 def main(argv: list[str] | None = None):

@@ -1,0 +1,551 @@
+import React, { Suspense, useState } from 'react';
+import {
+  AlertTriangle,
+  Box,
+  Download,
+  ExternalLink,
+  FileCode2,
+  GitBranch,
+  Layers,
+  Loader2,
+  Play,
+  Sliders,
+  Waves,
+} from 'lucide-react';
+import type {
+  ArtifactItem,
+  Design,
+  PreviewData,
+  SimField3DData,
+  SimulationJobResponse,
+  SimulationMetrics,
+  VersionRecord,
+} from '../../types';
+import { ChipCanvas } from '../ChipCanvas';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { ParamInspector } from './ParamInspector';
+import { ViewportBufferOverlay } from './ViewportBufferOverlay';
+import { CHIP_TYPE_LABELS, formatArtifactLabel } from '../../utils/designHelpers';
+import type { ViewportBufferState } from '../../utils/viewportBuffer';
+
+const ChipCanvas3D = React.lazy(() => import('../ChipCanvas3D'));
+const SimCanvas3D = React.lazy(() =>
+  import('../SimCanvas3D').then((m) => ({ default: m.SimCanvas3D }))
+);
+
+export type ViewportTab = 'preview' | 'sim' | 'params' | 'files' | 'versions';
+
+export interface ViewportPanelProps {
+  activeTab: ViewportTab;
+  onChangeTab: (tab: ViewportTab) => void;
+  design: Design;
+  onChangeDesign: (next: Design) => void;
+  previewData: PreviewData;
+  isServerPreview: boolean;
+  simConverged: boolean;
+  liveJob: SimulationJobResponse | null;
+  liveMetrics?: SimulationMetrics;
+  simImageUrls: { velocity?: string; pressure?: string; streamlines?: string };
+  simField3D: SimField3DData | null;
+  sim3DLoading: boolean;
+  onLoadSimField3D: () => void;
+  artifacts: ArtifactItem[];
+  versions: VersionRecord[];
+  selectedVersionId: string | null;
+  onSelectVersion: (ver: VersionRecord) => void;
+  localMode: boolean;
+  solverConfigured: boolean;
+  hasPendingConfirmation: boolean;
+  busy: boolean;
+  exportingDxf?: boolean;
+  cadBuffer?: ViewportBufferState | null;
+  simBuffer?: ViewportBufferState | null;
+  onDownloadArtifact: (art: ArtifactItem) => void;
+  onOpenArtifactLocal: (art: ArtifactItem) => void;
+  onExportCurrentDxf: () => void;
+  onSubmitDesignRun: (design: Design) => void;
+  onApproveEditedPending: (design: Design) => void;
+  onRunSimulation: (design: Design) => void;
+}
+
+export const ViewportPanel: React.FC<ViewportPanelProps> = ({
+  activeTab,
+  onChangeTab,
+  design,
+  onChangeDesign,
+  previewData,
+  isServerPreview,
+  simConverged,
+  liveJob,
+  liveMetrics,
+  simImageUrls,
+  simField3D,
+  sim3DLoading,
+  onLoadSimField3D,
+  artifacts,
+  versions,
+  selectedVersionId,
+  onSelectVersion,
+  localMode,
+  solverConfigured,
+  hasPendingConfirmation,
+  busy,
+  exportingDxf = false,
+  cadBuffer = null,
+  simBuffer = null,
+  onDownloadArtifact,
+  onOpenArtifactLocal,
+  onExportCurrentDxf,
+  onSubmitDesignRun,
+  onApproveEditedPending,
+  onRunSimulation,
+}) => {
+  const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
+  const [simViewMode, setSimViewMode] = useState<'2d' | '3d'>('2d');
+  const [simField, setSimField] = useState<'velocity' | 'pressure' | 'streamlines'>('velocity');
+
+  const tabs: Array<{ id: ViewportTab; label: string; count?: number; buffering?: boolean; icon: React.ReactNode }> = [
+    { id: 'preview', label: '预览', buffering: Boolean(cadBuffer), icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'sim', label: '仿真', buffering: Boolean(simBuffer), icon: <Waves className="h-3.5 w-3.5" /> },
+    { id: 'params', label: '参数', icon: <Sliders className="h-3.5 w-3.5" /> },
+    { id: 'files', label: '文件', count: artifacts.length || undefined, icon: <FileCode2 className="h-3.5 w-3.5" /> },
+    { id: 'versions', label: '版本', count: versions.length || undefined, icon: <GitBranch className="h-3.5 w-3.5" /> },
+  ];
+
+  const has3DFieldArt = artifacts.some((a) => a.name === 'sim_field_3d.json');
+  const activeSimImg = simImageUrls[simField];
+
+  return (
+    <aside className="flex min-w-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
+      {/* Top IDE Tab Bar */}
+      <div className="flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-rail)] px-2">
+        <div className="flex items-center gap-0.5">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onChangeTab(tab.id)}
+                className={`relative flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md border-0 px-2.5 text-[12px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--text)]'
+                    : 'bg-transparent text-[var(--text-3)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-2)]'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.buffering && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse"
+                    aria-label="处理中"
+                  />
+                )}
+                {tab.count !== undefined && (
+                  <span className="mono rounded bg-[var(--surface-2)] px-1 text-[10px] text-[var(--text-2)]">
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {activeTab === 'preview' && (
+            <div className="flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('2d')}
+                className={`cursor-pointer rounded border-0 px-2 py-0.5 font-medium ${
+                  previewMode === '2d'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'bg-transparent text-[var(--text-3)]'
+                }`}
+              >
+                2D
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('3d')}
+                className={`cursor-pointer rounded border-0 px-2 py-0.5 font-medium ${
+                  previewMode === '3d'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                    : 'bg-transparent text-[var(--text-3)]'
+                }`}
+              >
+                3D
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={exportingDxf}
+            onClick={onExportCurrentDxf}
+            className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
+            title="导出当前几何的标准 DXF 图纸"
+          >
+            {exportingDxf ? (
+              <Loader2 className="fc-spin h-3 w-3" />
+            ) : (
+              <Download className="h-3 w-3" />
+            )}
+            <span>{exportingDxf ? '导出中…' : 'DXF'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Tab Content */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {activeTab === 'preview' && (
+          <div className="relative h-full w-full">
+            {previewMode === '2d' ? (
+              <ChipCanvas
+                mode="preview"
+                design={design}
+                previewData={previewData}
+                preferServerOutline={isServerPreview}
+                versionLabel={selectedVersionId ? `ver·${selectedVersionId.slice(0, 6)}` : '实时预览'}
+                geometryId={liveJob?.output?.geometry_id}
+              />
+            ) : (
+              <ErrorBoundary
+                title="3D CAD 视图渲染失败"
+                description="WebGL 上下文初始化或 3D 几何构建异常，可切换回 2D 矢量视图继续设计。"
+                resetKey={`${design.chip_type}-${selectedVersionId ?? 'live'}`}
+                actionLabel="切换回 2D 视图"
+                onFallbackAction={() => setPreviewMode('2d')}
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center gap-2 text-[12px] text-[var(--text-2)]">
+                      <Loader2 className="fc-spin h-4 w-4" />
+                      <span>加载 3D CAD 引擎…</span>
+                    </div>
+                  }
+                >
+                  <ChipCanvas3D
+                    design={design}
+                    previewData={previewData}
+                    versionLabel={selectedVersionId ? `ver·${selectedVersionId.slice(0, 6)}` : '实时预览'}
+                    geometryId={liveJob?.output?.geometry_id}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            )}
+
+            {/* Pending Draft Preview Banner */}
+            {hasPendingConfirmation && !cadBuffer && (
+              <div className="pointer-events-none absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                <span className="font-medium text-[var(--warning)]">待确认草稿预览 · 尚未生成正式 CAD</span>
+                <span className="hidden text-[11px] text-[var(--text-2)] sm:inline">
+                  请在左侧核对后点击「确认并生成」
+                </span>
+              </div>
+            )}
+
+            {/* Floating Viewport HUD */}
+            <div className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-175px)] flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/92 px-2.5 py-1.5 text-[11px] backdrop-blur">
+              <span className="font-medium text-[var(--text)]">
+                {CHIP_TYPE_LABELS[design.chip_type] || design.chip_type}
+              </span>
+              <span className="text-[var(--text-3)]">·</span>
+              <span className="mono text-[var(--text-2)]">H={design.geometry.channel_height} μm</span>
+              <span className="text-[var(--text-3)]">·</span>
+              <span className="mono text-[var(--text-2)]">{previewData.ports.length} 端口</span>
+              <span
+                className="rounded px-1.5 py-0.5 text-[10px]"
+                style={{
+                  background: hasPendingConfirmation
+                    ? 'var(--warning-soft)'
+                    : isServerPreview
+                      ? 'var(--success-soft)'
+                      : 'var(--surface-2)',
+                  color: hasPendingConfirmation
+                    ? 'var(--warning)'
+                    : isServerPreview
+                      ? 'var(--success)'
+                      : 'var(--text-3)',
+                }}
+              >
+                {hasPendingConfirmation
+                  ? '待确认草稿预览'
+                  : isServerPreview
+                    ? '服务端精确轮廓'
+                    : '实时预览'}
+              </span>
+            </div>
+
+            {cadBuffer && <ViewportBufferOverlay buffer={cadBuffer} />}
+          </div>
+        )}
+
+        {activeTab === 'sim' && (
+          <div className="relative flex h-full flex-col overflow-hidden">
+            <div className="fc-scroll flex h-full flex-col gap-3 p-3.5">
+            {!simConverged ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-3)]">
+                  <Waves className="h-5 w-5" />
+                </div>
+                <div className="text-[13px] font-medium text-[var(--text)]">
+                  {liveJob?.state === 'running' || liveJob?.state === 'queued'
+                    ? 'COMSOL 层流求解执行中…'
+                    : '尚无已收敛的层流仿真结果'}
+                </div>
+                <p className="max-w-[320px] text-[12px] text-[var(--text-2)]">
+                  {solverConfigured
+                    ? '可在对话中提出仿真条件，或在“参数”面板勾选启用层流仿真后运行求解。'
+                    : '当前环境未配置 COMSOL 求解器，不展示模拟流场数值；CAD 图纸导出正常可用。'}
+                </p>
+                {solverConfigured && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => onRunSimulation(design)}
+                    className="fc-btn fc-btn-primary"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>启动层流仿真</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    {(['velocity', 'pressure', 'streamlines'] as const).map((field) => (
+                      <button
+                        key={field}
+                        type="button"
+                        onClick={() => setSimField(field)}
+                        className={`fc-btn h-6 px-2 text-[11px] ${
+                          simField === field ? 'fc-btn-primary' : 'fc-btn-secondary'
+                        }`}
+                      >
+                        {field === 'velocity' ? '速度场' : field === 'pressure' ? '压力场' : '流线'}
+                      </button>
+                    ))}
+                  </div>
+                  {has3DFieldArt && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setSimViewMode('2d')}
+                        className={`fc-btn h-6 px-2 text-[11px] ${
+                          simViewMode === '2d' ? 'fc-btn-primary' : 'fc-btn-secondary'
+                        }`}
+                      >
+                        2D 云图
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSimViewMode('3d');
+                          onLoadSimField3D();
+                        }}
+                        className={`fc-btn h-6 px-2 text-[11px] ${
+                          simViewMode === '3d' ? 'fc-btn-primary' : 'fc-btn-secondary'
+                        }`}
+                      >
+                        3D 流场
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative flex min-h-[280px] flex-1 items-center justify-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+                  {simViewMode === '3d' ? (
+                    sim3DLoading ? (
+                      <div className="flex items-center gap-2 text-[12px] text-[var(--text-2)]">
+                        <Loader2 className="fc-spin h-4 w-4" />
+                        <span>加载 3D 流场网格…</span>
+                      </div>
+                    ) : simField3D ? (
+                      <ErrorBoundary
+                        title="3D 流场渲染失败"
+                        description="WebGL 3D 流场视图发生错误，可切换回 2D 云图查看仿真结果。"
+                        resetKey={simField}
+                        actionLabel="切换回 2D 云图"
+                        onFallbackAction={() => setSimViewMode('2d')}
+                      >
+                        <Suspense fallback={<Loader2 className="fc-spin h-4 w-4" />}>
+                          <SimCanvas3D
+                            fieldData={simField3D}
+                            previewData={previewData}
+                            versionLabel={selectedVersionId ? `ver·${selectedVersionId.slice(0, 6)}` : '当前仿真'}
+                            simField={simField}
+                            onChangeSimField={setSimField}
+                            onSwitchTo2D={() => setSimViewMode('2d')}
+                          />
+                        </Suspense>
+                      </ErrorBoundary>
+                    ) : (
+                      <span className="text-[12px] text-[var(--text-3)]">暂无 3D 流场数据</span>
+                    )
+                  ) : activeSimImg ? (
+                    <img
+                      src={activeSimImg}
+                      alt={simField}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[12px] text-[var(--text-3)]">暂无对应云图</span>
+                  )}
+                </div>
+
+                {liveMetrics && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--text-3)]">最大流速</div>
+                      <div className="mono text-[15px] font-semibold">
+                        {(liveMetrics.max_velocity_m_s * 1000).toFixed(2)} mm/s
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--text-3)]">压降 ΔP</div>
+                      <div className="mono text-[15px] font-semibold">
+                        {liveMetrics.pressure_drop_pa.toFixed(1)} Pa
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--text-3)]">质量守恒误差</div>
+                      <div className="mono text-[14px] font-semibold">
+                        {(liveMetrics.mass_balance_error_fraction * 100).toFixed(3)}%
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+                      <div className="text-[11px] text-[var(--text-3)]">网格加密偏差</div>
+                      <div className="mono text-[14px] font-semibold">
+                        {(liveMetrics.mesh_refinement_delta_fraction * 100).toFixed(3)}%
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+            </div>
+            {simBuffer && <ViewportBufferOverlay buffer={simBuffer} />}
+          </div>
+        )}
+
+        {activeTab === 'params' && (
+          <ParamInspector
+            design={design}
+            onChange={onChangeDesign}
+            hasPendingConfirmation={hasPendingConfirmation}
+            solverConfigured={solverConfigured}
+            busy={busy}
+            onSubmitDesignRun={onSubmitDesignRun}
+            onApproveEditedPending={onApproveEditedPending}
+            onRunSimulation={onRunSimulation}
+          />
+        )}
+
+        {activeTab === 'files' && (
+          <div className="fc-scroll flex h-full flex-col gap-2 p-3.5">
+            {artifacts.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-[12px] text-[var(--text-3)]">
+                <Box className="h-6 w-6 opacity-60" />
+                <span>确认设计方案后，生成的 DXF / STEP / 仿真文件将出现在这里</span>
+              </div>
+            ) : (
+              artifacts.map((art) => {
+                const ext = (art.name.split('.').pop() || 'FILE').toUpperCase();
+                const sizeText = art.size
+                  ? art.size > 1024 * 1024
+                    ? `${(art.size / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(art.size / 1024))} KB`
+                  : '';
+                return (
+                  <div
+                    key={art.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="mono flex h-7 w-10 shrink-0 items-center justify-center rounded bg-[var(--accent-soft)] text-[10px] font-semibold text-[var(--accent-text)]">
+                        {ext.slice(0, 4)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-[12.5px] font-medium text-[var(--text)]">
+                          {formatArtifactLabel(art.name)}
+                        </div>
+                        <div className="mono truncate text-[11px] text-[var(--text-3)]">
+                          {art.name}
+                          {sizeText ? ` · ${sizeText}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {localMode && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenArtifactLocal(art)}
+                          className="fc-btn fc-btn-ghost h-7 px-2 text-[11.5px]"
+                          title="调用本机默认软件打开"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDownloadArtifact(art)}
+                        className="fc-btn fc-btn-secondary h-7 px-2 text-[11.5px]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>保存</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {activeTab === 'versions' && (
+          <div className="fc-scroll flex h-full flex-col gap-2 p-3.5">
+            {versions.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-[12px] text-[var(--text-3)]">
+                <GitBranch className="h-6 w-6 opacity-60" />
+                <span>暂无已确认的版本记录</span>
+              </div>
+            ) : (
+              versions.map((ver, idx) => {
+                const isSelected = selectedVersionId === ver.id || (!selectedVersionId && idx === 0);
+                return (
+                  <button
+                    key={ver.id}
+                    type="button"
+                    onClick={() => onSelectVersion(ver)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="mono text-[12px] font-semibold text-[var(--text)]">
+                          v{versions.length - idx} · {ver.id.slice(0, 6)}
+                        </span>
+                        <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-2)]">
+                          {ver.parameters.chip_type}
+                        </span>
+                      </div>
+                      <div className="mono mt-0.5 text-[11px] text-[var(--text-3)]">
+                        H={ver.parameters.geometry.channel_height} μm ·{' '}
+                        {new Date(ver.created_at).toLocaleString()}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

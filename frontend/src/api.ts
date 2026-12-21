@@ -1,4 +1,12 @@
 import {
+  AgentBoard,
+  AgentMessage,
+  AgentMessageEvent,
+  AgentMode,
+  AgentModels,
+  AgentProgressEvent,
+  AgentRole,
+  AgentTask,
   AuthModeResponse,
   Capabilities,
   DashboardRange,
@@ -14,12 +22,11 @@ import {
   RunRecord,
   RunSnapshot,
   SimulationJobResponse,
-  StorageCleanupResult,
-  StorageStats,
+  StartAgentRunPayload,
+  TaskState,
   VersionRecord,
-  PreviewData,
-  PortInfo,
 } from './types';
+export { computeClientPreview } from './utils/clientPreview';
 
 export interface ComputeNodeInfo {
   id: string;
@@ -44,10 +51,27 @@ export interface MyComputeNodesResponse {
 const TOKEN_STORAGE_KEY = 'fc-auth-token';
 const API_BASE_STORAGE_KEY = 'fc-api-base';
 export const DEFAULT_LOCAL_AGENT_URL = 'http://127.0.0.1:18765';
+let runtimeLocalBackendUrl = DEFAULT_LOCAL_AGENT_URL;
 export const LOCAL_EXE_RELEASES_URL = 'https://github.com/JChieve/FlowChip-Studio/releases';
 export const LOCAL_EXE_DOWNLOAD_URL =
   ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_LOCAL_AGENT_DOWNLOAD_URL || '').trim() ||
   'https://github.com/JChieve/FlowChip-Studio/releases/latest/download/FlowChipStudio.exe';
+
+export function setDefaultLocalBackendUrl(url: string): void {
+  const clean = url.trim().replace(/\/+$/, '');
+  if (clean) {
+    runtimeLocalBackendUrl = clean;
+  }
+}
+
+export function getDefaultLocalBackendUrl(): string {
+  return runtimeLocalBackendUrl;
+}
+
+export function hasCustomApiBase(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  return Boolean((localStorage.getItem(API_BASE_STORAGE_KEY) || '').trim());
+}
 
 export function getAuthToken(): string {
   return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
@@ -69,7 +93,10 @@ export function setAuthToken(token: string, persist = true): void {
 export function getApiBase(): string {
   const stored = (localStorage.getItem(API_BASE_STORAGE_KEY) || '').trim();
   const envBase = ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE || '').trim();
-  return (stored || envBase).replace(/\/+$/, '');
+  const isFileProtocol =
+    typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+  const fallback = isFileProtocol ? runtimeLocalBackendUrl : '';
+  return (stored || envBase || fallback).replace(/\/+$/, '');
 }
 
 export function setApiBase(url: string): void {
@@ -239,31 +266,151 @@ export async function fetchProjectVersions(projectId: string, limit = 50, offset
   return requestJson<VersionRecord[]>(`/api/projects/${projectId}/versions?limit=${limit}&offset=${offset}`);
 }
 
+export async function createProjectVersion(projectId: string, design: Design): Promise<VersionRecord> {
+  return requestJson<VersionRecord>(`/api/projects/${projectId}/versions`, {
+    method: 'POST',
+    body: design,
+  });
+}
+
 export async function fetchProjectRuns(projectId: string, limit = 50, offset = 0): Promise<RunRecord[]> {
   return requestJson<RunRecord[]>(`/api/projects/${projectId}/runs?limit=${limit}&offset=${offset}`);
 }
 
-export async function startAgentRun(
-  projectId: string,
-  payload: {
-    message: string;
-    thread_id?: string | null;
-    parent_version_id?: string | null;
-    model_config_id?: string | null;
-    model?: string | null;
-  },
-  idempotencyKey?: string
-): Promise<RunSnapshot> {
-  const cleanPayload: Record<string, string> = { message: payload.message };
+const VALID_AGENT_ROLES = new Set<string>([
+  'main',
+  'cad',
+  'simulation',
+  'review',
+  'audit',
+  'analysis',
+]);
+
+const VALID_TASK_STATES = new Set<string>([
+  'running',
+  'completed',
+  'needs_input',
+  'rework',
+  'failed',
+  'cancelled',
+]);
+
+export interface BuildAgentRunBodyOptions {
+  supportsAgentModes?: boolean;
+  supportedRoles?: readonly string[];
+}
+
+export function sanitizeAgentModels(
+  agentModels?: AgentModels | null,
+  supportedRoles?: readonly string[]
+): AgentModels {
+  if (!agentModels || typeof agentModels !== 'object') return {};
+  const allowed =
+    supportedRoles && supportedRoles.length > 0 ? new Set<string>(supportedRoles) : VALID_AGENT_ROLES;
+  const clean: AgentModels = {};
+  for (const [role, rawId] of Object.entries(agentModels)) {
+    if (!allowed.has(role)) continue;
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || trimmed.includes('::')) continue;
+    clean[role as AgentRole] = trimmed;
+  }
+  return clean;
+}
+
+export function buildStartAgentRunBody(
+  payload: StartAgentRunPayload,
+  options: BuildAgentRunBodyOptions = {}
+): Record<string, unknown> {
+  const cleanPayload: Record<string, unknown> = { message: payload.message };
   if (payload.thread_id) cleanPayload.thread_id = payload.thread_id;
   if (payload.parent_version_id) cleanPayload.parent_version_id = payload.parent_version_id;
   if (payload.model_config_id) cleanPayload.model_config_id = payload.model_config_id;
   if (payload.model) cleanPayload.model = payload.model;
+
+  if (options.supportsAgentModes !== false) {
+    if (payload.agent_mode === 'subagents' || payload.agent_mode === 'team') {
+      cleanPayload.agent_mode = payload.agent_mode;
+    }
+    const cleanAgentModels = sanitizeAgentModels(payload.agent_models, options.supportedRoles);
+    if (Object.keys(cleanAgentModels).length > 0) {
+      cleanPayload.agent_models = cleanAgentModels;
+    }
+  }
+  return cleanPayload;
+}
+
+export async function startAgentRun(
+  projectId: string,
+  payload: StartAgentRunPayload,
+  idempotencyKey?: string,
+  options?: BuildAgentRunBodyOptions
+): Promise<RunSnapshot> {
+  const cleanPayload = buildStartAgentRunBody(payload, options);
   return requestJson<RunSnapshot>(`/api/projects/${projectId}/agent-runs`, {
     method: 'POST',
     body: cleanPayload,
     idempotencyKey,
   });
+}
+
+function normalizeTaskState(raw: unknown): TaskState {
+  if (typeof raw === 'string' && VALID_TASK_STATES.has(raw)) {
+    return raw as TaskState;
+  }
+  return 'running';
+}
+
+export function normalizeAgentBoard(raw: unknown): AgentBoard {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const mode: AgentMode = obj.mode === 'team' ? 'team' : 'subagents';
+  const rawTasks = Array.isArray(obj.tasks) ? obj.tasks : [];
+  const rawMessages = Array.isArray(obj.messages) ? obj.messages : [];
+
+  const tasks: AgentTask[] = rawTasks
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: typeof item.id === 'string' ? item.id : '',
+      run_id: typeof item.run_id === 'string' ? item.run_id : '',
+      role: typeof item.role === 'string' && item.role ? item.role : 'unknown',
+      state: normalizeTaskState(item.state),
+      attempt:
+        typeof item.attempt === 'number' && Number.isFinite(item.attempt)
+          ? Math.max(0, Math.floor(item.attempt))
+          : 0,
+      skills: Array.isArray(item.skills)
+        ? item.skills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [],
+      created_at: typeof item.created_at === 'string' ? item.created_at : '',
+      finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
+    }))
+    .filter((task) => Boolean(task.id));
+
+  const seenMsgIds = new Set<number>();
+  const messages: AgentMessage[] = [];
+  for (const item of rawMessages) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = Number(rec.id);
+    if (!Number.isFinite(id) || seenMsgIds.has(id)) continue;
+    seenMsgIds.add(id);
+    messages.push({
+      id,
+      run_id: typeof rec.run_id === 'string' ? rec.run_id : '',
+      sender: typeof rec.sender === 'string' ? rec.sender : 'unknown',
+      recipient: typeof rec.recipient === 'string' ? rec.recipient : 'unknown',
+      body: typeof rec.body === 'string' ? rec.body : '',
+      created_at: typeof rec.created_at === 'string' ? rec.created_at : '',
+    });
+  }
+  messages.sort((a, b) => a.id - b.id);
+
+  return { mode, tasks, messages };
+}
+
+export async function fetchRunAgents(runId: string, signal?: AbortSignal): Promise<AgentBoard> {
+  const raw = await requestJson<unknown>(`/api/runs/${runId}/agents`, { signal });
+  return normalizeAgentBoard(raw);
 }
 
 export async function startDesignRun(
@@ -280,8 +427,8 @@ export async function startDesignRun(
   });
 }
 
-export async function fetchRunSnapshot(runId: string): Promise<RunSnapshot> {
-  return requestJson<RunSnapshot>(`/api/runs/${runId}`);
+export async function fetchRunSnapshot(runId: string, signal?: AbortSignal): Promise<RunSnapshot> {
+  return requestJson<RunSnapshot>(`/api/runs/${runId}`, { signal });
 }
 
 export async function cancelRun(runId: string): Promise<RunSnapshot> {
@@ -337,6 +484,9 @@ export async function fetchArtifactJson<T>(artifactId: string): Promise<T> {
 }
 
 export interface RunSSEHandlers {
+  onAgentProgress?: (text: string, eventId: number) => void;
+  onAgentProgressEvent?: (data: AgentProgressEvent, eventId: number) => void;
+  onAgentMessageEvent?: (data: AgentMessageEvent, eventId: number) => void;
   onStatus?: (status: RunSnapshot['status'], eventId: number) => void;
   onAssistantMessage?: (text: string, eventId: number) => void;
   onDecisionRequired?: (pending: NonNullable<RunSnapshot['pending']>, eventId: number) => void;
@@ -359,12 +509,29 @@ export interface RunSSEHandlers {
     eventId: number,
     meta?: { category?: string; analysis?: string | null }
   ) => void;
-  onAssistantDelta?: (delta: string, eventId: number) => void;
   onSnapshotRefresh?: (snapshot: RunSnapshot) => void;
+  onReconnect?: () => void;
   onConnectionError?: (err: unknown) => void;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'rejected', 'needs_input', 'cancelled']);
+const PERMANENT_SSE_ERRORS = new Set([401, 403, 404]);
+const MAX_CONSECUTIVE_409 = 5;
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 export function subscribeRunEvents(
   runId: string,
@@ -378,6 +545,7 @@ export function subscribeRunEvents(
   let terminalReached = false;
 
   const dispatchFrame = (idStr: string, eventType: string, dataStr: string) => {
+    if (aborted) return;
     const id = Number(idStr);
     if (!Number.isFinite(id) || processedIds.has(id)) return;
     processedIds.add(id);
@@ -401,12 +569,6 @@ export function subscribeRunEvents(
         }
         break;
       }
-      case 'assistant.delta': {
-        if (typeof payload.delta === 'string' && payload.delta) {
-          handlers.onAssistantDelta?.(payload.delta, id);
-        }
-        break;
-      }
       case 'assistant.message': {
         if (typeof payload.text === 'string') {
           handlers.onAssistantMessage?.(payload.text, id);
@@ -415,6 +577,57 @@ export function subscribeRunEvents(
       }
       case 'decision.required': {
         handlers.onDecisionRequired?.(payload as unknown as NonNullable<RunSnapshot['pending']>, id);
+        break;
+      }
+      case 'agent.progress': {
+        const roles: Record<string, [string, string]> = {
+          main: ['主 Agent', '正在分析需求'],
+          cad: ['CAD 工程师', '正在生成并校验几何草稿'],
+          simulation: ['仿真工程师', '正在匹配端口与仿真条件'],
+          review: ['审查工程师', '正在核对需求与方案'],
+          audit: ['独立复核员', '正在独立复核工程约束'],
+          analysis: ['结果分析师', '正在解读求解指标'],
+        };
+        const agent = typeof payload.agent === 'string' && payload.agent.trim() ? payload.agent.trim() : 'unknown';
+        const taskId = typeof payload.task_id === 'string' ? payload.task_id : '';
+        const stage = typeof payload.stage === 'string' && payload.stage.trim() ? payload.stage.trim() : 'running';
+        const rawAttempt = Number(payload.attempt);
+        const attempt = Number.isInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
+
+        if (taskId) {
+          handlers.onAgentProgressEvent?.({ task_id: taskId, agent, stage, attempt }, id);
+        }
+
+        const [roleLabel, runningCopy] = roles[agent] ?? ['协作角色', '处理中'];
+        const suffix = attempt > 1 ? `（第 ${attempt} 次）` : '';
+        const activity =
+          stage === 'retry'
+            ? '正在修正参数'
+            : stage === 'needs_input'
+            ? '需要补充信息'
+            : stage === 'rework'
+            ? '已退回修正'
+            : stage === 'failed'
+            ? '执行失败'
+            : stage === 'cancelled'
+            ? '已停止'
+            : stage === 'completed'
+            ? agent === 'simulation'
+              ? '参数已配置'
+              : '已完成'
+            : stage === 'running'
+            ? runningCopy
+            : '处理中';
+        handlers.onAgentProgress?.(`${roleLabel} · ${activity}${suffix}`, id);
+        break;
+      }
+      case 'agent.message': {
+        const sender = typeof payload.sender === 'string' ? payload.sender : 'unknown';
+        const recipient = typeof payload.recipient === 'string' ? payload.recipient : 'unknown';
+        const messageId = Number(payload.message_id);
+        if (Number.isFinite(messageId)) {
+          handlers.onAgentMessageEvent?.({ sender, recipient, message_id: messageId }, id);
+        }
         break;
       }
       case 'tool.progress': {
@@ -449,6 +662,34 @@ export function subscribeRunEvents(
     }
   };
 
+  const parseAndDispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let frameId = '';
+    let frameEvent = 'message';
+    const dataLines: string[] = [];
+
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, '');
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('id:')) {
+        frameId = line.slice(3).trim();
+      } else if (line.startsWith('event:')) {
+        frameEvent = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        const rawData = line.startsWith('data: ') ? line.slice(6) : line.slice(5);
+        dataLines.push(rawData);
+      }
+    }
+
+    if (frameId && dataLines.length > 0) {
+      dispatchFrame(frameId, frameEvent, dataLines.join('\n'));
+    }
+  };
+
+  let reconnectCount = 0;
+  let errorStreak = 0;
+  let consecutive409 = 0;
+
   const connectLoop = async () => {
     while (!aborted && !terminalReached) {
       controller = new AbortController();
@@ -462,20 +703,44 @@ export function subscribeRunEvents(
           signal: controller.signal,
         });
 
+        if (aborted) return;
+
         if (res.status === 409) {
-          const snap = await fetchRunSnapshot(runId);
+          consecutive409 += 1;
+          const snap = await fetchRunSnapshot(runId, controller.signal);
+          if (aborted) return;
           cursor = snap.last_event_id;
           handlers.onSnapshotRefresh?.(snap);
+          handlers.onReconnect?.();
           if (TERMINAL_STATUSES.has(snap.status)) {
             terminalReached = true;
             return;
           }
+          if (consecutive409 >= MAX_CONSECUTIVE_409) {
+            handlers.onConnectionError?.(new ApiError(409, 'SSE 游标持续冲突，已停止自动重连'));
+            return;
+          }
+          const delay409 = Math.min(400 * 2 ** (consecutive409 - 1), 6000);
+          await sleepAbortable(delay409, controller.signal);
           continue;
+        }
+
+        if (PERMANENT_SSE_ERRORS.has(res.status)) {
+          handlers.onConnectionError?.(new ApiError(res.status, `SSE status ${res.status}`));
+          return;
         }
 
         if (!res.ok || !res.body) {
           throw new ApiError(res.status, `SSE status ${res.status}`);
         }
+
+        consecutive409 = 0;
+        errorStreak = 0;
+
+        if (reconnectCount > 0) {
+          handlers.onReconnect?.();
+        }
+        reconnectCount += 1;
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
@@ -483,59 +748,58 @@ export function subscribeRunEvents(
 
         while (!aborted) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            buffer += decoder.decode();
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split('\n\n');
+          const blocks = buffer.split(/\r?\n\r?\n/);
           buffer = blocks.pop() ?? '';
 
           for (const block of blocks) {
-            const lines = block.split('\n');
-            let frameId = '';
-            let frameEvent = 'message';
-            const dataLines: string[] = [];
-
-            for (const rawLine of lines) {
-              const line = rawLine.replace(/\r$/, '');
-              if (!line || line.startsWith(':')) continue;
-              if (line.startsWith('id:')) {
-                frameId = line.slice(3).trim();
-              } else if (line.startsWith('event:')) {
-                frameEvent = line.slice(6).trim();
-              } else if (line.startsWith('data:')) {
-                dataLines.push(line.slice(5).trim());
-              }
-            }
-
-            if (frameId && dataLines.length > 0) {
-              dispatchFrame(frameId, frameEvent, dataLines.join('\n'));
+            if (block.trim()) {
+              parseAndDispatchBlock(block);
             }
           }
+        }
+
+        // Flush any trailing complete frame that lacked a terminating blank line at EOF
+        if (!aborted && buffer.trim()) {
+          parseAndDispatchBlock(buffer);
+          buffer = '';
         }
 
         if (!aborted && !terminalReached) {
           try {
-            const snap = await fetchRunSnapshot(runId);
-            if (snap.last_event_id > cursor) {
-              cursor = snap.last_event_id;
-              handlers.onSnapshotRefresh?.(snap);
-            }
+            const snap = await fetchRunSnapshot(runId, controller.signal);
+            if (aborted) return;
+            // On normal EOF/disconnect, keep `cursor` at the last actually processed SSE ID
+            // so reconnect replays any unconsumed agent/tool/artifact events without skipping.
             if (TERMINAL_STATUSES.has(snap.status)) {
               terminalReached = true;
+              handlers.onSnapshotRefresh?.(snap);
               return;
             }
           } catch {
-            // ignore transient snapshot poll failure and retry SSE
+            if (aborted) return;
+            // ignore transient snapshot poll failure and retry SSE with existing cursor
           }
-          await new Promise((r) => setTimeout(r, 400));
+          await sleepAbortable(400, controller.signal);
           continue;
         }
       } catch (err) {
         if (aborted) return;
+        if (err instanceof ApiError && PERMANENT_SSE_ERRORS.has(err.status)) {
+          handlers.onConnectionError?.(err);
+          return;
+        }
+        errorStreak += 1;
         handlers.onConnectionError?.(err);
       }
 
       if (!aborted && !terminalReached) {
-        await new Promise((r) => setTimeout(r, 1200));
+        const delayMs = Math.min(1000 * 2 ** Math.min(errorStreak - 1, 4), 15000);
+        await sleepAbortable(delayMs, controller.signal);
       }
     }
   };
@@ -546,99 +810,6 @@ export function subscribeRunEvents(
     aborted = true;
     controller.abort();
   };
-}
-
-export function computeClientPreview(design: Design): PreviewData {
-  const g = design.geometry;
-  const cw = g.continuous_channel_width || 100;
-  const cl = g.continuous_channel_length || 1000;
-  const ow = g.outlet_width || 100;
-  const ol = g.outlet_length || 1000;
-  const dw = g.dispersed_channel_width || 100;
-  const dl = g.dispersed_channel_length || 800;
-  const h = g.channel_height || 50;
-
-  if (design.chip_type === 'straight') {
-    const halfW = cw / 2;
-    const outline: [number, number][] = [
-      [-cl, -halfW],
-      [ol, -halfW],
-      [ol, halfW],
-      [-cl, halfW],
-    ];
-    const ports: PortInfo[] = [
-      { name: 'inlet_1', center_um: [-cl, 0, h / 2], normal: [-1, 0, 0], area_um2: cw * h },
-      { name: 'outlet', center_um: [ol, 0, h / 2], normal: [1, 0, 0], area_um2: ow * h },
-    ];
-    return { unit: 'um', outline, ports };
-  }
-
-  if (design.chip_type === 'T_junction') {
-    const halfCw = cw / 2;
-    const halfOw = ow / 2;
-    const halfDw = dw / 2;
-    const overlap = Math.max(cw, dw, ow) / 2;
-    const topRightY = Math.max(halfCw, halfOw);
-    const botY = -Math.max(halfCw, halfOw, overlap);
-    const pts: [number, number][] = [
-      [-cl, -halfCw],
-      [-cl, halfCw],
-    ];
-    if (topRightY > halfCw) {
-      pts.push([-overlap, halfCw], [-overlap, topRightY]);
-    }
-    pts.push(
-      [-halfDw, topRightY],
-      [-halfDw, dl],
-      [halfDw, dl],
-      [halfDw, topRightY]
-    );
-    if (topRightY > halfOw) {
-      pts.push([overlap, topRightY], [overlap, halfOw]);
-    }
-    pts.push([ol, halfOw], [ol, -halfOw]);
-    if (botY < -halfOw) {
-      pts.push([overlap, -halfOw], [overlap, botY]);
-    }
-    pts.push([halfDw, botY], [-halfDw, botY], [-overlap, botY]);
-    if (botY < -halfCw) {
-      pts.push([-overlap, -halfCw]);
-    }
-    const ports: PortInfo[] = [
-      { name: 'inlet_1', center_um: [-cl, 0, h / 2], normal: [-1, 0, 0], area_um2: cw * h },
-      { name: 'inlet_2', center_um: [0, dl, h / 2], normal: [0, 1, 0], area_um2: dw * h },
-      { name: 'outlet', center_um: [ol, 0, h / 2], normal: [1, 0, 0], area_um2: ow * h },
-    ];
-    return { unit: 'um', outline: pts, ports };
-  }
-
-  const cos30 = 0.866025403784;
-  const sin30 = 0.5;
-  const p1x = -cos30 * cl;
-  const p1y = -sin30 * cl;
-  const p2x = -cos30 * dl;
-  const p2y = sin30 * dl;
-  const hw1 = cw / 2;
-  const hw2 = dw / 2;
-  const hwo = ow / 2;
-
-  const outline: [number, number][] = [
-    [p1x + sin30 * hw1, p1y - cos30 * hw1],
-    [0, -hwo],
-    [ol, -hwo],
-    [ol, hwo],
-    [0, hwo],
-    [p2x + sin30 * hw2, p2y + cos30 * hw2],
-    [p2x - sin30 * hw2, p2y - cos30 * hw2],
-    [-hw1 * 0.6, 0],
-    [p1x - sin30 * hw1, p1y + cos30 * hw1],
-  ];
-  const ports: PortInfo[] = [
-    { name: 'inlet_1', center_um: [p1x, p1y, h / 2], normal: [-cos30, -sin30, 0], area_um2: cw * h },
-    { name: 'inlet_2', center_um: [p2x, p2y, h / 2], normal: [-cos30, sin30, 0], area_um2: dw * h },
-    { name: 'outlet', center_um: [ol, 0, h / 2], normal: [1, 0, 0], area_um2: ow * h },
-  ];
-  return { unit: 'um', outline, ports };
 }
 
 /* ---------- Universal Model API Config ---------- */
@@ -670,12 +841,6 @@ export async function updateModelConfig(
 
 export async function setDefaultModelConfig(configId: string): Promise<ModelConfigPublic> {
   return requestJson<ModelConfigPublic>(`/api/model-configs/${configId}/default`, {
-    method: 'POST',
-  });
-}
-
-export async function toggleFastModelConfig(configId: string): Promise<ModelConfigPublic> {
-  return requestJson<ModelConfigPublic>(`/api/model-configs/${configId}/fast`, {
     method: 'POST',
   });
 }
@@ -770,11 +935,12 @@ export function getLocalExeDownloadUrl(): string {
 
 export async function fetchDashboardSummary(
   range: DashboardRange = '30d',
-  projectId?: string | null
+  projectId?: string | null,
+  signal?: AbortSignal
 ): Promise<DashboardSummary> {
   const params = new URLSearchParams({ range });
   if (projectId) params.set('project_id', projectId);
-  return requestJson<DashboardSummary>(`/api/dashboard/summary?${params.toString()}`);
+  return requestJson<DashboardSummary>(`/api/dashboard/summary?${params.toString()}`, { signal });
 }
 
 /* ---------- Backend Standard DXF Export & Local Open ---------- */
@@ -805,21 +971,6 @@ export async function openArtifactLocally(
 ): Promise<{ opened: boolean; path?: string }> {
   return requestJson<{ opened: boolean; path?: string }>(
     `/api/artifacts/${artifactId}/open-local`,
-    { method: 'POST' }
-  );
-}
-
-/* ---------- v2.0 Local Storage Stats & Cache Cleanup ---------- */
-
-export async function fetchStorageStats(): Promise<StorageStats> {
-  return requestJson<StorageStats>('/api/storage/stats');
-}
-
-export async function cleanupStorageCache(
-  keepLatestJobs = 3
-): Promise<StorageCleanupResult> {
-  return requestJson<StorageCleanupResult>(
-    `/api/storage/cleanup?keep_latest_jobs=${encodeURIComponent(String(keepLatestJobs))}`,
     { method: 'POST' }
   );
 }

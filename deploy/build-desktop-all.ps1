@@ -1,0 +1,44 @@
+<#
+.SYNOPSIS
+  Build all-in-one FlowChip Studio Desktop (Electron + Bundled Backend EXE).
+.DESCRIPTION
+  1. Builds Pi multi-agent runtime (agent/dist/main.mjs)
+  2. Builds frontend production bundle (frontend/dist)
+  3. Builds standalone backend executable (dist/FlowChipStudio.exe)
+  4. Packages Windows NSIS Installer + Portable ZIP with Electron + bundled backend into frontend/release/
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File deploy/build-desktop-all.ps1
+#>
+param(
+  [switch]$SkipBackendExe
+)
+
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $Root
+
+if (-not $SkipBackendExe) {
+  Write-Host "=== [1/2] Building standalone backend executable (dist/FlowChipStudio.exe) ===" -ForegroundColor Cyan
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "deploy\build-local-exe.ps1")
+  if ($LASTEXITCODE -ne 0) { throw "Backend exe build failed" }
+} else {
+  Write-Host "=== [1/2] Skipping backend exe build (using existing dist/FlowChipStudio.exe) ===" -ForegroundColor Yellow
+  & npm.cmd --prefix frontend run build
+  if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+}
+
+$BackendExe = Join-Path $Root "dist\FlowChipStudio.exe"
+if (-not (Test-Path $BackendExe)) {
+  throw "Missing $BackendExe. Run without -SkipBackendExe first."
+}
+
+Write-Host "=== [2/2] Packaging Electron Desktop All-in-One (NSIS + Portable ZIP) ===" -ForegroundColor Cyan
+& npm.cmd --prefix frontend run package:win
+if ($LASTEXITCODE -ne 0) { throw "Electron packaging failed" }
+
+Write-Host ""
+Write-Host "Desktop all-in-one packages ready in: $(Join-Path $Root 'frontend\release')" -ForegroundColor Green
+Get-ChildItem (Join-Path $Root "frontend\release") -File | Where-Object { $_.Extension -in ".exe", ".zip" } | ForEach-Object {
+  $mb = [math]::Round($_.Length / 1MB, 1)
+  Write-Host "  - $($_.Name) ($mb MB)" -ForegroundColor Green
+}

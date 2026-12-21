@@ -1,4 +1,4 @@
-name: Build & Release FlowChipStudio.exe
+name: Build & Release FlowChip Studio Desktop
 
 on:
   push:
@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. v0.2.0 or latest)'
+        description: 'Release tag name (e.g. v1.2.0)'
         required: false
-        default: 'v0.2.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-windows-exe:
+  build-windows-release:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -24,14 +24,24 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            agent/package-lock.json
 
-      - name: Build frontend dist
+      - name: Build Pi runtime
+        working-directory: agent
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build & test frontend
         working-directory: frontend
         run: |
           npm ci
+          npm run test
+          npm run typecheck
           npm run build
 
       - name: Setup Python
@@ -43,13 +53,16 @@ jobs:
       - name: Install Python dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Test backend with Pi
+        run: python -m pytest tests -q
 
       - name: Build FlowChipStudio.exe with PyInstaller
         run: |
           pyinstaller --noconfirm --clean FlowChipStudio.spec
 
-      - name: Verify executable artifact
+      - name: Verify backend executable artifact
         shell: pwsh
         run: |
           $exe = "dist\FlowChipStudio.exe"
@@ -57,17 +70,41 @@ jobs:
           $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
           Write-Host "Built $exe ($sizeMb MB)"
           & $exe --help
+          & $exe --check-agent
+          if ($LASTEXITCODE -ne 0) { throw "Pi self-check failed" }
+          python -m scripts.smoke_pi_exe
 
-      - name: Upload Release Asset
+      - name: Package Electron Desktop All-in-One (Windows x64)
+        working-directory: frontend
+        run: npm run package:win
+
+      - name: Verify desktop packages
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem "frontend\release" -File | Where-Object { $_.Extension -in ".exe", ".zip" }
+          if (-not $files) { throw "No Electron desktop release packages were generated" }
+          foreach ($f in $files) {
+            $mb = [math]::Round($f.Length / 1MB, 1)
+            Write-Host "Built desktop artifact: $($f.Name) ($mb MB)"
+          }
+
+      - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
-          name: FlowChip Studio Local Agent (${{ github.event.inputs.release_tag || github.ref_name }})
+          name: FlowChip Studio Desktop (${{ github.event.inputs.release_tag || github.ref_name }})
           body: |
-            ## FlowChip Studio 本地 Agent（Windows 免安装版）
+            ## FlowChip Studio 桌面一体版（Windows x64，开箱即用）
 
-            1. 下载下方 `FlowChipStudio.exe`
-            2. 双击运行（自动在 `127.0.0.1:18765` 启动本地服务，无需安装 Python）
-            3. 在工作台「设置 → 模型与 API」填写你自己的大模型 API Key 即可使用，所有项目与数据均保存在本机 `~/.flowchip-studio/`。
-          files: dist/FlowChipStudio.exe
+            已将 **Electron 桌面客户端 + Python/CAD 引擎 + Pi 多 Agent 运行时** 打包为一体，无需安装 Python 或 Node.js：
+
+            - **安装版（推荐）**：下载 `FlowChip-Studio-Setup-*.exe`，双击安装后直接打开桌面图标使用。
+            - **免安装便携版**：下载 `FlowChip-Studio-Portable-*.zip`，解压后双击 `FlowChip Studio.exe` 即可使用。
+            - **单文件浏览器版**：下载 `FlowChipStudio.exe`，双击后在浏览器打开 `http://127.0.0.1:18765`。
+
+            > 首次打开后，在左下角「设置 → 模型与 API」填写自己的大模型 API Key 即可开始设计。所有项目与数据均保存在本机 `~/.flowchip-studio/`，升级软件不丢失数据。
+          files: |
+            frontend/release/FlowChip-Studio-Setup-*.exe
+            frontend/release/FlowChip-Studio-Portable-*.zip
+            dist/FlowChipStudio.exe
           make_latest: true

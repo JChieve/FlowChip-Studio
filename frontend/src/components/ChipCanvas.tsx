@@ -1,4 +1,4 @@
-import React, { useState, useRef, useLayoutEffect } from 'react';
+import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
   Hand,
   ZoomIn,
@@ -178,6 +178,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
+  const measuredWidthsRef = useRef<Record<string, number>>({});
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const textRefs = useRef<Record<string, SVGTextElement | null>>({});
   const dimTextRef = useRef<SVGTextElement | null>(null);
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
@@ -219,6 +221,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   useLayoutEffect(() => {
     const next: Record<string, number> = {};
+    const prev = measuredWidthsRef.current;
     let changed = false;
 
     for (const [key, el] of Object.entries(textRefs.current)) {
@@ -227,7 +230,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         const w = Math.ceil(el.getBBox().width);
         if (w > 0) {
           next[key] = w;
-          if (Math.abs((measuredWidths[key] ?? 0) - w) > 0.5) {
+          if (Math.abs((prev[key] ?? 0) - w) > 0.5) {
             changed = true;
           }
         }
@@ -241,7 +244,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         const dwBox = Math.ceil(dimTextRef.current.getBBox().width);
         if (dwBox > 0) {
           next.__dim__ = dwBox;
-          if (Math.abs((measuredWidths.__dim__ ?? 0) - dwBox) > 0.5) {
+          if (Math.abs((prev.__dim__ ?? 0) - dwBox) > 0.5) {
             changed = true;
           }
         }
@@ -251,9 +254,22 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     }
 
     if (changed) {
+      measuredWidthsRef.current = next;
       setMeasuredWidths(next);
     }
-  }, [previewData, design, showDims, mode, measuredWidths]);
+  }, [previewData, design, showDims, mode]);
+
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 10 : -10;
+      setZoom((z) => Math.max(50, Math.min(250, z + delta)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!panMode && e.button !== 1) return;
@@ -276,12 +292,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   const handleMouseUp = () => {
     dragRef.current.active = false;
-  };
-
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 10 : -10;
-    setZoom((z) => Math.max(50, Math.min(250, z + delta)));
   };
 
   const resetView = () => {
@@ -993,12 +1003,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   return (
     <div
+      ref={canvasContainerRef}
       className={`canvas ${mode === 'simulation' ? 'canvas-sim' : ''} ${panMode ? 'panning' : ''}`}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
-      onWheel={handleWheel}
     >
       <div className="canvas-info">
         {mode === 'preview' ? (
@@ -1081,7 +1091,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           }}
         >
           {mode === 'preview' ? (
-            (preferServerOutline || isBlocks) && hasServerShapes ? (
+            (preferServerOutline || isCustomLayout) && hasServerShapes ? (
               renderPolygonOutline()
             ) : isCustomLayout ? (
               <g>
