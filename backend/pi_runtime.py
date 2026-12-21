@@ -1,7 +1,9 @@
 """Per-round Pi subprocess. Only Python can authorize tools and produce a proposal."""
 import json
+import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import threading
@@ -14,6 +16,8 @@ from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 from backend import agent, llm, pi_review
 from backend.storage import encode
 from backend.agent_team import ROOT, Team, profile
+
+LOG = logging.getLogger("flowchip.pi")
 
 
 ENTRY = ROOT / ("dist/main.mjs" if getattr(sys, "frozen", False) else "runtime/main.ts")
@@ -111,15 +115,52 @@ class Round:
                 reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
             meta = reply.response_metadata or {}
             truncated = (meta.get("finish_reason") or meta.get("stop_reason")) in {"length", "max_tokens"}
-            invalid = (reply.invalid_tool_calls or len(reply.tool_calls) > 1
-                       or any(call["name"] not in self.tools for call in reply.tool_calls)
-                       or (not reply.tool_calls and self.role not in {"main", "analysis"}))
+            # Filter to authorized tool calls; if a model emitted multiple calls, keep the first authorized one
+            valid_calls = [call for call in reply.tool_calls if call["name"] in self.tools]
+            if len(valid_calls) > 1:
+                valid_calls = [valid_calls[0]]
+            # Fallback: if CAD agent wrote a ```python ... ``` MicrofluidicsKernel script in text instead of tool_calls
+            if not valid_calls and not reply.invalid_tool_calls and self.role == "cad" and "propose_cad_script" in self.tools:
+                m_py = re.search(r"```python\s*\n(.*?)```", reply.text or "", re.DOTALL)
+                if m_py and any(tok in m_py.group(1) for tok in ("def build", "cb.", "chip.", "mark_inlet")):
+                    spec_h = (self.state.get("spec") or {}).get("channel_height") or 50.0
+                    valid_calls = [{
+                        "id": f"call_extracted_{self.attempt}",
+                        "name": "propose_cad_script",
+                        "args": {
+                            "script": {
+                                "channel_height": float(spec_h),
+                                "script_code": m_py.group(1).strip(),
+                                "script_summary": "从模型输出提取的参数化微流控 CAD 脚本",
+                            }
+                        },
+                    }]
+            empty_main = not valid_calls and self.role in {"main", "analysis"} and not (reply.text or "").strip()
+            invalid = (
+                bool(reply.invalid_tool_calls)
+                or (not valid_calls and self.role not in {"main", "analysis"})
+                or empty_main
+            )
             if not truncated and not invalid:
+                reply.tool_calls = valid_calls
                 break
+            reason = (
+                "truncated" if truncated
+                else f"invalid_tool_calls={reply.invalid_tool_calls[:1]}" if reply.invalid_tool_calls
+                else "empty_reply" if empty_main
+                else "missing_tool_call"
+            )
+            LOG.warning("Pi role=%s attempt=%d/%d rejected (%s)", self.role, self.attempt, self.limit, reason)
             if self.attempt >= self.limit:
                 raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
             self.progress("retry")
-            self.messages.append(HumanMessage(content="上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。"))
+            if reply.invalid_tool_calls:
+                hint_msg = "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。"
+            elif not valid_calls and self.role == "cad":
+                hint_msg = "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。"
+            else:
+                hint_msg = "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。"
+            self.messages.append(HumanMessage(content=hint_msg))
         self.messages.append(reply)
         self.text = (reply.text or "").strip()[:6000]
         self.pending = reply.tool_calls[0] if reply.tool_calls else None

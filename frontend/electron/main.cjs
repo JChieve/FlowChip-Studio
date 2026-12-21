@@ -733,7 +733,7 @@ ipcMain.handle('fc:choose-data-dir', async () => {
     stopOwnedBackend();
     await new Promise((r) => setTimeout(r, 700));
     // Preserve saved encrypted API keys & database when moving to an empty folder
-    for (const fname of ['llm.key', 'flowchip.db', 'flowchip.db-wal', 'flowchip.db-shm']) {
+    for (const fname of ['llm.key', 'flowchip.sqlite3', 'flowchip.sqlite3-wal', 'flowchip.sqlite3-shm']) {
       const src = path.join(oldDir, fname);
       const dst = path.join(nextDir, fname);
       if (fs.existsSync(src) && !fs.existsSync(dst)) {

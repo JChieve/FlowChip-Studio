@@ -22,6 +22,7 @@ import {
   DEFAULT_LOCAL_AGENT_URL,
   createModelConfig,
   deleteModelConfig,
+  discoverModelsDraft,
   fetchModelConfigModels,
   setDefaultModelConfig,
   testModelConfig,
@@ -139,6 +140,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [discovering, setDiscovering] = useState(false);
+  const [draftModels, setDraftModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -174,9 +176,47 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setModel(editingConfig.model);
     setBaseUrl(editingConfig.base_url || '');
     setApiKey('');
+    setDraftModels(editingConfig.available_models || []);
     setFormError(null);
     setTestResult(null);
   }, [editingConfigId]);
+
+  // Auto-discover available models after user fills a valid Base URL + API Key (or Ollama)
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'providers') return;
+    const cleanUrl = baseUrl.trim();
+    const cleanKey = apiKey.trim();
+    if (!/^https?:\/\/[^/\s]+/i.test(cleanUrl)) return;
+    if (provider !== 'ollama' && cleanKey.length < 8) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setDiscovering(true);
+      discoverModelsDraft({
+        provider,
+        base_url: cleanUrl,
+        api_key: cleanKey || null,
+        config_id: editingId,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          const ids = res.models.map((m) => m.id).filter(Boolean);
+          if (ids.length > 0) {
+            setDraftModels(ids);
+            setModel((prev) => (prev.trim() ? prev : ids[0]));
+          }
+        })
+        .catch(() => {
+          // Silent on auto-discover; manual button still reports detailed errors
+        })
+        .finally(() => {
+          if (!cancelled) setDiscovering(false);
+        });
+    }, 650);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, activeTab, provider, baseUrl, apiKey, editingId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -197,18 +237,43 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setBaseUrl('https://api.deepseek.com');
     setModel('deepseek-chat');
     setApiKey('');
+    setDraftModels([]);
     setFormError(null);
     setTestResult(null);
   };
 
-  const handleDiscover = async (configId: string) => {
+  const handleDiscover = async () => {
+    const cleanUrl = baseUrl.trim();
+    const cleanKey = apiKey.trim();
+    if (!cleanUrl) {
+      onToast('请先填写 API Base URL');
+      return;
+    }
+    if (!cleanKey && !editingConfig?.has_api_key && provider !== 'ollama') {
+      onToast('请先填写 API Key 再拉取可用模型');
+      return;
+    }
     setDiscovering(true);
     try {
-      const res = await fetchModelConfigModels(configId);
-      await onRefreshModels();
-      onToast(res.models.length > 0 ? `已拉取 ${res.models.length} 个可用模型` : '该接口未返回模型列表');
+      const res = editingConfig && !cleanKey && cleanUrl === (editingConfig.base_url || '')
+        ? await fetchModelConfigModels(editingConfig.id)
+        : await discoverModelsDraft({
+            provider,
+            base_url: cleanUrl,
+            api_key: cleanKey || null,
+            config_id: editingConfig?.id || null,
+          });
+      const ids = res.models.map((m) => m.id).filter(Boolean);
+      setDraftModels(ids);
+      if (ids.length > 0 && !model.trim()) {
+        setModel(ids[0]);
+      }
+      if (editingConfig && !cleanKey) {
+        await onRefreshModels();
+      }
+      onToast(ids.length > 0 ? `已拉取 ${ids.length} 个可用模型，点击下方标签即可选用` : '该接口未返回模型列表，可手动输入模型 ID');
     } catch (err) {
-      onToast(err instanceof ApiError ? err.detail : '拉取模型列表失败');
+      onToast(err instanceof ApiError ? `拉取失败：${err.detail}` : '拉取模型列表失败');
     } finally {
       setDiscovering(false);
     }
@@ -619,42 +684,46 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] text-[var(--text-2)]">默认模型 ID</span>
-                    {editingConfig && (
-                      <button
-                        type="button"
-                        disabled={discovering}
-                        onClick={() => void handleDiscover(editingConfig.id)}
-                        className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
-                      >
-                        <RefreshCw className={`h-3 w-3 ${discovering ? 'fc-spin' : ''}`} />
-                        <span>拉取可用模型</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      disabled={discovering}
+                      onClick={() => void handleDiscover()}
+                      className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${discovering ? 'fc-spin' : ''}`} />
+                      <span>{discovering ? '拉取中…' : '拉取可用模型'}</span>
+                    </button>
                   </div>
                   <input
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
+                    placeholder="填完 URL 和 API Key 后会自动拉取，也可手动输入"
                     className="fc-input mono w-full"
                   />
-                  {editingConfig?.available_models && editingConfig.available_models.length > 0 && (
-                    <div className="fc-scroll mt-1 flex max-h-[84px] flex-wrap gap-1">
-                      {editingConfig.available_models.slice(0, 40).map((mid) => (
-                        <button
-                          key={mid}
-                          type="button"
-                          onClick={() => setModel(mid)}
-                          className={`mono cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] ${
-                            model === mid
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                              : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
-                          }`}
-                        >
-                          {mid}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const modelsToShow =
+                      draftModels.length > 0 ? draftModels : editingConfig?.available_models || [];
+                    if (modelsToShow.length === 0) return null;
+                    return (
+                      <div className="fc-scroll mt-1 flex max-h-[96px] flex-wrap gap-1">
+                        {modelsToShow.slice(0, 60).map((mid) => (
+                          <button
+                            key={mid}
+                            type="button"
+                            onClick={() => setModel(mid)}
+                            className={`mono cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] ${
+                              model === mid
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            {mid}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {formError && (

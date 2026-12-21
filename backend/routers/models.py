@@ -4,6 +4,7 @@ import time
 
 import httpx
 from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
 
 from backend import llm
 from backend.llm_client import LLMMessage
@@ -11,6 +12,52 @@ from backend.schema import ID
 from backend.storage import db, now, uid
 
 LOG = logging.getLogger("flowchip.models")
+
+
+class DiscoverModelsInput(BaseModel):
+    provider: str = Field(max_length=40)
+    base_url: str | None = Field(default=None, max_length=2000)
+    api_key: str | None = Field(default=None, max_length=2000)
+    config_id: str | None = Field(default=None, max_length=128)
+
+
+def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: float = 20.0) -> tuple[list[str], bool]:
+    if provider not in llm.PROVIDERS:
+        raise HTTPException(422, "UNSUPPORTED_PROVIDER")
+    clean_base = (base_url or llm.PROVIDERS[provider][2] or "").strip().rstrip("/")
+    if clean_base.endswith("/chat/completions"):
+        clean_base = clean_base[:-len("/chat/completions")].rstrip("/")
+    anthropic = llm.PROVIDERS[provider][1] == "anthropic"
+    if anthropic and clean_base.endswith("/v1"):
+        clean_base = clean_base[:-3].rstrip("/")
+    if not clean_base.startswith(("http://", "https://")):
+        raise HTTPException(422, "INVALID_BASE_URL")
+    headers = (
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+        if anthropic
+        else {"Authorization": "Bearer " + (api_key or "ollama")}
+    )
+    path = "/v1/models" if anthropic else "/models"
+    if provider == "opencode_go" and clean_base.endswith("/openai/v1"):
+        clean_base = clean_base.removesuffix("/openai/v1")
+        path = "/v1/models"
+    headers.update(llm.provider_headers({"provider": provider}))
+    with httpx.Client(timeout=min(float(timeout or 20.0), 30.0), follow_redirects=False) as client:
+        response = client.get(clean_base + path, headers=headers)
+        response.raise_for_status()
+        data = response.json()
+    raw_items = data.get("data") if isinstance(data, dict) else data
+    if raw_items is None and isinstance(data, dict):
+        raw_items = data.get("models", [])
+    items = raw_items if isinstance(raw_items, list) else []
+    strip_prefix = provider == "gemini"
+    model_ids = list(dict.fromkeys(
+        (item["id"].strip()[len("models/"):] if strip_prefix and item["id"].strip().startswith("models/") else item["id"].strip())
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
+    ))
+    has_more = bool(data.get("has_more", False)) if isinstance(data, dict) else False
+    return model_ids, has_more
 
 
 def _safe_error_detail(exc: Exception, api_key: str) -> str:
@@ -138,34 +185,38 @@ def register_routes(app, owner):
                         config.get("provider"), config.get("model"), code, detail)
             return {"ok": False, "error": code, "detail": detail}
 
+    @app.post("/api/model-configs/discover")
+    def discover_draft(body: DiscoverModelsInput, identity: str = Depends(owner)):
+        api_key = (body.api_key or "").strip()
+        base_url = (body.base_url or "").strip()
+        if not api_key and body.config_id:
+            with db() as conn:
+                saved = llm.decrypt(owned(conn, body.config_id, identity)["config"])
+                api_key = saved.get("api_key", "")
+                if not base_url:
+                    base_url = saved.get("base_url", "")
+        if not api_key and body.provider != "ollama":
+            raise HTTPException(422, "API_KEY_REQUIRED")
+        try:
+            model_ids, has_more = _fetch_remote_models(body.provider, base_url, api_key)
+            return {
+                "models": [{"id": mid} for mid in model_ids],
+                "has_more": has_more,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+            raise HTTPException(502, "MODEL_LIST_UNAVAILABLE" if status in {404, 405} else llm.error_code(exc)) from None
+
     @app.get("/api/model-configs/{config_id}/models")
     def models(config_id: ID, identity: str = Depends(owner)):
         with db() as conn:
             config = llm.decrypt(owned(conn, config_id, identity)["config"])
-        anthropic = llm.PROVIDERS[config["provider"]][1] == "anthropic"
-        headers = ({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"} if anthropic else
-                   {"Authorization": "Bearer " + (config["api_key"] or "ollama")})
-        path = "/v1/models" if anthropic else "/models"
-        base_url = config["base_url"]
-        if config["provider"] == "opencode_go" and base_url.endswith("/openai/v1"):
-            base_url = base_url.removesuffix("/openai/v1")
-            path = "/v1/models"
-        headers.update(llm.provider_headers(config))
         try:
-            with httpx.Client(timeout=config["timeout"], follow_redirects=False) as client:
-                response = client.get(base_url + path, headers=headers)
-                response.raise_for_status()
-                data = response.json()
-            raw_items = data.get("data") if isinstance(data, dict) else data
-            if raw_items is None and isinstance(data, dict):
-                raw_items = data.get("models", [])
-            items = raw_items if isinstance(raw_items, list) else []
-            strip_prefix = config["provider"] == "gemini"
-            model_ids = list(dict.fromkeys(
-                (item["id"].strip()[len("models/"):] if strip_prefix and item["id"].strip().startswith("models/") else item["id"].strip())
-                for item in items
-                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
-            ))
+            model_ids, has_more = _fetch_remote_models(
+                config["provider"], config["base_url"], config["api_key"], config.get("timeout", 20.0)
+            )
             with db(write=True) as conn:
                 row = owned(conn, config_id, identity)
                 latest = llm.decrypt(row["config"])
@@ -173,7 +224,7 @@ def register_routes(app, owner):
                 conn.execute("UPDATE model_configs SET config=? WHERE id=?", (llm.encrypt(latest), config_id))
             return {
                 "models": [{"id": mid} for mid in model_ids],
-                "has_more": bool(data.get("has_more", False)) if isinstance(data, dict) else False,
+                "has_more": has_more,
             }
         except Exception as exc:
             # Some compatible services do not implement model discovery; IDs can be configured manually.

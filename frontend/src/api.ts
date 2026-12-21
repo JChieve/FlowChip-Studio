@@ -861,6 +861,18 @@ export async function fetchModelConfigModels(configId: string): Promise<ModelDis
   return requestJson<ModelDiscoveryResult>(`/api/model-configs/${configId}/models`);
 }
 
+export async function discoverModelsDraft(payload: {
+  provider: string;
+  base_url: string;
+  api_key?: string | null;
+  config_id?: string | null;
+}): Promise<ModelDiscoveryResult> {
+  return requestJson<ModelDiscoveryResult>('/api/model-configs/discover', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
 /* ---------- Personal COMSOL Compute Relay ---------- */
 
 export async function fetchMyComputeNodes(): Promise<MyComputeNodesResponse> {
