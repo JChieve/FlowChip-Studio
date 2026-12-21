@@ -6,14 +6,13 @@ import re
 import time
 from typing import Any, Literal, TypedDict
 
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.tools import tool
+from backend.llm_client import HumanMessage, SystemMessage, tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from backend.llm import create_model, record_usage
 from backend.schema import BlockElement, BlocksPattern, Design, Length, Simulation
 from backend.storage import encode
-from engineering.cad import preview as cad_preview
+from engineering.cad import lint_design, preview as cad_preview
 
 LOG = logging.getLogger("flowchip.agent")
 
@@ -415,6 +414,51 @@ def propose_design(design: Design) -> str:
 def patch_blocks(patch: BlocksPatchInput) -> str:
     """Incrementally patch an existing `blocks` confirmed_parent design without rewriting the whole JSON."""
     return "几何增量修改已校验"
+
+
+class CadScriptInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    channel_height: Length = Field(description="Uniform single-layer channel height in um")
+    fillet_radius_um: float | None = Field(default=None, ge=0.0, le=5000.0, allow_inf_nan=False)
+    script_summary: str = Field(min_length=1, max_length=400, description="Brief Chinese summary of the scripted geometry")
+    script_code: str = Field(
+        min_length=20,
+        max_length=40_000,
+        description="Python code defining `def build(chip: ChipBuilder): ...` using MicrofluidicsKernel",
+    )
+
+
+@tool
+def propose_cad_script(script: CadScriptInput) -> str:
+    """Validate a parametric Python CAD script using MicrofluidicsKernel and GeometryLinter."""
+    return "参数化脚本几何已校验"
+
+
+def validate_cad_script_proposal(args: dict[str, Any], spec: dict[str, Any]) -> Design:
+    raw = args.get("script") if isinstance(args, dict) and "script" in args else args
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    script_obj = CadScriptInput.model_validate(raw)
+    fillet = script_obj.fillet_radius_um
+    if fillet is None and spec.get("fillet_radius_um") is not None:
+        sf = float(spec["fillet_radius_um"])
+        fillet = None if sf <= 0 else sf
+    design = Design.model_validate({
+        "chip_type": "script",
+        "geometry": {
+            "unit": "um",
+            "channel_height": script_obj.channel_height,
+            "fillet_radius_um": fillet,
+            "script_code": script_obj.script_code,
+            "script_summary": script_obj.script_summary,
+        },
+        "simulation": None,
+    })
+    report = lint_design(design)
+    if not report.ok:
+        raise ValueError(report.to_prompt_feedback())
+    return design
 
 
 @tool

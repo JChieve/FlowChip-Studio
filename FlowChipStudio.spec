@@ -26,9 +26,9 @@ frontend_dist = ROOT / "frontend" / "dist"
 if frontend_dist.is_dir():
     datas.append((str(frontend_dist), "frontend_dist"))
 
-freecad_script = ROOT / "engineering" / "freecad_export.py"
+freecad_script = ROOT / "engineering" / "cad" / "freecad_export.py"
 if freecad_script.is_file():
-    datas.append((str(freecad_script), "engineering"))
+    datas.append((str(freecad_script), "engineering/cad"))
 
 hiddenimports = [
     "uvicorn.logging",
@@ -43,6 +43,7 @@ hiddenimports = [
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "backend.api",
+    "backend.auth",
     "backend.worker",
     "backend.agent",
     "backend.agent_team",
@@ -50,18 +51,21 @@ hiddenimports = [
     "backend.pi_review",
     "backend.logging_setup",
     "backend.llm",
-    "backend.model_api",
-    "backend.compute_api",
+    "backend.llm_client",
+    "backend.routers.models",
+    "backend.routers.compute",
+    "backend.routers.storage",
     "backend.storage",
     "backend.schema",
-    "engineering.server",
     "engineering.cad",
-    "engineering.comsol_client",
-    "engineering.comsol_solver",
-    "engineering.comsol_mcp",
+    "engineering.cad.mcp_server",
+    "engineering.comsol",
+    "engineering.comsol.client",
+    "engineering.comsol.solver",
+    "engineering.comsol.mcp_server",
 ]
 
-for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "langchain_openai", "langchain_anthropic"):
+for pkg in ("uvicorn", "fastapi", "starlette", "mcp", "backend.storage", "backend.routers", "engineering.cad", "engineering.comsol"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:
@@ -89,6 +93,7 @@ exe = EXE(
     a.datas,
     [],
     name="FlowChipStudio",
+    icon=str(ROOT / "frontend" / "electron" / "icon.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -12,12 +12,13 @@ from backend.storage import db
 from engineering.comsol.client import solver_capabilities
 
 _DASHBOARD_STAGE_LABELS = {
-    "language": "需求理解 (Router)",
+    "language": "需求理解 (Language)",
     "compiler": "CAD 编译 (Compiler)",
     "comsol": "仿真配置 (COMSOL)",
+    "review": "工程评审 (Review)",
+    "audit": "工程复核 (Audit)",
     "analysis": "结果分析 (Analysis)",
     "error_feedback": "错误诊断 (Feedback)",
-    "visual_critic": "视觉自检 (Vision)",
     "title": "项目命名 (Title)",
 }
 
@@ -129,7 +130,6 @@ def register_dashboard_routes(app: FastAPI) -> None:
                 cac = int(r["cached_tokens"] or 0)
                 tot = int(r["total_tokens"] or (inp + out))
                 lat = int(r["latency_ms"] or 0)
-
                 total_tokens += tot
                 input_tokens += inp
                 output_tokens += out

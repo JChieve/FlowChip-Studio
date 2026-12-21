@@ -112,7 +112,7 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
 
 @pytest.mark.parametrize("scenario", ["retry", "cancel", "clarify", "simulate_current", "exhaust"])
 def test_pi_delegation(client, monkeypatch, scenario):
-    from langchain_core.messages import AIMessage, ToolMessage
+    from backend.llm_client import AIMessage, ToolMessage
 
     monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
     stages = []
@@ -168,7 +168,7 @@ SIMULATION = {"density_kg_m3": 998, "dynamic_viscosity_pa_s": 0.001,
     "disabled_3d", "unknown_port", "clarify_flow", "cad_only_review", "height_mismatch",
 ])
 def test_pi_review_and_simulation(client, monkeypatch, scenario):
-    from langchain_core.messages import AIMessage, ToolMessage
+    from backend.llm_client import AIMessage, ToolMessage
 
     monkeypatch.setenv("FLOWCHIP_LLM_KEY", "fixture-only")
     monkeypatch.setenv("FLOWCHIP_ENABLE_3D_SIM", "0")

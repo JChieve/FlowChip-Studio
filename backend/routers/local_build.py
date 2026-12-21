@@ -1,4 +1,4 @@
-"""Local PyInstaller EXE build & download router (extracted from api.py)."""
+"""Local PyInstaller EXE build & download router."""
 from __future__ import annotations
 
 import os
@@ -12,11 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 _exe_build_lock = threading.Lock()
-_exe_build_state: dict = {
-    "state": "idle",
-    "log_lines": [],
-    "error": None,
-}
+_exe_build_state: dict = {"state": "idle", "log_lines": [], "error": None}
 
 
 def _repo_root() -> Path:

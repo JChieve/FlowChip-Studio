@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import secrets
-from typing import Annotated
+from typing import Annotated, get_args
 
 from fastapi import Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from backend import llm
+from backend.schema import AgentRole
 from backend.storage import db, encode
 from engineering.cad import freecad_artifacts
 from engineering.comsol.client import solver_capabilities
@@ -78,6 +79,9 @@ def capabilities_payload(conn, identity: str) -> dict:
     return {
         "model_configured": active is not None,
         "active_model": active,
+        "agent_runtime": "pi",
+        "agent_modes": ["subagents", "team"],
+        "agent_roles": list(get_args(AgentRole)),
         "templates": ["straight", "T_junction", "Y_junction", "modular", "blocks", "script"],
         "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],
         "solver_configured": solver["solver_configured"],

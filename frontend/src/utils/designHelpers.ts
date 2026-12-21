@@ -24,6 +24,7 @@ export const CHIP_TYPE_LABELS: Record<Design['chip_type'], string> = {
   Y_junction: 'Y 型混合 (Y_junction)',
   modular: '模块化拼接 (modular)',
   blocks: '积木自由布局 (blocks)',
+  script: '参数化脚本 (script)',
 };
 
 const BLOCKS_INLET_RE = /^(?:w_)?(?:inlet|input|in|feed|sample|sheath)(?:$|[_-]|\d)/i;

@@ -72,6 +72,12 @@ def event(conn, run_id: str, kind: str, **payload: Any) -> None:
 
 
 def set_run(conn, run_id: str, status: str, **fields: Any) -> None:
+    if status in {"cancelled", "failed", "needs_input", "completed", "awaiting_confirmation"}:
+        conn.execute(
+            """UPDATE agent_tasks SET state=?,finished_at=?
+               WHERE run_id=? AND state='running'""",
+            (status if status in {"failed", "cancelled", "needs_input"} else "completed", now(), run_id),
+        )
     allowed = {"pending", "answer", "version_id", "error", "checkpoint_state"}
     if fields.keys() - allowed:
         raise ValueError(f"Invalid run fields: {fields.keys() - allowed}")

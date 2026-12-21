@@ -11,7 +11,7 @@ import sqlite3
 from backend.storage.db import root
 
 LOG = logging.getLogger("flowchip.migrations")
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -114,9 +114,30 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE model_configs ADD COLUMN tier TEXT NOT NULL DEFAULT 'main'")
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS agent_settings (
+      run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+      mode TEXT NOT NULL, models TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS agent_tasks (
+      id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      role TEXT NOT NULL, state TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0,
+      skills TEXT NOT NULL, created_at TEXT NOT NULL, finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS agent_tasks_run ON agent_tasks(run_id);
+    CREATE TABLE IF NOT EXISTS agent_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+      sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS agent_messages_run ON agent_messages(run_id);
+    """)
+
+
 MIGRATIONS = [
     (1, _migrate_v1),
     (2, _migrate_v2),
+    (3, _migrate_v3),
 ]
 
 

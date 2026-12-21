@@ -14,7 +14,6 @@ import argparse
 import multiprocessing
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -64,33 +63,18 @@ def _detect_local_comsol() -> str | None:
     return None
 
 
-def _wait_for_health(url: str, timeout_s: float = 25.0) -> bool:
+def _wait_and_open_browser(url: str, open_browser: bool) -> None:
     health_url = f"{url}/healthz"
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
+    for _ in range(60):
         try:
             with urllib.request.urlopen(health_url, timeout=1.5) as resp:
                 if resp.status == 200:
-                    return True
+                    break
         except Exception:
-            time.sleep(0.25)
-    return False
-
-
-def _pick_available_port(preferred: int) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind(("127.0.0.1", preferred))
-            return preferred
-        except OSError:
-            s.bind(("127.0.0.1", 0))
-            return int(s.getsockname()[1])
-
-
-def _wait_and_open_browser(url: str, open_browser: bool) -> None:
-    if not _wait_for_health(url):
+            time.sleep(0.35)
+    else:
         return
+
     print(f"\n  [OK] FlowChip Local Agent 已就绪！")
     print(f"  本地工作台地址: {url}/#/workbench")
     print(f"  本地首页地址:   {url}/")
@@ -127,8 +111,7 @@ def main() -> int:
     parser.add_argument("--check-agent", action="store_true", help="Verify the bundled Pi runtime offline")
     parser.add_argument("--port", type=int, default=int(os.getenv("FLOWCHIP_PORT", "18765")))
     parser.add_argument("--data-dir", type=str, default="")
-    parser.add_argument("--no-browser", action="store_true", help="Do not open any UI automatically")
-    parser.add_argument("--browser", action="store_true", help="Open in external system browser instead of native desktop window")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open the browser automatically")
     args = parser.parse_args()
     if args.check_agent:
         from backend.pi_runtime import check_runtime
@@ -142,20 +125,11 @@ def main() -> int:
     data_dir.mkdir(parents=True, exist_ok=True)
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    # Guard stdout/stderr when running as a windowless Windows GUI executable (console=False)
-    if sys.stdout is None or sys.stderr is None:
-        launcher_log = open(log_dir / "launcher.log", "a", encoding="utf-8")
-        if sys.stdout is None:
-            sys.stdout = launcher_log
-        if sys.stderr is None:
-            sys.stderr = launcher_log
-
-    chosen_port = _pick_available_port(args.port)
     env = os.environ.copy()
     env["FLOWCHIP_LOCAL_MODE"] = "1"
     env["FLOWCHIP_DATA"] = str(data_dir)
     env["FLOWCHIP_LOG_DIR"] = str(log_dir)
-    env["FLOWCHIP_PORT"] = str(chosen_port)
+    env["FLOWCHIP_PORT"] = str(args.port)
 
     # Auto-enable local COMSOL if installed on this machine and not overridden
     comsol_info = _detect_local_comsol()
@@ -167,12 +141,12 @@ def main() -> int:
         "FLOWCHIP_LOCAL_MODE": "1",
         "FLOWCHIP_DATA": str(data_dir),
         "FLOWCHIP_LOG_DIR": str(log_dir),
-        "FLOWCHIP_PORT": str(chosen_port),
+        "FLOWCHIP_PORT": str(args.port),
     })
     if comsol_info and not os.environ.get("FLOWCHIP_COMSOL_MODE"):
         os.environ["FLOWCHIP_COMSOL_MODE"] = "local"
 
-    base_url = f"http://127.0.0.1:{chosen_port}"
+    base_url = f"http://127.0.0.1:{args.port}"
     print("=" * 62)
     print("  FlowChip Studio — Local Agent (本机私有运行模式)")
     print("=" * 62)
@@ -217,10 +191,6 @@ def main() -> int:
 
     try:
         is_frozen = getattr(sys, "frozen", False)
-        popen_kwargs: dict = {}
-        if os.name == "nt":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-
         for mode in ("runs", "jobs"):
             log_file = open(log_dir / f"worker-{mode}-stdout.log", "a", encoding="utf-8")
             worker_logs.append(log_file)
@@ -234,65 +204,25 @@ def main() -> int:
                 env=env,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
-                **popen_kwargs,
             )
             workers.append(proc)
+
+        threading.Thread(
+            target=_wait_and_open_browser,
+            args=(base_url, not args.no_browser),
+            daemon=True,
+        ).start()
 
         import uvicorn
         from backend.api import app as fastapi_app
 
-        use_native_window = (not args.no_browser) and (not args.browser)
-        webview_mod = None
-        if use_native_window:
-            try:
-                import webview as _webview  # type: ignore
-
-                webview_mod = _webview
-            except Exception:
-                webview_mod = None
-
-        if webview_mod is not None:
-            server = uvicorn.Server(
-                uvicorn.Config(
-                    fastapi_app,
-                    host="127.0.0.1",
-                    port=chosen_port,
-                    log_level="warning",
-                    access_log=False,
-                )
-            )
-            server_thread = threading.Thread(target=server.run, daemon=True)
-            server_thread.start()
-            _wait_for_health(base_url)
-
-            webview_mod.create_window(
-                "FlowChip Studio",
-                f"{base_url}/#/workbench",
-                width=1440,
-                height=900,
-                min_size=(1024, 680),
-            )
-            try:
-                if os.name == "nt":
-                    webview_mod.start(gui="edgechromium")
-                else:
-                    webview_mod.start()
-            finally:
-                server.should_exit = True
-                server_thread.join(timeout=3.0)
-        else:
-            threading.Thread(
-                target=_wait_and_open_browser,
-                args=(base_url, not args.no_browser),
-                daemon=True,
-            ).start()
-            uvicorn.run(
-                fastapi_app,
-                host="127.0.0.1",
-                port=chosen_port,
-                log_level="warning",
-                access_log=False,
-            )
+        uvicorn.run(
+            fastapi_app,
+            host="127.0.0.1",
+            port=args.port,
+            log_level="warning",
+            access_log=False,
+        )
     finally:
         stop_workers()
 

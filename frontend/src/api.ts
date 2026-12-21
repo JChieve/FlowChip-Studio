@@ -974,3 +974,19 @@ export async function openArtifactLocally(
     { method: 'POST' }
   );
 }
+
+
+/* ---------- v2.0 Local Storage Stats & Cache Cleanup ---------- */
+
+export async function fetchStorageStats(): Promise<import('./types').StorageStats> {
+  return requestJson<import('./types').StorageStats>('/api/storage/stats');
+}
+
+export async function cleanupStorageCache(
+  keepLatestJobs = 3
+): Promise<import('./types').StorageCleanupResult> {
+  return requestJson<import('./types').StorageCleanupResult>(
+    `/api/storage/cleanup?keep_latest_jobs=${encodeURIComponent(String(keepLatestJobs))}`,
+    { method: 'POST' }
+  );
+}

@@ -1,4 +1,4 @@
-"""Agent runs, manual design runs, decisions, cancellation, and SSE event stream."""
+"""Agent runs, Pi agent board, design runs, decisions, cancellation, and SSE stream."""
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +27,6 @@ _CAD_FILES = {
 
 
 def _prepare_reusable_cad(conn, project_id: str, parent_id: str | None, new_job_id: str, parameters: dict) -> bool:
-    """Copy verified CAD files from an earlier succeeded job if geometry is identical."""
     target_signature = encode({
         "chip_type": parameters.get("chip_type"),
         "geometry": parameters.get("geometry") or {},
@@ -83,6 +82,10 @@ def register_run_routes(app: FastAPI) -> None:
                 return snapshot(conn, scoped(conn, "runs", old, identity))
             try:
                 model_config = llm.selected_config(conn, identity, body.model_config_id)
+                agent_models = {
+                    role: llm.selected_config(conn, identity, config_id)
+                    for role, config_id in body.agent_models.items()
+                }
             except LookupError:
                 raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND") from None
             if model_config is None:
@@ -103,6 +106,12 @@ def register_run_routes(app: FastAPI) -> None:
             parent = body.parent_version_id or (thread["version_id"] or thread["parent_id"] if thread else None)
             if parent:
                 one(conn, "SELECT id FROM versions WHERE id=? AND project_id=?", parent, project_id)
+            else:
+                latest = conn.execute(
+                    "SELECT id FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
+                    (project_id,),
+                ).fetchone()
+                parent = latest["id"] if latest else None
             active = conn.execute(
                 """SELECT COUNT(*) FROM runs r JOIN projects p ON p.id=r.project_id
                    WHERE p.owner=? AND r.status IN ('queued','parsing','engineering')""",
@@ -117,6 +126,10 @@ def register_run_routes(app: FastAPI) -> None:
                 (run_id, project_id, body.thread_id or run_id, parent, body.message, now()),
             )
             conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
+            conn.execute(
+                "INSERT INTO agent_settings VALUES(?,?,?)",
+                (run_id, body.agent_mode, llm.encrypt(agent_models)),
+            )
             remember(conn, identity, scope, key, fingerprint, run_id)
             event(conn, run_id, "run.status", status="queued")
             return snapshot(conn, scoped(conn, "runs", run_id, identity))
@@ -125,6 +138,21 @@ def register_run_routes(app: FastAPI) -> None:
     def get_run(run_id: ID, identity: Owner):
         with db() as conn:
             return snapshot(conn, scoped(conn, "runs", run_id, identity))
+
+    @app.get("/api/runs/{run_id}/agents")
+    def agent_board(run_id: ID, identity: Owner):
+        with db() as conn:
+            scoped(conn, "runs", run_id, identity)
+            row = conn.execute("SELECT mode FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
+            tasks = [
+                dict(t) | {"skills": json.loads(t["skills"])}
+                for t in conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY rowid", (run_id,))
+            ]
+            messages = [
+                dict(m)
+                for m in conn.execute("SELECT * FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))
+            ]
+            return {"mode": row["mode"] if row else "subagents", "tasks": tasks, "messages": messages}
 
     @app.post("/api/runs/{run_id}/cancel")
     def cancel_run(run_id: ID, identity: Owner):
@@ -284,7 +312,7 @@ def register_run_routes(app: FastAPI) -> None:
                     if idle == 25:
                         idle = 0
                         yield ": heartbeat\n\n"
-                    await asyncio.sleep(0.2)
+                    await asyncio.sleep(0.25)
             except Exception:
                 LOG.exception("SSE event stream crashed for run_id=%s", run_id)
                 raise

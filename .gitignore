@@ -5,6 +5,7 @@
 node_modules/
 dist/
 build/
+release/
 frontend/release/
 __pycache__/
 *.pyc
@@ -28,3 +29,6 @@ Thumbs.db
 .flowchip/
 .venv-cache/
 .pytest_cache/
+.mypy_cache/
+agent/dist/
+frontend/dist/

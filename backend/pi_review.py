@@ -3,7 +3,7 @@ import hashlib
 import json
 from typing import Literal
 
-from langchain_core.tools import tool
+from backend.llm_client import tool
 
 from backend.schema import Design
 

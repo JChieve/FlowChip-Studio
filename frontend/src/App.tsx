@@ -136,6 +136,7 @@ export const App: React.FC = () => {
   const workbenchRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const initialApiPromptShownRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -695,12 +696,18 @@ export const App: React.FC = () => {
       supportsMultiAgentRef.current = Boolean(caps.agent_modes && caps.agent_modes.length > 0);
       setCapabilities(caps);
       setCapabilitiesError(null);
+      if (!initialApiPromptShownRef.current && !caps.model_configured && configsList.length === 0) {
+        initialApiPromptShownRef.current = true;
+        setSettingsTab('providers');
+        setSettingsOpen(true);
+        showToast('欢迎使用 FlowChip Studio！请先配置至少一个 AI 模型 API Key。');
+      }
     } catch (err) {
       setCapabilitiesError(err instanceof Error ? err.message : '能力刷新失败');
     } finally {
       setModelConfigsLoading(false);
     }
-  }, [apiHealthy, hasBackendAuth]);
+  }, [apiHealthy, hasBackendAuth, showToast]);
 
   const probeBackend = useCallback(
     async (overrideUrl?: string): Promise<boolean> => {
@@ -1469,6 +1476,15 @@ export const App: React.FC = () => {
                       <ViewportPanel
                         activeTab={viewportTab}
                         onChangeTab={setViewportTab}
+                        hasDesign={Boolean(
+                          liveRun ||
+                            serverPreview ||
+                            preferFormPreview ||
+                            loadedTemplate ||
+                            selectedVersionId ||
+                            projectRuns.length > 0 ||
+                            projectVersions.length > 0
+                        )}
                         design={formDesign}
                         onChangeDesign={(next) => {
                           setFormDesign(next);
@@ -1592,6 +1608,9 @@ export const App: React.FC = () => {
       {/* 4. Settings Dialog */}
       <SettingsDialog
         isOpen={settingsOpen}
+        needsApiSetup={Boolean(
+          modelConfigsLoaded && !capabilities?.model_configured && modelConfigs.length === 0
+        )}
         activeTab={settingsTab}
         onChangeTab={(tab) => {
           setSettingsTab(tab);

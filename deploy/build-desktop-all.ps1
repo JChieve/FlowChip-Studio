@@ -5,7 +5,7 @@
   1. Builds Pi multi-agent runtime (agent/dist/main.mjs)
   2. Builds frontend production bundle (frontend/dist)
   3. Builds standalone backend executable (dist/FlowChipStudio.exe)
-  4. Packages Windows NSIS Installer + Portable ZIP with Electron + bundled backend into frontend/release/
+  4. Packages Windows NSIS Installer + Portable ZIP with Electron + bundled backend into release/
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File deploy/build-desktop-all.ps1
 #>
@@ -36,9 +36,18 @@ Write-Host "=== [2/2] Packaging Electron Desktop All-in-One (NSIS + Portable ZIP
 & npm.cmd --prefix frontend run package:win
 if ($LASTEXITCODE -ne 0) { throw "Electron packaging failed" }
 
+$ReleaseDir = Join-Path $Root "release"
+# Clean up intermediate build artifacts so only final .exe and .zip remain
+foreach ($tempDir in @((Join-Path $Root "build"), (Join-Path $Root "dist"), (Join-Path $ReleaseDir "win-unpacked"))) {
+  if (Test-Path $tempDir) {
+    Remove-Item -Recurse -Force $tempDir
+  }
+}
+Get-ChildItem $ReleaseDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -notin ".exe", ".zip" } | Remove-Item -Force -ErrorAction SilentlyContinue
+
 Write-Host ""
-Write-Host "Desktop all-in-one packages ready in: $(Join-Path $Root 'frontend\release')" -ForegroundColor Green
-Get-ChildItem (Join-Path $Root "frontend\release") -File | Where-Object { $_.Extension -in ".exe", ".zip" } | ForEach-Object {
+Write-Host "Desktop all-in-one packages ready in: $ReleaseDir" -ForegroundColor Green
+Get-ChildItem $ReleaseDir -File | Where-Object { $_.Extension -in ".exe", ".zip" } | ForEach-Object {
   $mb = [math]::Round($_.Length / 1MB, 1)
   Write-Host "  - $($_.Name) ($mb MB)" -ForegroundColor Green
 }

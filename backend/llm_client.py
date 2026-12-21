@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
 
 @dataclass
@@ -26,6 +26,60 @@ class LLMMessage:
     tool_call_id: str | None = None
     name: str | None = None
     images_b64: list[str] = field(default_factory=list)  # Optional base64 PNGs for VLM visual critic
+
+    @property
+    def text(self) -> str:
+        return self.content or ""
+
+
+class SystemMessage(LLMMessage):
+    def __init__(self, content: str = "", **kwargs: Any):
+        super().__init__(role="system", content=content, **kwargs)
+
+
+class HumanMessage(LLMMessage):
+    def __init__(self, content: str = "", **kwargs: Any):
+        super().__init__(role="user", content=content, **kwargs)
+
+
+class AIMessage(LLMMessage):
+    def __init__(self, content: str = "", tool_calls: list[dict[str, Any]] | None = None, **kwargs: Any):
+        super().__init__(role="assistant", content=content, tool_calls=list(tool_calls or []), **kwargs)
+
+
+class ToolMessage(LLMMessage):
+    def __init__(self, content: str = "", tool_call_id: str | None = None, **kwargs: Any):
+        super().__init__(role="tool", content=content, tool_call_id=tool_call_id, **kwargs)
+
+
+class SimpleTool:
+    """Zero-dependency replacement for langchain_core.tools.tool."""
+
+    def __init__(self, fn: Callable[..., Any]):
+        self._fn = fn
+        self.name: str = fn.__name__
+        self.description: str = (inspect.getdoc(fn) or f"Invoke {fn.__name__}").strip()
+        sig = inspect.signature(fn)
+        fields: dict[str, Any] = {}
+        for pname, param in sig.parameters.items():
+            ann = Any if param.annotation is inspect.Parameter.empty else param.annotation
+            default = ... if param.default is inspect.Parameter.empty else param.default
+            fields[pname] = (ann, default)
+        self._schema_cls: type[BaseModel] = create_model(f"{fn.__name__}Input", **fields)
+
+    def get_input_schema(self) -> type[BaseModel]:
+        return self._schema_cls
+
+    def invoke(self, args: dict[str, Any]) -> Any:
+        validated = self._schema_cls.model_validate(args)
+        return self._fn(**{k: getattr(validated, k) for k in self._schema_cls.model_fields})
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*args, **kwargs)
+
+
+def tool(fn: Callable[..., Any]) -> SimpleTool:
+    return SimpleTool(fn)
 
 
 @dataclass
@@ -72,6 +126,16 @@ def tool_to_openai_schema(tool_obj: Any) -> dict[str, Any]:
                 "name": tool_obj.name,
                 "description": tool_obj.description,
                 "parameters": tool_obj.parameters,
+            },
+        }
+    if hasattr(tool_obj, "get_input_schema") and hasattr(tool_obj, "name"):
+        schema_cls = tool_obj.get_input_schema()
+        return {
+            "type": "function",
+            "function": {
+                "name": str(tool_obj.name),
+                "description": str(getattr(tool_obj, "description", "") or f"Invoke {tool_obj.name}"),
+                "parameters": schema_cls.model_json_schema(),
             },
         }
     if callable(tool_obj):
@@ -203,6 +267,10 @@ class NativeChatModel:
         self._tool_choice: str | None = tool_choice
         self.client: Any = None  # Allows test transport injection
         self._client: Any = None  # Allows Anthropic test transport injection
+
+    @property
+    def kwargs(self) -> dict[str, Any]:
+        return {"tools": [tool_to_openai_schema(t) for t in self._tools]}
 
     def bind_tools(self, tools: Sequence[Any], *, tool_choice: str | None = None) -> "NativeChatModel":
         clone = NativeChatModel(

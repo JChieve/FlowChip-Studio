@@ -38,6 +38,7 @@ export type ViewportTab = 'preview' | 'sim' | 'params' | 'files' | 'versions';
 export interface ViewportPanelProps {
   activeTab: ViewportTab;
   onChangeTab: (tab: ViewportTab) => void;
+  hasDesign?: boolean;
   design: Design;
   onChangeDesign: (next: Design) => void;
   previewData: PreviewData;
@@ -71,6 +72,7 @@ export interface ViewportPanelProps {
 export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   activeTab,
   onChangeTab,
+  hasDesign = true,
   design,
   onChangeDesign,
   previewData,
@@ -152,7 +154,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {activeTab === 'preview' && (
+          {activeTab === 'preview' && hasDesign && (
             <div className="flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px]">
               <button
                 type="button"
@@ -180,10 +182,10 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           )}
           <button
             type="button"
-            disabled={exportingDxf}
+            disabled={exportingDxf || !hasDesign}
             onClick={onExportCurrentDxf}
             className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
-            title="导出当前几何的标准 DXF 图纸"
+            title={hasDesign ? '导出当前几何的标准 DXF 图纸' : '生成或加载芯片设计后可导出 DXF'}
           >
             {exportingDxf ? (
               <Loader2 className="fc-spin h-3 w-3" />
@@ -199,6 +201,20 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {activeTab === 'preview' && (
           <div className="relative h-full w-full">
+            {!hasDesign && !cadBuffer ? (
+              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-3)]">
+                  <Layers className="h-5 w-5" />
+                </div>
+                <div className="text-[13.5px] font-medium text-[var(--text)]">
+                  画布就绪 · 暂无芯片设计
+                </div>
+                <p className="mt-1.5 max-w-[300px] text-[12px] leading-relaxed text-[var(--text-3)]">
+                  在左侧对话区描述微流控结构需求、点击示例卡片，或切换到「参数」与左侧「模板库」开始构建 2D / 3D CAD 几何。
+                </p>
+              </div>
+            ) : (
+              <>
             {previewMode === '2d' ? (
               <ChipCanvas
                 mode="preview"
@@ -276,6 +292,8 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
                     : '实时预览'}
               </span>
             </div>
+              </>
+            )}
 
             {cadBuffer && <ViewportBufferOverlay buffer={cadBuffer} />}
           </div>

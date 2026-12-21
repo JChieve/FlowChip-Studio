@@ -39,6 +39,7 @@ import type {
 } from '../../types';
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import { AgentRoleModelSection } from '../AgentRoleModelSection';
+import { StorageCacheSection } from '../StorageCacheSection';
 
 export type DesktopSettingsTab = 'providers' | 'agents' | 'engine' | 'appearance';
 
@@ -56,6 +57,7 @@ const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
 
 export interface SettingsDialogProps {
   isOpen: boolean;
+  needsApiSetup?: boolean;
   activeTab: DesktopSettingsTab;
   onChangeTab: (tab: DesktopSettingsTab) => void;
   onClose: () => void;
@@ -84,6 +86,7 @@ export interface SettingsDialogProps {
 
 export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   isOpen,
+  needsApiSetup = false,
   activeTab,
   onChangeTab,
   onClose,
@@ -368,7 +371,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </div>
 
           <div className="mono border-t border-[var(--border)] pt-2.5 text-[10.5px] text-[var(--text-3)]">
-            FlowChip Desktop v0.3
+            FlowChip Studio v2.0.0
           </div>
         </aside>
 
@@ -392,6 +395,29 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               <X className="h-4 w-4" />
             </button>
           </header>
+
+          {needsApiSetup && activeTab === 'providers' && (
+            <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent-soft)] px-5 py-2.5 text-[12px] text-[var(--accent-text)]">
+              <div>
+                <span className="font-semibold">首次使用引导：</span>
+                当前尚未配置 AI 模型 API。请在下方选择供应商（如 DeepSeek、通义千问、OpenAI 或本地 Ollama），填写 API Key 并点击保存，即可开始 AI 微流控设计与仿真。
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] opacity-90">
+                <span>
+                  CAD 引擎：
+                  {capabilities?.cad_formats?.includes('step')
+                    ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
+                    : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 导出需装 FreeCAD）'}
+                </span>
+                <span>
+                  COMSOL 求解器：
+                  {capabilities?.solver_configured
+                    ? `已就绪 (${capabilities.solver_mode || 'local'})`
+                    : '未检测到（仅 CAD 设计可用）'}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* 1. Model Connections (Master-Detail Split) */}
           {activeTab === 'providers' && (
@@ -717,6 +743,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   <span className="mono text-right text-[var(--text)]">
                     {capabilities?.agent_runtime || '—'}
                   </span>
+                  <span className="text-[var(--text-2)]">CAD 几何引擎</span>
+                  <span className="text-right text-[var(--text)]">
+                    {capabilities?.cad_formats?.includes('step')
+                      ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
+                      : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 需 FreeCAD）'}
+                  </span>
                   <span className="text-[var(--text-2)]">COMSOL 求解器</span>
                   <span className="text-right text-[var(--text)]">
                     {capabilities?.solver_configured
@@ -779,6 +811,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <StorageCacheSection onShowToast={onToast} />
               </div>
             </div>
           )}

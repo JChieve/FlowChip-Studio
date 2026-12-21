@@ -552,86 +552,88 @@ option:disabled {
   color: var(--text-3);
 }
 
-.fc-input,
-.fc-select {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 12px;
-  outline: none;
-  transition: border-color 120ms ease, background 120ms ease;
-}
+@layer components {
+  .fc-input,
+  .fc-select {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
 
-.fc-input:focus,
-.fc-select:focus {
-  border-color: var(--accent);
-}
+  .fc-input:focus,
+  .fc-select:focus {
+    border-color: var(--accent);
+  }
 
-.fc-select {
-  cursor: pointer;
-}
+  .fc-select {
+    cursor: pointer;
+  }
 
-.fc-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
-  white-space: nowrap;
-}
+  .fc-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+    white-space: nowrap;
+  }
 
-.fc-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+  .fc-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
-.fc-btn-primary {
-  background: var(--accent);
-  color: #ffffff;
-}
+  .fc-btn-primary {
+    background: var(--accent);
+    color: #ffffff;
+  }
 
-.fc-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
+  .fc-btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
 
-.fc-btn-secondary {
-  background: var(--surface-2);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
+  .fc-btn-secondary {
+    background: var(--surface-2);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
 
-.fc-btn-secondary:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
+  .fc-btn-secondary:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
 
-.fc-btn-ghost {
-  background: transparent;
-  color: var(--text-2);
-}
+  .fc-btn-ghost {
+    background: transparent;
+    color: var(--text-2);
+  }
 
-.fc-btn-ghost:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text);
-}
+  .fc-btn-ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
 
-.fc-btn-danger {
-  background: var(--danger-soft);
-  border-color: transparent;
-  color: var(--danger);
-}
+  .fc-btn-danger {
+    background: var(--danger-soft);
+    border-color: transparent;
+    color: var(--danger);
+  }
 
-.fc-btn-danger:hover:not(:disabled) {
-  border-color: var(--danger);
+  .fc-btn-danger:hover:not(:disabled) {
+    border-color: var(--danger);
+  }
 }
 
 /* ---------- Multi-Agent Controls & Cards ---------- */

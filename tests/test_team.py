@@ -2,7 +2,7 @@ import json
 from threading import Barrier
 
 import pytest
-from langchain_core.messages import AIMessage
+from backend.llm_client import AIMessage
 
 from backend import agent, llm, pi_runtime, worker
 from backend.storage import db

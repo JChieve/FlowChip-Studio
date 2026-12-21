@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Play, Send } from 'lucide-react';
+import { ScriptCodeInspector } from '../ScriptCodeInspector';
 import type { ChipType, Design } from '../../types';
 import {
   buildDefaultSimulation,
@@ -290,6 +291,8 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
               />
             </div>
           </>
+        ) : design.chip_type === 'script' ? (
+          <ScriptCodeInspector design={design} />
         ) : (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">

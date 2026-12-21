@@ -22,7 +22,7 @@ from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
 from engineering.cad import freecad_artifacts, preview
-from engineering.comsol_client import active_solver_mode, effective_template_version, solve_with_comsol
+from engineering.comsol.client import active_solver_mode, effective_template_version, solve_with_comsol
 
 LOG = logging.getLogger("flowchip.worker")
 MODES = ("all", "runs", "jobs")
@@ -295,7 +295,7 @@ def process_round(row):
 
 
 async def mcp_build(job_id: str, directory: Path | None = None):
-    mcp_args = ["--internal-cad-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.server"]
+    mcp_args = ["--internal-cad-mcp"] if getattr(sys, "frozen", False) else ["-m", "engineering.cad.mcp_server"]
     server = StdioServerParameters(
         command=sys.executable,
         args=mcp_args,

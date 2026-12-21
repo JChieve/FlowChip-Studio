@@ -502,6 +502,7 @@ function createMainWindow() {
     height: 920,
     minWidth: 1020,
     minHeight: 660,
+    icon: path.join(__dirname, 'icon.ico'),
     frame: false,
     titleBarStyle: 'hidden',
     backgroundColor: '#0e1014',

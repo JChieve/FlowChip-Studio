@@ -1,4 +1,4 @@
-ÿþannotated-doc==0.0.7
+annotated-doc==0.0.7
 annotated-types==0.8.0
 anthropic==2.14.0
 anyio==4.16.0
@@ -26,11 +26,6 @@ jsonpatch==1.48
 jsonpointer==3.12
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
-langchain-anthropic==1.7.13
-langchain-core==1.8.5
-langchain-openai==1.8.5
-langchain-protocol==0.0.22
-langsmith==0.16.2
 mcp==1.30.0
 nodeenv==1.12.0
 numpy==2.5.5
@@ -47,7 +42,7 @@ pyparsing==3.3.3
 pyright==1.1.414
 python-dotenv==1.2.4
 python-multipart==0.0.34
-pywin32==312; sys_platform == "win32"
+pywin32==312
 PyYAML==6.0.4
 referencing==0.37.0
 regex==2026.11.25
@@ -67,4 +62,5 @@ urllib3==2.8.0
 uuid_utils==0.20.0
 uvicorn==0.55.0
 websockets==17.4
+xxhash==4.1.0
 zstandard==0.25.0

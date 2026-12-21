@@ -9,7 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
 from backend import agent, llm, pi_review
 from backend.storage import encode
@@ -180,6 +180,8 @@ class Round:
             design = agent.apply_blocks_patch(self.parent, json.loads(patch) if isinstance(patch, str) else patch)
         elif name == "propose_design":
             design = agent.validate_cad_proposal(args, self.state["spec"], self.parent)
+        elif name == "propose_cad_script":
+            design = agent.validate_cad_script_proposal(args, self.state["spec"])
         else:
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         draft = design.model_dump(mode="json")
@@ -195,7 +197,7 @@ class Round:
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})
 
     def start_cad(self):
-        tools = [agent.propose_design]
+        tools = [agent.propose_design, agent.propose_cad_script]
         if self.parent and self.parent.get("chip_type") == "blocks":
             tools.append(agent.patch_blocks)
         payload = {"design_spec": self.state["spec"], "drawing_steps": self.state["spec_steps"],

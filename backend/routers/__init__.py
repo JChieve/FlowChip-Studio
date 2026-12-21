@@ -1,4 +1,4 @@
-"""Modular FastAPI routers package for FlowChip Studio v2.0."""
+"""Modular FastAPI routers package."""
 from backend.routers.artifacts import register_artifact_routes
 from backend.routers.auth import register_auth_routes
 from backend.routers.compute import register_compute_routes
