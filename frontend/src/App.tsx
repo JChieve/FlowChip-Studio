@@ -1477,12 +1477,11 @@ export const App: React.FC = () => {
                         activeTab={viewportTab}
                         onChangeTab={setViewportTab}
                         hasDesign={Boolean(
-                          liveRun ||
+                          liveRunDesign ||
                             serverPreview ||
                             preferFormPreview ||
                             loadedTemplate ||
                             selectedVersionId ||
-                            projectRuns.length > 0 ||
                             projectVersions.length > 0
                         )}
                         design={formDesign}

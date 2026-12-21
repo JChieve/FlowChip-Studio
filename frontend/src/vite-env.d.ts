@@ -30,6 +30,16 @@ export interface FlowChipDesktopBridge {
   getBackendUrl: () => Promise<string>;
   getBackendStatus?: () => Promise<DesktopBackendStatus>;
   retryBackend?: () => Promise<boolean>;
+  getDataDir?: () => Promise<string>;
+  openDataDir?: () => Promise<{ ok: boolean; path: string; error?: string }>;
+  chooseDataDir?: () => Promise<{
+    ok: boolean;
+    canceled: boolean;
+    path?: string;
+    unchanged?: boolean;
+    restarted?: boolean;
+    error?: string;
+  }>;
   onBackendStatusChange?: (cb: (status: DesktopBackendStatus) => void) => () => void;
 }
 

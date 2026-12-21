@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { HardDrive, RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { FolderOpen, FolderSync, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { useStorageCache } from '../hooks/useStorageCache';
 
 interface StorageCacheSectionProps {
@@ -8,10 +8,46 @@ interface StorageCacheSectionProps {
 
 export const StorageCacheSection: React.FC<StorageCacheSectionProps> = ({ onShowToast }) => {
   const { stats, loading, cleaning, refresh, cleanup } = useStorageCache();
+  const [dataDir, setDataDir] = useState<string | null>(null);
+  const [changingDir, setChangingDir] = useState(false);
 
   useEffect(() => {
     refresh().catch(() => {});
+    if (window.flowchipDesktop?.getDataDir) {
+      window.flowchipDesktop.getDataDir().then(setDataDir).catch(() => {});
+    }
   }, [refresh]);
+
+  const handleOpenDir = async () => {
+    if (!window.flowchipDesktop?.openDataDir) return;
+    const res = await window.flowchipDesktop.openDataDir();
+    if (!res.ok) {
+      onShowToast?.(res.error ? `打开目录失败：${res.error}` : '无法打开存储目录');
+    }
+  };
+
+  const handleChooseDir = async () => {
+    if (!window.flowchipDesktop?.chooseDataDir) return;
+    setChangingDir(true);
+    try {
+      const res = await window.flowchipDesktop.chooseDataDir();
+      if (res.canceled) return;
+      if (res.unchanged) {
+        onShowToast?.('存储目录未变更');
+        return;
+      }
+      if (res.ok && res.path) {
+        setDataDir(res.path);
+        onShowToast?.(`已切换存储目录至 ${res.path}，正在重新加载…`);
+        await refresh().catch(() => {});
+        window.setTimeout(() => window.location.reload(), 600);
+      } else {
+        onShowToast?.(res.error ? `切换目录失败：${res.error}` : '切换存储目录失败，请重试');
+      }
+    } finally {
+      setChangingDir(false);
+    }
+  };
 
   const handleCleanup = async () => {
     try {
@@ -43,6 +79,49 @@ export const StorageCacheSection: React.FC<StorageCacheSectionProps> = ({ onShow
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+        {dataDir && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 8, borderBottom: '1px solid var(--border)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ opacity: 0.8 }}>当前数据与模型存储目录</span>
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleOpenDir()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>打开目录</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={changingDir}
+                  onClick={() => void handleChooseDir()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  <FolderSync className="h-3.5 w-3.5" />
+                  <span>{changingDir ? '切换中…' : '更改目录'}</span>
+                </button>
+              </div>
+            </div>
+            <div
+              className="mono"
+              title={dataDir}
+              style={{
+                fontSize: 11.5,
+                padding: '5px 8px',
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                wordBreak: 'break-all',
+              }}
+            >
+              {dataDir}
+            </div>
+          </div>
+        )}
+
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <HardDrive className="h-4 w-4" />

@@ -226,15 +226,17 @@ def process_round(row):
                     (row["project_id"], run_id, row["created_at"]),
                 )
             ][::-1]
+        proj_name = (proj["name"] or "").strip() if proj else ""
+        msg_head = (row["message"] or "").strip()[:12]
         need_title = bool(
             proj
             and (
-                proj["name"].strip() == "微流控芯片"
-                or proj["name"].startswith("新建芯片")
-                or proj["name"].startswith("新建设计")
-                or proj["name"].startswith("未命名")
-                )
+                proj_name == "微流控芯片"
+                or proj_name.startswith(("新建芯片", "新建设计", "未命名"))
+                or proj_name.endswith(("...", "…"))
+                or (not history and msg_head and proj_name.startswith(msg_head))
             )
+        )
         new_title = ""
         with llm.use_config(
             run_model_config(run_id),

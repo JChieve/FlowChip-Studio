@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld('flowchipDesktop', {
   getBackendUrl: () => ipcRenderer.invoke('fc:get-backend-url'),
   getBackendStatus: () => ipcRenderer.invoke('fc:get-backend-status'),
   retryBackend: () => ipcRenderer.invoke('fc:retry-backend'),
+  getDataDir: () => ipcRenderer.invoke('fc:get-data-dir'),
+  openDataDir: () => ipcRenderer.invoke('fc:open-data-dir'),
+  chooseDataDir: () => ipcRenderer.invoke('fc:choose-data-dir'),
   onBackendStatusChange: (cb) => {
     const listener = (_ev, status) => cb(status);
     ipcRenderer.on('fc:backend-status', listener);

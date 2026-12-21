@@ -176,12 +176,16 @@ async function ensureLocalBackend() {
       ? ['--port', String(DEFAULT_PORT), '--no-browser']
       : ['-m', 'backend.local_launcher', '--port', String(DEFAULT_PORT), '--no-browser'];
     const launchCwd = useBundledExe ? path.dirname(bundledBackend) : repoRoot;
+    const resolvedDataDir = resolveDataDir();
+    try {
+      fs.mkdirSync(resolvedDataDir, { recursive: true });
+    } catch {
+      // fallback to backend creation
+    }
     const launchEnv = {
       ...process.env,
       FLOWCHIP_LOCAL_MODE: '1',
-      ...(useBundledExe && !process.env.FLOWCHIP_DATA
-        ? { FLOWCHIP_DATA: path.join(app.getPath('home'), '.flowchip-studio') }
-        : {}),
+      FLOWCHIP_DATA: resolvedDataDir,
     };
 
     if (app.isPackaged && !useBundledExe) {
@@ -655,6 +659,102 @@ ipcMain.handle('fc:retry-backend', async () => {
   if (!win) return false;
   await loadAppIntoWindow(win);
   return backendState.status === 'ready';
+});
+
+function getDesktopPrefsPath() {
+  return path.join(app.getPath('userData'), 'desktop-settings.json');
+}
+
+function resolveDataDir() {
+  try {
+    const prefsPath = getDesktopPrefsPath();
+    if (fs.existsSync(prefsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
+      if (parsed && typeof parsed.dataDir === 'string' && parsed.dataDir.trim()) {
+        return parsed.dataDir.trim();
+      }
+    }
+  } catch {
+    // ignore malformed prefs
+  }
+  if (process.env.FLOWCHIP_DATA && process.env.FLOWCHIP_DATA.trim()) {
+    return process.env.FLOWCHIP_DATA.trim();
+  }
+  return path.join(app.getPath('home'), '.flowchip-studio');
+}
+
+function saveDataDirPref(nextDir) {
+  const prefsPath = getDesktopPrefsPath();
+  let current = {};
+  try {
+    if (fs.existsSync(prefsPath)) {
+      current = JSON.parse(fs.readFileSync(prefsPath, 'utf8')) || {};
+    }
+  } catch {
+    current = {};
+  }
+  current.dataDir = nextDir;
+  fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
+  fs.writeFileSync(prefsPath, JSON.stringify(current, null, 2), 'utf8');
+}
+
+ipcMain.handle('fc:get-data-dir', () => resolveDataDir());
+
+ipcMain.handle('fc:open-data-dir', async () => {
+  const dir = resolveDataDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return { ok: !err, path: dir, error: err || undefined };
+  } catch (err) {
+    return { ok: false, path: dir, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('fc:choose-data-dir', async () => {
+  const win = getLiveWindow();
+  if (!win) return { ok: false, canceled: false, error: 'Window unavailable' };
+  const oldDir = resolveDataDir();
+  const result = await dialog.showOpenDialog(win, {
+    title: '选择 FlowChip Studio 本地数据与模型存储目录',
+    defaultPath: oldDir,
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return { ok: false, canceled: true, path: oldDir };
+  }
+  const nextDir = path.resolve(result.filePaths[0]);
+  if (path.resolve(oldDir).toLowerCase() === nextDir.toLowerCase()) {
+    return { ok: true, canceled: false, path: nextDir, unchanged: true };
+  }
+  try {
+    fs.mkdirSync(nextDir, { recursive: true });
+    // Stop current backend cleanly before migrating DB/key and restarting on the new path
+    stopOwnedBackend();
+    await new Promise((r) => setTimeout(r, 700));
+    // Preserve saved encrypted API keys & database when moving to an empty folder
+    for (const fname of ['llm.key', 'flowchip.db', 'flowchip.db-wal', 'flowchip.db-shm']) {
+      const src = path.join(oldDir, fname);
+      const dst = path.join(nextDir, fname);
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        try {
+          fs.copyFileSync(src, dst);
+        } catch {
+          // ignore non-fatal copy error
+        }
+      }
+    }
+    saveDataDirPref(nextDir);
+    const restarted = await ensureLocalBackend();
+    return { ok: restarted, canceled: false, path: nextDir, restarted };
+  } catch (err) {
+    return {
+      ok: false,
+      canceled: false,
+      path: oldDir,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 });
 
 app.whenReady().then(() => {
