@@ -1,0 +1,231 @@
+"""Reusable parametric microfluidic components for MicrofluidicsKernel.
+
+Each component returns a `ShapeRef` with semantic `.inlets` and `.outlets` anchors
+so complex chips can be composed cleanly without manual coordinate arithmetic.
+"""
+from __future__ import annotations
+
+import math
+from typing import Sequence
+
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
+
+from engineering.cad.kernel import Anchor, ShapeRef
+
+
+def serpentine(
+    width: float = 100.0,
+    amplitude: float = 400.0,
+    pitch: float = 400.0,
+    cycles: int = 4,
+    start: Anchor | tuple[float, float] = (0.0, 0.0),
+) -> ShapeRef:
+    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    half_p = pitch / 2.0
+    pts = [(x0, y0)]
+    cx = x0
+    for i in range(max(1, int(cycles))):
+        sign = 1.0 if i % 2 == 0 else -1.0
+        pts.append((cx, y0 + sign * amplitude))
+        cx += half_p
+        pts.append((cx, y0 + sign * amplitude))
+        pts.append((cx, y0))
+        cx += half_p
+        pts.append((cx, y0))
+    poly = LineString(pts).buffer(width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    return ShapeRef(
+        geom=poly,
+        inlets=[Anchor(x0, y0, -1.0, 0.0, width)],
+        outlets=[Anchor(cx, y0, 1.0, 0.0, width)],
+    )
+
+
+def bifurcation_tree(
+    levels: int = 2,
+    channel_width: float = 100.0,
+    branch_length: float = 800.0,
+    leaf_pitch: float = 600.0,
+    start: Anchor | tuple[float, float] = (0.0, 0.0),
+) -> ShapeRef:
+    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    lv = max(1, min(6, int(levels)))
+    n_leaves = 2 ** lv
+    parts = []
+
+    def _build(x: float, y: float, depth: int, span: float) -> list[Anchor]:
+        x_mid = x + branch_length * 0.5
+        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=2))
+        if depth == 0:
+            x_end = x + branch_length
+            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=2))
+            return [Anchor(x_end, y, 1.0, 0.0, channel_width)]
+        dy = span / 2.0
+        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=2))
+        upper = _build(x_mid, y + dy, depth - 1, span / 2.0)
+        lower = _build(x_mid, y - dy, depth - 1, span / 2.0)
+        return lower + upper
+
+    total_span = (n_leaves / 2.0) * leaf_pitch
+    leaves = _build(x0, y0, lv, total_span)
+    leaves.sort(key=lambda a: a.y)
+    return ShapeRef(
+        geom=unary_union(parts),
+        inlets=[Anchor(x0, y0, -1.0, 0.0, channel_width)],
+        outlets=leaves,
+    )
+
+
+def gradient_tree(
+    inlets: int = 2,
+    stages: int = 3,
+    channel_width: float = 100.0,
+    stage_dx: float = 1400.0,
+    branch_pitch: float = 700.0,
+    serpentine_cycles: int = 2,
+    start: Anchor | tuple[float, float] = (0.0, 0.0),
+) -> ShapeRef:
+    """Christmas-tree concentration gradient generator (outlets = inlets + stages)."""
+    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    n_in = max(2, min(6, int(inlets)))
+    n_st = max(1, min(6, int(stages)))
+    parts = []
+
+    def _row_ys(count: int) -> list[float]:
+        half = (count - 1) / 2.0
+        return [y0 + (i - half) * branch_pitch for i in range(count)]
+
+    in_ys = _row_ys(n_in)
+    inlet_anchors = [Anchor(x0, y, -1.0, 0.0, channel_width) for y in in_ys]
+
+    curr_x = x0
+    curr_ys = in_ys
+    for s in range(n_st):
+        next_count = len(curr_ys) + 1
+        next_ys = _row_ys(next_count)
+        split_x = curr_x + stage_dx * 0.25
+        # Split & recombine manifold
+        for y in curr_ys:
+            parts.append(LineString([(curr_x, y), (split_x, y)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(split_x, min(next_ys)), (split_x, max(next_ys))]).buffer(channel_width / 2.0, cap_style=2))
+
+        mix_start_x = split_x
+        mix_end_x = curr_x + stage_dx
+        mix_len = mix_end_x - mix_start_x
+        serp_amp = min(branch_pitch * 0.28, channel_width * 2.2)
+        for y in next_ys:
+            if serpentine_cycles > 0 and branch_pitch > 2 * serp_amp + channel_width + 60:
+                serp_pitch = mix_len / max(1, serpentine_cycles)
+                sref = serpentine(
+                    width=channel_width,
+                    amplitude=serp_amp,
+                    pitch=serp_pitch,
+                    cycles=serpentine_cycles,
+                    start=(mix_start_x, y),
+                )
+                parts.append(sref.geom)
+            else:
+                parts.append(LineString([(mix_start_x, y), (mix_end_x, y)]).buffer(channel_width / 2.0, cap_style=2))
+        curr_x = mix_end_x
+        curr_ys = next_ys
+
+    outlet_anchors = [Anchor(curr_x, y, 1.0, 0.0, channel_width) for y in curr_ys]
+    return ShapeRef(
+        geom=unary_union(parts),
+        inlets=inlet_anchors,
+        outlets=outlet_anchors,
+    )
+
+
+def pillar_array(
+    bounds: tuple[float, float, float, float],
+    diameter: float = 60.0,
+    pitch_x: float = 180.0,
+    pitch_y: float = 180.0,
+    *,
+    shape: str = "circle",
+    stagger_x: float = 0.0,
+    col_shift_y: float = 0.0,
+) -> ShapeRef:
+    """Create a micropillar obstacle array (intended for `chip.subtract(pillars)`)."""
+    minx, miny, maxx, maxy = bounds
+    r = float(diameter) / 2.0
+    pillars = []
+    col = 0
+    x = minx + r
+    while x <= maxx - r + 1e-6:
+        y_shift = (col * col_shift_y) % pitch_y if col_shift_y else 0.0
+        row = 0
+        y = miny + r + y_shift
+        while y <= maxy - r + 1e-6:
+            px = x + (stagger_x if row % 2 == 1 else 0.0)
+            if minx + r - 1e-6 <= px <= maxx - r + 1e-6:
+                if shape == "square":
+                    pillars.append(Polygon([
+                        (px - r, y - r), (px + r, y - r), (px + r, y + r), (px - r, y + r),
+                    ]))
+                else:
+                    pillars.append(Point(px, y).buffer(r, resolution=16))
+            y += pitch_y
+            row += 1
+        x += pitch_x
+        col += 1
+    if not pillars:
+        raise ValueError("pillar_array bounds too small to place any pillars")
+    return ShapeRef(geom=unary_union(pillars))
+
+
+def spiral(
+    turns: float = 3.0,
+    inner_radius: float = 1000.0,
+    channel_width: float = 150.0,
+    spacing: float = 400.0,
+    center: Anchor | tuple[float, float] = (0.0, 0.0),
+) -> ShapeRef:
+    cx, cy = (center.x, center.y) if isinstance(center, Anchor) else (float(center[0]), float(center[1]))
+    steps = max(48, int(turns * 64))
+    pts = []
+    for i in range(steps + 1):
+        t = (i / steps) * turns * 2.0 * math.pi
+        r = inner_radius + (spacing / (2.0 * math.pi)) * t
+        pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
+    poly = LineString(pts).buffer(channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    return ShapeRef(
+        geom=poly,
+        inlets=[Anchor(pts[0][0], pts[0][1], 0.0, -1.0, channel_width)],
+        outlets=[Anchor(pts[-1][0], pts[-1][1], 0.0, 1.0, channel_width)],
+    )
+
+
+def tesla_valve(
+    stages: int = 4,
+    channel_width: float = 120.0,
+    stage_length: float = 900.0,
+    loop_offset: float = 320.0,
+    start: Anchor | tuple[float, float] = (0.0, 0.0),
+) -> ShapeRef:
+    """Parametric multi-stage Tesla valvular conduit (classic non-moving micro-diode)."""
+    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    parts = []
+    cx = x0
+    for i in range(max(1, int(stages))):
+        sign = 1.0 if i % 2 == 0 else -1.0
+        x_next = cx + stage_length
+        # Straight main trunk
+        parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=2))
+        # Angled teardrop return loop
+        p_split = (cx + stage_length * 0.2, y0)
+        p_peak1 = (cx + stage_length * 0.45, y0 + sign * loop_offset)
+        p_peak2 = (cx + stage_length * 0.78, y0 + sign * loop_offset * 0.85)
+        p_rejoin = (cx + stage_length * 0.92, y0)
+        parts.append(
+            LineString([p_split, p_peak1, p_peak2, p_rejoin]).buffer(
+                channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10
+            )
+        )
+        cx = x_next
+    return ShapeRef(
+        geom=unary_union(parts),
+        inlets=[Anchor(x0, y0, -1.0, 0.0, channel_width)],
+        outlets=[Anchor(cx, y0, 1.0, 0.0, channel_width)],
+    )

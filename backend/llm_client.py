@@ -1,0 +1,560 @@
+"""Framework-free native LLM client for FlowChip Studio v2.0.
+
+Directly wraps `openai.OpenAI` and `anthropic.Anthropic` with zero LangChain/LangGraph
+dependencies. Provides:
+- Unified `LLMMessage`, `ToolDef`, `LLMResponse` across OpenAI-compatible & Anthropic APIs
+- Automatic Pydantic -> OpenAI / Anthropic tool JSON Schema conversion
+- Normalized `usage_metadata` (including cached_tokens)
+- Compatible `.bind_tools(...)` / `.invoke(...)` interface for seamless migration & testing
+"""
+from __future__ import annotations
+
+import inspect
+import json
+from dataclasses import dataclass, field
+from typing import Any, Callable, Sequence
+
+import httpx
+from pydantic import BaseModel
+
+
+@dataclass
+class LLMMessage:
+    role: str  # "system" | "user" | "assistant" | "tool"
+    content: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_call_id: str | None = None
+    name: str | None = None
+    images_b64: list[str] = field(default_factory=list)  # Optional base64 PNGs for VLM visual critic
+
+
+@dataclass
+class LLMResponse:
+    content: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    invalid_tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    response_metadata: dict[str, Any] = field(default_factory=dict)
+    usage_metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def text(self) -> str:
+        return self.content or ""
+
+
+def _python_type_to_schema(ann: Any) -> dict[str, Any]:
+    if ann is str:
+        return {"type": "string"}
+    if ann is int:
+        return {"type": "integer"}
+    if ann is float:
+        return {"type": "number"}
+    if ann is bool:
+        return {"type": "boolean"}
+    if inspect.isclass(ann) and issubclass(ann, BaseModel):
+        return ann.model_json_schema()
+    origin = getattr(ann, "__origin__", None)
+    args = getattr(ann, "__args__", ())
+    if origin is list and args:
+        return {"type": "array", "items": _python_type_to_schema(args[0])}
+    if origin is dict:
+        return {"type": "object"}
+    return {"type": "object"}
+
+
+def tool_to_openai_schema(tool_obj: Any) -> dict[str, Any]:
+    """Convert a ToolDef, Pydantic model, or plain Python function into an OpenAI tool schema."""
+    if isinstance(tool_obj, dict) and tool_obj.get("type") == "function":
+        return tool_obj
+    if isinstance(tool_obj, ToolDef):
+        return {
+            "type": "function",
+            "function": {
+                "name": tool_obj.name,
+                "description": tool_obj.description,
+                "parameters": tool_obj.parameters,
+            },
+        }
+    if callable(tool_obj):
+        name = getattr(tool_obj, "__name__", "tool")
+        doc = (inspect.getdoc(tool_obj) or f"Invoke {name}").strip()
+        sig = inspect.signature(tool_obj)
+        props: dict[str, Any] = {}
+        required: list[str] = []
+        for pname, param in sig.parameters.items():
+            props[pname] = _python_type_to_schema(param.annotation)
+            if param.default is inspect.Parameter.empty:
+                required.append(pname)
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": doc,
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    "required": required,
+                },
+            },
+        }
+    raise TypeError(f"Unsupported tool definition: {type(tool_obj).__name__}")
+
+
+def tool_to_anthropic_schema(tool_obj: Any) -> dict[str, Any]:
+    oai = tool_to_openai_schema(tool_obj)["function"]
+    return {
+        "name": oai["name"],
+        "description": oai.get("description", ""),
+        "input_schema": oai.get("parameters", {"type": "object", "properties": {}}),
+    }
+
+
+@dataclass(frozen=True)
+class ToolDef:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+    @classmethod
+    def from_pydantic(cls, name: str, description: str, model_cls: type[BaseModel], *, wrap_key: str | None = None) -> "ToolDef":
+        schema = model_cls.model_json_schema()
+        if wrap_key:
+            defs = schema.pop("$defs", None)
+            params: dict[str, Any] = {
+                "type": "object",
+                "properties": {wrap_key: schema},
+                "required": [wrap_key],
+            }
+            if defs:
+                params["$defs"] = defs
+        else:
+            params = schema
+        return cls(name=name, description=description, parameters=params)
+
+
+def _normalize_messages(messages: str | Sequence[Any]) -> list[LLMMessage]:
+    if isinstance(messages, str):
+        return [LLMMessage(role="user", content=messages)]
+    normalized: list[LLMMessage] = []
+    for msg in messages:
+        if isinstance(msg, LLMMessage):
+            normalized.append(msg)
+        elif isinstance(msg, LLMResponse):
+            normalized.append(LLMMessage(role="assistant", content=msg.content, tool_calls=msg.tool_calls))
+        elif isinstance(msg, dict):
+            normalized.append(
+                LLMMessage(
+                    role=str(msg.get("role", "user")),
+                    content=str(msg.get("content") or ""),
+                    tool_calls=list(msg.get("tool_calls") or []),
+                    tool_call_id=msg.get("tool_call_id"),
+                )
+            )
+        else:
+            # Duck-type compatibility with message objects having `.content`
+            cls_name = type(msg).__name__.lower()
+            role = "user"
+            if "system" in cls_name:
+                role = "system"
+            elif "ai" in cls_name or "assistant" in cls_name:
+                role = "assistant"
+            elif "tool" in cls_name:
+                role = "tool"
+            normalized.append(
+                LLMMessage(
+                    role=role,
+                    content=str(getattr(msg, "content", "") or ""),
+                    tool_calls=list(getattr(msg, "tool_calls", None) or []),
+                    tool_call_id=getattr(msg, "tool_call_id", None),
+                )
+            )
+    return normalized
+
+
+class NativeChatModel:
+    """Lightweight native chat client supporting OpenAI-compatible and Anthropic protocols."""
+
+    def __init__(
+        self,
+        *,
+        protocol: str,
+        model: str,
+        api_key: str,
+        base_url: str | None = None,
+        timeout: float = 180.0,
+        max_retries: int = 1,
+        max_tokens: int = 4096,
+        temperature: float | None = None,
+        default_headers: dict[str, str] | None = None,
+        http_client: httpx.Client | None = None,
+        tools: list[Any] | None = None,
+        tool_choice: str | None = None,
+    ):
+        self.protocol = protocol
+        self.model = model
+        self.api_key = api_key
+        self.base_url = base_url
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.max_tokens = max_tokens
+        self.temperature = temperature
+        self.default_headers = dict(default_headers or {})
+        self.http_client = http_client
+        self._tools: list[Any] = list(tools or [])
+        self._tool_choice: str | None = tool_choice
+        self.client: Any = None  # Allows test transport injection
+        self._client: Any = None  # Allows Anthropic test transport injection
+
+    def bind_tools(self, tools: Sequence[Any], *, tool_choice: str | None = None) -> "NativeChatModel":
+        clone = NativeChatModel(
+            protocol=self.protocol,
+            model=self.model,
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            default_headers=self.default_headers,
+            http_client=self.http_client,
+            tools=list(tools),
+            tool_choice=tool_choice,
+        )
+        clone.client = self.client
+        clone._client = self._client
+        return clone
+
+    def invoke(
+        self,
+        messages: str | Sequence[Any],
+        *,
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
+        norm = _normalize_messages(messages)
+        if self.protocol == "anthropic":
+            return self._invoke_anthropic(norm, on_text_delta=on_text_delta)
+        return self._invoke_openai(norm, on_text_delta=on_text_delta)
+
+    def _invoke_openai(
+        self,
+        messages: list[LLMMessage],
+        *,
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
+        from openai import OpenAI
+
+        if self.client is not None:
+            completions = self.client
+        else:
+            kwargs: dict[str, Any] = {
+                "api_key": self.api_key,
+                "base_url": self.base_url,
+                "timeout": self.timeout,
+                "max_retries": self.max_retries,
+            }
+            if self.default_headers:
+                kwargs["default_headers"] = self.default_headers
+            if self.http_client is not None:
+                kwargs["http_client"] = self.http_client
+            completions = OpenAI(**kwargs).chat.completions
+
+        payload_msgs: list[dict[str, Any]] = []
+        for m in messages:
+            if m.role == "tool":
+                payload_msgs.append({
+                    "role": "tool",
+                    "tool_call_id": m.tool_call_id or "call_0",
+                    "content": m.content,
+                })
+            elif m.role == "assistant" and m.tool_calls:
+                oai_calls = []
+                for tc in m.tool_calls:
+                    args = tc.get("args", {})
+                    oai_calls.append({
+                        "id": tc.get("id", "call_0"),
+                        "type": "function",
+                        "function": {
+                            "name": tc.get("name", ""),
+                            "arguments": args if isinstance(args, str) else json.dumps(args, ensure_ascii=False),
+                        },
+                    })
+                payload_msgs.append({
+                    "role": "assistant",
+                    "content": m.content or None,
+                    "tool_calls": oai_calls,
+                })
+            elif m.images_b64 and m.role == "user":
+                parts: list[dict[str, Any]] = [{"type": "text", "text": m.content}]
+                for b64 in m.images_b64:
+                    parts.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+                payload_msgs.append({"role": "user", "content": parts})
+            else:
+                payload_msgs.append({"role": m.role, "content": m.content})
+
+        req: dict[str, Any] = {
+            "model": self.model,
+            "messages": payload_msgs,
+            "max_tokens": self.max_tokens,
+        }
+        if self.temperature is not None:
+            req["temperature"] = self.temperature
+        if self._tools:
+            req["tools"] = [tool_to_openai_schema(t) for t in self._tools]
+            if self._tool_choice:
+                req["tool_choice"] = (
+                    self._tool_choice
+                    if self._tool_choice in {"auto", "none", "required"}
+                    else {"type": "function", "function": {"name": self._tool_choice}}
+                )
+
+        # Real-time streaming path when callback is provided and using live SDK
+        if on_text_delta is not None and self.client is None:
+            return self._stream_openai(completions, req, on_text_delta)
+
+        resp = completions.create(**req)
+        choice = resp.choices[0]
+        msg = choice.message
+        text = msg.content or ""
+        parsed_calls: list[dict[str, Any]] = []
+        invalid_calls: list[dict[str, Any]] = []
+
+        for tc in getattr(msg, "tool_calls", None) or []:
+            raw_args = tc.function.arguments or "{}"
+            try:
+                args_dict = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                if not isinstance(args_dict, dict):
+                    raise ValueError("Tool arguments must be a JSON object")
+                parsed_calls.append({
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "args": args_dict,
+                })
+            except Exception as exc:
+                invalid_calls.append({
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "args": raw_args,
+                    "error": str(exc),
+                })
+
+        usage_obj = getattr(resp, "usage", None)
+        usage_meta: dict[str, Any] = {}
+        if usage_obj is not None:
+            in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+            out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+            tot_tok = int(getattr(usage_obj, "total_tokens", 0) or (in_tok + out_tok))
+            details = getattr(usage_obj, "prompt_tokens_details", None)
+            cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+            usage_meta = {
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": tot_tok,
+                "input_token_details": {"cache_read": cached},
+            }
+
+        return LLMResponse(
+            content=text,
+            tool_calls=parsed_calls,
+            invalid_tool_calls=invalid_calls,
+            response_metadata={"finish_reason": getattr(choice, "finish_reason", None)},
+            usage_metadata=usage_meta,
+        )
+
+    def _stream_openai(
+        self,
+        completions: Any,
+        req: dict[str, Any],
+        on_text_delta: Callable[[str], None],
+    ) -> LLMResponse:
+        stream_req = {**req, "stream": True, "stream_options": {"include_usage": True}}
+        text_parts: list[str] = []
+        tc_acc: dict[int, dict[str, str]] = {}
+        finish_reason: str | None = None
+        usage_meta: dict[str, Any] = {}
+
+        try:
+            stream_iter = completions.create(**stream_req)
+        except Exception:
+            # Fallback if provider does not support stream_options
+            stream_req.pop("stream_options", None)
+            stream_iter = completions.create(**stream_req)
+
+        for chunk in stream_iter:
+            usage_obj = getattr(chunk, "usage", None)
+            if usage_obj is not None:
+                in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+                out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+                tot_tok = int(getattr(usage_obj, "total_tokens", 0) or (in_tok + out_tok))
+                details = getattr(usage_obj, "prompt_tokens_details", None)
+                cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+                usage_meta = {
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "total_tokens": tot_tok,
+                    "input_token_details": {"cache_read": cached},
+                }
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            ch = choices[0]
+            if getattr(ch, "finish_reason", None):
+                finish_reason = ch.finish_reason
+            delta = getattr(ch, "delta", None)
+            if delta is None:
+                continue
+            piece = getattr(delta, "content", None)
+            if piece:
+                text_parts.append(piece)
+                on_text_delta(piece)
+            for tc in getattr(delta, "tool_calls", None) or []:
+                idx = int(getattr(tc, "index", 0) or 0)
+                slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                if getattr(tc, "id", None):
+                    slot["id"] = tc.id
+                fn = getattr(tc, "function", None)
+                if fn is not None:
+                    if getattr(fn, "name", None):
+                        slot["name"] += fn.name
+                    if getattr(fn, "arguments", None):
+                        slot["arguments"] += fn.arguments
+
+        parsed_calls: list[dict[str, Any]] = []
+        invalid_calls: list[dict[str, Any]] = []
+        for idx in sorted(tc_acc.keys()):
+            slot = tc_acc[idx]
+            raw_args = slot["arguments"] or "{}"
+            try:
+                args_dict = json.loads(raw_args)
+                if not isinstance(args_dict, dict):
+                    raise ValueError("Tool arguments must be a JSON object")
+                parsed_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": args_dict})
+            except Exception as exc:
+                invalid_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": raw_args, "error": str(exc)})
+
+        return LLMResponse(
+            content="".join(text_parts),
+            tool_calls=parsed_calls,
+            invalid_tool_calls=invalid_calls,
+            response_metadata={"finish_reason": finish_reason},
+            usage_metadata=usage_meta,
+        )
+
+    def _invoke_anthropic(
+        self,
+        messages: list[LLMMessage],
+        *,
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
+        from anthropic import Anthropic
+
+        if self.client is not None:
+            client = self.client
+        elif self._client is not None:
+            client = self._client
+        else:
+            kwargs: dict[str, Any] = {
+                "api_key": self.api_key,
+                "base_url": self.base_url,
+                "timeout": self.timeout,
+                "max_retries": self.max_retries,
+            }
+            if self.default_headers:
+                kwargs["default_headers"] = self.default_headers
+            if self.http_client is not None:
+                kwargs["http_client"] = self.http_client
+            client = Anthropic(**kwargs)
+
+        system_parts: list[str] = []
+        anth_msgs: list[dict[str, Any]] = []
+        for m in messages:
+            if m.role == "system":
+                system_parts.append(m.content)
+            elif m.role == "tool":
+                anth_msgs.append({
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": m.tool_call_id or "toolu_0",
+                        "content": m.content,
+                    }],
+                })
+            elif m.role == "assistant" and m.tool_calls:
+                blocks: list[dict[str, Any]] = []
+                if m.content:
+                    blocks.append({"type": "text", "text": m.content})
+                for tc in m.tool_calls:
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": tc.get("id", "toolu_0"),
+                        "name": tc.get("name", ""),
+                        "input": tc.get("args") if isinstance(tc.get("args"), dict) else {},
+                    })
+                anth_msgs.append({"role": "assistant", "content": blocks})
+            elif m.images_b64 and m.role == "user":
+                blocks = [{"type": "text", "text": m.content}]
+                for b64 in m.images_b64:
+                    blocks.append({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": b64},
+                    })
+                anth_msgs.append({"role": "user", "content": blocks})
+            else:
+                anth_msgs.append({"role": m.role, "content": m.content})
+
+        req: dict[str, Any] = {
+            "model": self.model,
+            "messages": anth_msgs,
+            "max_tokens": self.max_tokens,
+        }
+        if system_parts:
+            req["system"] = "\n\n".join(system_parts)
+        if self.temperature is not None:
+            req["temperature"] = self.temperature
+        if self._tools:
+            req["tools"] = [tool_to_anthropic_schema(t) for t in self._tools]
+            if self._tool_choice:
+                req["tool_choice"] = (
+                    {"type": self._tool_choice}
+                    if self._tool_choice in {"auto", "any"}
+                    else {"type": "tool", "name": self._tool_choice}
+                )
+
+        if on_text_delta is not None and self.client is None and hasattr(client.messages, "stream"):
+            with client.messages.stream(**req) as stream:
+                for text_chunk in stream.text_stream:
+                    if text_chunk:
+                        on_text_delta(text_chunk)
+                resp = stream.get_final_message()
+        else:
+            resp = client.messages.create(**req)
+        text_parts: list[str] = []
+        parsed_calls: list[dict[str, Any]] = []
+        for block in getattr(resp, "content", None) or []:
+            btype = getattr(block, "type", "")
+            if btype == "text":
+                text_parts.append(getattr(block, "text", ""))
+            elif btype == "tool_use":
+                parsed_calls.append({
+                    "id": getattr(block, "id", "toolu_0"),
+                    "name": getattr(block, "name", ""),
+                    "args": dict(getattr(block, "input", None) or {}),
+                })
+
+        usage_obj = getattr(resp, "usage", None)
+        usage_meta: dict[str, Any] = {}
+        if usage_obj is not None:
+            in_tok = int(getattr(usage_obj, "input_tokens", 0) or 0)
+            out_tok = int(getattr(usage_obj, "output_tokens", 0) or 0)
+            cached = int(getattr(usage_obj, "cache_read_input_tokens", 0) or 0)
+            usage_meta = {
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+                "input_token_details": {"cache_read": cached},
+            }
+
+        return LLMResponse(
+            content="\n".join(text_parts).strip(),
+            tool_calls=parsed_calls,
+            response_metadata={"stop_reason": getattr(resp, "stop_reason", None)},
+            usage_metadata=usage_meta,
+        )
