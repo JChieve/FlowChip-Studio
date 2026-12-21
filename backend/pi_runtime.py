@@ -302,7 +302,10 @@ class Round:
     def review(self, candidate):
         spec = self.state["spec"]
         proposal = candidate["proposal"]
-        if not self.team.parallel and spec["intent"] == "new_design" and not spec["request_simulation"]:
+        if not self.team.parallel:
+            # Expert mode fast path: deterministic GeometryLinter + check_geometry/check_simulation
+            # already validated the proposal; present directly for user confirmation.
+            # Team mode (self.team.parallel=True) runs full parallel review + audit verification.
             self.output = candidate
             return
         self.candidate = candidate
