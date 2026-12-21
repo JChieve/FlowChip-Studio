@@ -246,7 +246,13 @@ class Round:
                 return
             if verdict.target == "pass":
                 self.progress("completed")
-                self.output = self.candidate
+                note = _clip_issue(verdict.issue, 500)
+                if note and note not in {"通过", "pass", "无", "无异常"}:
+                    out = dict(self.candidate)
+                    out["answer"] = f"{out.get('answer', '').rstrip()}\n\n> **工程审查提醒**：{note}".strip()[:6000]
+                    self.output = out
+                else:
+                    self.output = self.candidate
                 return
             return self.revise(verdict.target, _clip_issue(verdict.issue))
         if name == "patch_blocks":
@@ -302,12 +308,6 @@ class Round:
     def review(self, candidate):
         spec = self.state["spec"]
         proposal = candidate["proposal"]
-        if not self.team.parallel:
-            # Expert mode fast path: deterministic GeometryLinter + check_geometry/check_simulation
-            # already validated the proposal; present directly for user confirmation.
-            # Team mode (self.team.parallel=True) runs full parallel review + audit verification.
-            self.output = candidate
-            return
         self.candidate = candidate
         ports, geom_summary = _review_inspect(proposal, self.simulation)
         payload = {
