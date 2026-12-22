@@ -104,6 +104,11 @@ class Team:
             row = conn.execute("SELECT mode,models FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
         self.parallel = bool(row and row["mode"] == "team")
         self.models = llm.decrypt(row["models"]) if row else {}
+        # An explicit vision assignment can point to a gateway alias. Its
+        # provider and model name do not establish the endpoint's capabilities.
+        for role in ("cad_vision", "comsol_vision"):
+            if self.models.get(role):
+                self.models[role] = dict(self.models[role], _explicit_vision=True)
         self.budget = Budget()
         # A later engineering worker continues the planning worker's allowance.
         with db() as conn:

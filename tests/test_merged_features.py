@@ -39,9 +39,13 @@ def test_solver_threshold(monkeypatch):
     assert validate_solver_result(result, "v") is result
 
 
-def test_vision_handoff_preserves_workspace(client, monkeypatch):
+@pytest.mark.parametrize("engine", ["pi", "legacy"])
+@pytest.mark.parametrize("alias", [False, True])
+def test_vision_handoff_preserves_workspace(client, monkeypatch, engine, alias):
+    monkeypatch.setenv("FLOWCHIP_SCHEDULER", engine)
     create(client)
-    vision = create(client, provider="openai", model="gpt-4o", max_tokens=1024)
+    vision = create(client, provider="deepseek" if alias else "openai", model="gpt-4o", max_tokens=1024)
+    selection = vision["id"] + ("::qwen-plus-gateway" if alias else "")
     def respond(model, messages, stage):
         name, args = {
             "language": ("submit_design_spec", {"spec": {"chip_summary": "Murray", "channel_height_um": 100}}),
@@ -53,13 +57,14 @@ def test_vision_handoff_preserves_workspace(client, monkeypatch):
                            usage_metadata={"output_tokens": 10})
 
     def inspect(model, messages):
+        assert model.model == ("qwen-plus-gateway" if alias else "gpt-4o")
         assert model.max_tokens == 1024 and messages[-1].images_b64
         return LLMResponse(content=json.dumps({"status": "pass", "watch_notes": "check ring"}),
                            usage_metadata={"output_tokens": 37})
     monkeypatch.setattr(agent, "_invoke_llm", respond)
     monkeypatch.setattr(NativeChatModel, "invoke", inspect)
     run = send(client, f"/api/projects/{project(client)}/agent-runs",
-               {"message": "Murray", "agent_models": {"cad_vision": vision["id"]}})
+               {"message": "Murray", "agent_models": {"cad_vision": selection}})
     assert worker.tick()
     rid = run["id"]
     saved = load_checkpoint(rid)
@@ -99,3 +104,25 @@ def test_preflight_uses_design_spec_units():
     result = vision_supervisor.run_physics_preflight({
         "channel_height_um": 110, "simulation_spec": {"inlet_flow_ul_min": [50, 150]}})
     assert result["channel_height_um"] == 110 and result["total_flow_ul_min"] == 200
+
+
+def test_explicit_comsol_vision_alias(client, tmp_path):
+    import base64
+    from backend.routers.models import _TINY_VISION_PROBE_PNG_B64
+    connection = create(client)
+    run = send(client, f"/api/projects/{project(client)}/agent-runs",
+               {"message": "fixture", "agent_models": {
+                   "comsol_vision": connection["id"] + "::qwen-plus-gateway"}})
+    cfg = Team(run["id"]).models["comsol_vision"]
+    image = tmp_path / "velocity.png"
+    image.write_bytes(base64.b64decode(_TINY_VISION_PROBE_PNG_B64))
+
+    def inspect(model, messages):
+        assert model.model == "qwen-plus-gateway"
+        assert messages[-1].images_b64 == [_TINY_VISION_PROBE_PNG_B64]
+        return LLMResponse(content='{"status":"pass","summary":"verified"}')
+
+    result = vision_supervisor.run_comsol_vision_supervision(
+        user_request="fixture", design={}, metrics={}, image_paths=[image],
+        model_config=cfg, invoke=inspect)
+    assert not result["skipped"] and result["summary"] == "verified"

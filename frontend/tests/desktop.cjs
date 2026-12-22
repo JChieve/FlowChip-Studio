@@ -13,13 +13,18 @@ const design = {chip_type:'T_junction',geometry:{unit:'um',continuous_channel_wi
   outlet_width:150,outlet_length:2500,channel_height:50}};
 
 // Loopback fixture substitutes only for the external model provider.
+const seenImages = [];
 const provider = require('node:http').createServer(async (req,res)=>{
   let text='';
   for await (const buf of req) text+=buf;
   const input=JSON.parse(text);
+  const parts=input.messages.at(-1).content;
+  const vision=Array.isArray(parts) && parts[1]?.image_url?.url.startsWith('data:image/png;base64,');
+  if (vision) seenImages.push([input.model,parts[1].image_url.url]);
+  const verdict=input.messages.length===1?'The dominant color is blue.':JSON.stringify({status:'pass'});
   const replies={submit_design_spec:{spec:{chip_summary:'T junction'}},propose_design:{design},submit_review:{target:'pass'}};
   const name=input.tools?.map(t=>t.function.name).find(n=>Object.hasOwn(replies,n));
-  const message={role:'assistant',content:name?'':'T junction'};
+  const message={role:'assistant',content:vision?verdict:name?'':'T junction'};
   if(name) message.tool_calls=[{index:0,id:'call_'+name,type:'function',function:{name,arguments:JSON.stringify(replies[name])}}];
   const output={id:'test',created:1,model:'test',object:input.stream?'chat.completion.chunk':'chat.completion',
     choices:[{index:0,[input.stream?'delta':'message']:message,finish_reason:name?'tool_calls':'stop'}],
@@ -64,9 +69,12 @@ async function smoke() {
     const memory=await call('/api/principles','POST',{principle:'Use one consistent reference unit for each geometry.'});
     await call('/api/principles/'+memory.id,'PATCH',{enabled:false});
     await call('/api/principles/'+memory.id,'DELETE');
-    await call('/api/model-configs','POST',{name:'Fixture',provider:'deepseek',model:'deepseek-chat',
+    const fixture=await call('/api/model-configs','POST',{name:'Fixture',provider:'deepseek',model:'deepseek-chat',
       base_url:'http://127.0.0.1:'+provider.address().port+'/v1',api_key:'local-fixture'},201);
-    const created=await call('/api/projects/'+project.id+'/agent-runs','POST',{message:'T junction',agent_mode:'team'},202);
+    const probe=await call('/api/model-configs/'+fixture.id+'/test','POST',{vision:true,model:'qwen-plus-gateway'});
+    assert.equal(probe.ok,true);
+    assert.equal(probe.model,'qwen-plus-gateway');
+    const created=await call('/api/projects/'+project.id+'/agent-runs','POST',{message:'T junction',agent_mode:'team',agent_models:{cad_vision:fixture.id+'::qwen-plus-gateway'}},202);
     let run=created;
     for(let i=0;i<120 && ['queued','parsing'].includes(run.status);i++){
       await new Promise(r=>setTimeout(r,500));
@@ -74,7 +82,9 @@ async function smoke() {
     }
     assert.equal(run.status,'awaiting_confirmation',JSON.stringify(run).slice(0,400));
     const board=await call('/api/runs/'+run.id+'/agents');
-    assert.deepEqual(board.tasks.map(t=>t.role).sort(),['audit','cad','main','review']);
+    assert.deepEqual(board.tasks.map(t=>t.role).sort(),['audit','cad','cad_vision','main','review']);
+    assert.deepEqual(seenImages.map(x=>x[0]),['qwen-plus-gateway','qwen-plus-gateway']);
+    assert.notEqual(seenImages[0][1],seenImages[1][1]);
     const base='/api/runs/'+run.id;
     const stream=await start(base+'/events?trace_only=true');
     const event=await pipe.request({op:'pull',id:stream.id});

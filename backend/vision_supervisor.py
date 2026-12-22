@@ -43,6 +43,8 @@ _TEXT_ONLY_MODEL_HINTS = (
 def _is_likely_text_only(config: dict[str, Any] | None) -> bool:
     if not config:
         return True
+    if config.get("_explicit_vision"):
+        return False
     model_name = str(config.get("model") or "").strip().lower()
     if any(tok in model_name for tok in ("vl", "vision", "gemini", "gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-4", "sonnet", "opus", "haiku", "o3", "o4")):
         return False

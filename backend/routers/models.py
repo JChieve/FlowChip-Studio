@@ -1,5 +1,6 @@
 """Authenticated per-owner model connection management."""
 import logging
+import re
 import time
 
 import httpx
@@ -26,9 +27,9 @@ class TestModelInput(BaseModel):
     vision: bool = False
 
 
-# Minimal valid 8x8 solid blue PNG (base64) for multimodal vision probe
+# 256 x 256 solid blue PNG. Never send a user artifact for a connection test.
 _TINY_VISION_PROBE_PNG_B64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVR4nGNg+M9AJAAAAPkA/5q6S1wAAAAASUVORK5CYII="
+    "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEAAQMAAABmvDolAAAABlBMVEUAAP////973JksAAAAH0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAvg0hAAAB8Wch7gAAAABJRU5ErkJggg=="
 )
 
 
@@ -178,12 +179,17 @@ def register_routes(app, owner):
                 resp = base_model.invoke([
                     LLMMessage(
                         role="user",
-                        content="Reply with 'ok' if you can see this image.",
+                        content="What is the dominant color of this image? Reply with one English color word.",
                         images_b64=[_TINY_VISION_PROBE_PNG_B64],
                     )
                 ])
-                if not (resp.text or "").strip():
-                    return {"ok": False, "error": "MODEL_VISION_UNSUPPORTED", "detail": "模型未返回有效视觉回复"}
+                answer = (resp.text or "").casefold().replace("*", "").strip()
+                if not re.fullmatch(
+                    r"(?:(?:the )?(?:dominant colou?r|colou?r|image|it) is |(?:主色调|颜色)(?:是|为)?)?"
+                    r"(?:blue|蓝色?)\s*[.!。！]?", answer
+                ):
+                    return {"ok": False, "error": "MODEL_VISION_UNCONFIRMED",
+                            "detail": "未能确认模型识别出测试图的颜色，请检查图片是否经接口转发。"}
                 return {
                     "ok": True,
                     "model": config["model"],

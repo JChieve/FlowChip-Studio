@@ -28,11 +28,11 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       ? AGENT_ROLE_ORDER.filter((r) => agentRoles.includes(r))
       : [];
 
-  if (orderedRoles.length === 0) return null;
 
   const [testingRole, setTestingRole] = useState<AgentRole | null>(null);
-  const [roleTestResults, setRoleTestResults] = useState<Partial<Record<AgentRole, ModelTestResult>>>({});
+  const [roleTestResults, setRoleTestResults] = useState<Partial<Record<AgentRole, ModelTestResult & { selection: string }>>>({});
 
+  if (orderedRoles.length === 0) return null;
   const validConfigIds = new Set(modelConfigs.map((c) => c.id));
   const extractConfigId = (sel: string) => (sel.includes('::') ? sel.slice(0, sel.indexOf('::')) : sel);
   const extractModelOverride = (sel: string) => (sel.includes('::') ? sel.slice(sel.indexOf('::') + 2) : undefined);
@@ -45,11 +45,11 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     setTestingRole(role);
     try {
       const res = await testModelConfig(cid, { model: modelOverride, vision: isVision });
-      setRoleTestResults((prev) => ({ ...prev, [role]: res }));
+      setRoleTestResults((prev) => ({ ...prev, [role]: { ...res, selection: selectedVal } }));
     } catch (err) {
       setRoleTestResults((prev) => ({
         ...prev,
-        [role]: { ok: false, error: err instanceof Error ? err.message : '测试请求失败' },
+        [role]: { selection: selectedVal, ok: false, error: err instanceof Error ? err.message : '测试请求失败' },
       }));
     } finally {
       setTestingRole((cur) => (cur === role ? null : cur));
@@ -107,16 +107,8 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
             Boolean(selectedId && !validConfigIds.has(extractConfigId(selectedId))) || invalidSet.has(role);
 
           const isVisionRole = role === 'cad_vision' || role === 'comsol_vision';
-          const res = roleTestResults[role];
-          const isUnsupportedVision =
-            Boolean(
-              res &&
-                !res.ok &&
-                isVisionRole &&
-                /content\[1\]|image|vision|multimodal|MODEL_BAD_REQUEST/i.test(
-                  `${res.error || ''} ${res.detail || ''}`
-                )
-            );
+          const res = roleTestResults[role]?.selection === selectedId ? roleTestResults[role] : undefined;
+
 
           return (
             <div key={role} className={`role-model-row ${isInvalid ? 'is-invalid' : ''}`}>
@@ -235,9 +227,8 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                     <>
                       <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span className="break-words">
-                        {isUnsupportedVision
-                          ? '该模型不支持图片/视觉输入，请更换支持视觉的多模态模型（如 Gemini、GPT-4o、Claude、Qwen-VL）。'
-                          : `测试失败：${res.error}${res.detail ? ` — ${res.detail}` : ''}`}
+                        {isVisionRole ? '视觉测试未通过' : '测试失败'}：{res.error}
+                        {res.detail && ' — ' + res.detail}
                       </span>
                     </>
                   )}
