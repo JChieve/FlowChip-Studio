@@ -171,6 +171,21 @@ export function sanitizeDesignForSubmit(design: Design): Design {
       }
     : null;
 
+  if (design.chip_type === 'script') {
+    return {
+      chip_type: 'script',
+      geometry: {
+        unit: 'um',
+        channel_height: finiteOr(g.channel_height, 50),
+        fillet_radius_um: positiveOrNull(g.fillet_radius_um),
+        script_code: g.script_code ?? '',
+        script_summary: g.script_summary ?? null,
+        key_params: g.key_params ?? null,
+      },
+      simulation: sim,
+    };
+  }
+
   if (design.chip_type === 'blocks') {
     return {
       chip_type: 'blocks',
@@ -270,8 +285,16 @@ export function designToParamRows(design: Design): ParamRow[] {
     const kp = g.key_params;
     if (kp && typeof kp === 'object' && Object.keys(kp).length > 0) {
       for (const [label, val] of Object.entries(kp).slice(0, 12)) {
-        if (label.trim() && val !== undefined && val !== null && String(val).trim()) {
-          rows.push({ label: label.trim(), value: String(val).trim(), source: 'AI 提取' });
+        const cleanLabel = label.trim();
+        if (
+          cleanLabel &&
+          cleanLabel !== '通道高度' &&
+          cleanLabel !== '芯片拓扑' &&
+          val !== undefined &&
+          val !== null &&
+          String(val).trim()
+        ) {
+          rows.push({ label: cleanLabel, value: String(val).trim(), source: 'AI 提取' });
         }
       }
     } else if (g.script_summary) {
@@ -281,10 +304,13 @@ export function designToParamRows(design: Design): ParamRow[] {
       rows.push({ label: '圆角半径', value: `${g.fillet_radius_um} μm`, source: '几何' });
     }
     const code = g.script_code || '';
-    const inletCount = (code.match(/mark_inlet\s*\(/g) || []).length;
-    const outletCount = (code.match(/mark_outlet\s*\(/g) || []).length;
-    if (inletCount > 0 || outletCount > 0) {
-      rows.push({ label: '端口配置', value: `${inletCount} 进 ${outletCount} 出`, source: '端口' });
+    const hasLoop = /\bfor\s+/.test(code);
+    if (!hasLoop) {
+      const inletCount = (code.match(/mark_inlet\s*\(/g) || []).length;
+      const outletCount = (code.match(/mark_outlet\s*\(/g) || []).length;
+      if (inletCount > 0 || outletCount > 0) {
+        rows.push({ label: '端口配置', value: `${inletCount} 进 ${outletCount} 出`, source: '端口' });
+      }
     }
   } else {
     rows.push({

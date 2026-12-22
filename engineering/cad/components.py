@@ -20,6 +20,8 @@ def serpentine(
     pitch: float = 400.0,
     cycles: int = 4,
     start: Anchor | tuple[float, float] = (0.0, 0.0),
+    *,
+    corner_style: str = "rounded",
 ) -> ShapeRef:
     x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
     half_p = pitch / 2.0
@@ -33,7 +35,14 @@ def serpentine(
         pts.append((cx, y0))
         cx += half_p
         pts.append((cx, y0))
-    poly = LineString(pts).buffer(width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    is_square = str(corner_style).strip().lower() == "square"
+    # cap_style=3 (square) or 1 (round) ensures seamless overlap at (x0, y0) with zero notch
+    poly = LineString(pts).buffer(
+        width / 2.0,
+        cap_style=3 if is_square else 1,
+        join_style=2 if is_square else 1,
+        quad_segs=12,
+    )
     return ShapeRef(
         geom=poly,
         inlets=[Anchor(x0, y0, -1.0, 0.0, width)],
@@ -55,13 +64,13 @@ def bifurcation_tree(
 
     def _build(x: float, y: float, depth: int, span: float) -> list[Anchor]:
         x_mid = x + branch_length * 0.5
-        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=3))
         if depth == 0:
             x_end = x + branch_length
-            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=2))
+            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=3))
             return [Anchor(x_end, y, 1.0, 0.0, channel_width)]
         dy = span / 2.0
-        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=3))
         upper = _build(x_mid, y + dy, depth - 1, span / 2.0)
         lower = _build(x_mid, y - dy, depth - 1, span / 2.0)
         return lower + upper
@@ -106,8 +115,8 @@ def gradient_tree(
         split_x = curr_x + stage_dx * 0.25
         # Split & recombine manifold
         for y in curr_ys:
-            parts.append(LineString([(curr_x, y), (split_x, y)]).buffer(channel_width / 2.0, cap_style=2))
-        parts.append(LineString([(split_x, min(next_ys)), (split_x, max(next_ys))]).buffer(channel_width / 2.0, cap_style=2))
+            parts.append(LineString([(curr_x, y), (split_x, y)]).buffer(channel_width / 2.0, cap_style=3))
+        parts.append(LineString([(split_x, min(next_ys)), (split_x, max(next_ys))]).buffer(channel_width / 2.0, cap_style=3))
 
         mix_start_x = split_x
         mix_end_x = curr_x + stage_dx
@@ -125,7 +134,7 @@ def gradient_tree(
                 )
                 parts.append(sref.geom)
             else:
-                parts.append(LineString([(mix_start_x, y), (mix_end_x, y)]).buffer(channel_width / 2.0, cap_style=2))
+                parts.append(LineString([(mix_start_x, y), (mix_end_x, y)]).buffer(channel_width / 2.0, cap_style=3))
         curr_x = mix_end_x
         curr_ys = next_ys
 
@@ -189,7 +198,7 @@ def spiral(
         t = (i / steps) * turns * 2.0 * math.pi
         r = inner_radius + (spacing / (2.0 * math.pi)) * t
         pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
-    poly = LineString(pts).buffer(channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    poly = LineString(pts).buffer(channel_width / 2.0, cap_style=1, join_style=1, quad_segs=12)
     return ShapeRef(
         geom=poly,
         inlets=[Anchor(pts[0][0], pts[0][1], 0.0, -1.0, channel_width)],
@@ -201,27 +210,37 @@ def tesla_valve(
     stages: int = 4,
     channel_width: float = 120.0,
     stage_length: float = 900.0,
-    loop_offset: float = 320.0,
+    loop_offset: float = 340.0,
+    bypass_width: float | None = None,
     start: Anchor | tuple[float, float] = (0.0, 0.0),
 ) -> ShapeRef:
-    """Parametric multi-stage Tesla valvular conduit (classic non-moving micro-diode)."""
+    """Parametric multi-stage Tesla valvular conduit with alternating smooth Bezier teardrop loops."""
     x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    bw = float(bypass_width) if bypass_width is not None else float(channel_width)
     parts = []
     cx = x0
     for i in range(max(1, int(stages))):
         sign = 1.0 if i % 2 == 0 else -1.0
         x_next = cx + stage_length
         # Straight main trunk
-        parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=2))
-        # Angled teardrop return loop
-        p_split = (cx + stage_length * 0.2, y0)
-        p_peak1 = (cx + stage_length * 0.45, y0 + sign * loop_offset)
-        p_peak2 = (cx + stage_length * 0.78, y0 + sign * loop_offset * 0.85)
-        p_rejoin = (cx + stage_length * 0.92, y0)
+        parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=1, quad_segs=10))
+        # Smooth cubic Bezier teardrop return loop:
+        # Leaves main trunk at a shallow forward angle, curves smoothly around, and re-enters
+        # opposing reverse flow at a sharp angle.
+        p0 = (cx + stage_length * 0.14, y0)
+        p1 = (cx + stage_length * 0.52, y0 + sign * loop_offset * 1.35)
+        p2 = (cx + stage_length * 1.06, y0 + sign * loop_offset * 0.95)
+        p3 = (cx + stage_length * 0.86, y0)
+        curve_pts = []
+        steps = 28
+        for k in range(steps + 1):
+            t = k / steps
+            mt = 1.0 - t
+            bx = (mt**3) * p0[0] + 3 * (mt**2) * t * p1[0] + 3 * mt * (t**2) * p2[0] + (t**3) * p3[0]
+            by = (mt**3) * p0[1] + 3 * (mt**2) * t * p1[1] + 3 * mt * (t**2) * p2[1] + (t**3) * p3[1]
+            curve_pts.append((bx, by))
         parts.append(
-            LineString([p_split, p_peak1, p_peak2, p_rejoin]).buffer(
-                channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10
-            )
+            LineString(curve_pts).buffer(bw / 2.0, cap_style=1, join_style=1, quad_segs=12)
         )
         cx = x_next
     return ShapeRef(

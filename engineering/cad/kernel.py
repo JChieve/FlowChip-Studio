@@ -9,6 +9,7 @@ Provides a fluent, microfluidic-first geometry API (`ChipBuilder`) with:
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -162,21 +163,57 @@ def _clean_ring(coords: Sequence[tuple[float, float]], *, ccw: bool) -> list[tup
     return dedup
 
 
+_LAYER_PALETTE = (
+    "#3b82f6",  # blue (Layer 1)
+    "#ec4899",  # rose/pink (Layer 2)
+    "#10b981",  # emerald (Layer 3)
+    "#8b5cf6",  # violet (Layer 4)
+    "#f59e0b",  # amber (Layer 5)
+)
+
+
 class ChipBuilder:
-    """High-level parametric microfluidic chip builder (units: micrometers)."""
+    """High-level parametric microfluidic chip builder (units: micrometers).
+
+    Supports both classic single-layer chips and multi-layer stackable chips
+    (e.g. stacked Organ-on-a-Chip with vascular/tissue layers, porous membranes,
+    vertical interconnecting vias, and lithography alignment marks).
+    """
 
     def __init__(self, channel_height_um: float = 100.0, fillet_radius_um: float | None = None):
         self.channel_height_um: float = float(channel_height_um)
         self.fillet_radius_um: float | None = float(fillet_radius_um) if fillet_radius_um else None
-        self._solids: list[Any] = []
-        self._cuts: list[Any] = []
+        self._layers: dict[str, dict[str, Any]] = {
+            "main": {
+                "name": "main",
+                "z_bottom": 0.0,
+                "height": float(channel_height_um),
+                "kind": "fluid",
+                "color": _LAYER_PALETTE[0],
+                "solids": [],
+                "cuts": [],
+            }
+        }
+        self._layer_order: list[str] = ["main"]
+        self._active_layer: str = "main"
+        self._vias: list[dict[str, Any]] = []
+        self._alignment_spec: dict[str, float] | None = None
         self._ports: list[dict[str, Any]] = []
         self._port_names: set[str] = set()
+
+    @property
+    def _solids(self) -> list[Any]:
+        return self._layers[self._active_layer]["solids"]
+
+    @property
+    def _cuts(self) -> list[Any]:
+        return self._layers[self._active_layer]["cuts"]
 
     def set_height(self, height_um: float) -> "ChipBuilder":
         if height_um <= 0 or height_um > 200_000:
             raise ValueError(f"channel_height must be in (0, 200000] um, got {height_um}")
         self.channel_height_um = float(height_um)
+        self._layers[self._active_layer]["height"] = float(height_um)
         return self
 
     def set_fillet(self, radius_um: float | None) -> "ChipBuilder":
@@ -186,6 +223,101 @@ class ChipBuilder:
             if radius_um > 5000:
                 raise ValueError(f"fillet_radius_um must be <= 5000 um, got {radius_um}")
             self.fillet_radius_um = float(radius_um)
+        return self
+
+    # --- Multi-layer stackable chip API ---
+
+    @contextmanager
+    def layer(
+        self,
+        name: str,
+        z_bottom: float | None = None,
+        height: float | None = None,
+        *,
+        kind: str = "fluid",
+        color: str | None = None,
+    ):
+        """Enter a named Z-stack layer (e.g. `with chip.layer('top', z_bottom=120, height=100):`)."""
+        clean = str(name).strip()
+        if not clean:
+            raise ValueError("Layer name cannot be empty")
+        clean_kind = str(kind or "fluid").strip().lower()
+        if clean_kind not in {"fluid", "membrane"}:
+            clean_kind = "fluid"
+        if clean not in self._layers:
+            if z_bottom is None:
+                prev_tops = [
+                    float(l["z_bottom"]) + float(l["height"])
+                    for l in self._layers.values()
+                    if l["solids"] or l["name"] != "main"
+                ]
+                zb = max(prev_tops) if prev_tops else 0.0
+            else:
+                zb = float(z_bottom)
+            h = float(height) if height is not None else (20.0 if clean_kind == "membrane" else self.channel_height_um)
+            if h <= 0 or h > 200_000:
+                raise ValueError(f"Layer '{clean}' height must be in (0, 200000] um, got {h}")
+            fluid_idx = sum(1 for l in self._layers.values() if l["kind"] == "fluid" and l["name"] != "main")
+            default_color = "#06b6d4" if clean_kind == "membrane" else _LAYER_PALETTE[fluid_idx % len(_LAYER_PALETTE)]
+            self._layers[clean] = {
+                "name": clean,
+                "z_bottom": zb,
+                "height": h,
+                "kind": clean_kind,
+                "color": color or default_color,
+                "solids": [],
+                "cuts": [],
+            }
+            self._layer_order.append(clean)
+        else:
+            if z_bottom is not None:
+                self._layers[clean]["z_bottom"] = float(z_bottom)
+            if height is not None:
+                self._layers[clean]["height"] = float(height)
+            if color:
+                self._layers[clean]["color"] = color
+        prev = self._active_layer
+        self._active_layer = clean
+        try:
+            yield self
+        finally:
+            self._active_layer = prev
+
+    def via(
+        self,
+        diameter: float,
+        center: Anchor | ShapeRef | tuple[float, float],
+        from_layer: str,
+        to_layer: str,
+    ) -> ShapeRef:
+        """Create a vertical interconnecting via hole bridging two stacked layers."""
+        cx, cy = _as_xy(center)
+        d = float(diameter)
+        if d <= 0:
+            raise ValueError(f"Via diameter must be > 0, got {d}")
+        f_name = str(from_layer).strip()
+        t_name = str(to_layer).strip()
+        if f_name not in self._layers:
+            raise ValueError(f"Via from_layer '{f_name}' not defined yet")
+        if t_name not in self._layers:
+            raise ValueError(f"Via to_layer '{t_name}' not defined yet")
+        poly = Point(cx, cy).buffer(d / 2.0, resolution=16)
+        self._vias.append({
+            "geom": poly,
+            "center": (cx, cy),
+            "diameter": d,
+            "from_layer": f_name,
+            "to_layer": t_name,
+        })
+        return ShapeRef(geom=poly, diameter=d)
+
+    def alignment_marks(self, margin: float = 350.0, size: float = 200.0, line_width: float = 25.0) -> "ChipBuilder":
+        """Auto-place 4 corner lithography/bonding alignment crosses around the chip footprint."""
+        self._alignment_spec = {
+            "margin": max(50.0, float(margin)),
+            "size": max(40.0, float(size)),
+            "line_width": max(5.0, float(line_width)),
+        }
         return self
 
     # --- Primitives ---
@@ -247,6 +379,16 @@ class ChipBuilder:
     ) -> ShapeRef:
         return self.circle(diameter=diameter, center=center, add=add)
 
+    def pillar(
+        self,
+        diameter: float,
+        center: Anchor | tuple[float, float] = (0.0, 0.0),
+    ) -> ShapeRef:
+        """Create a circular solid micropillar obstacle and immediately subtract it from the fluid domain."""
+        ref = self.circle(diameter=diameter, center=center, add=False)
+        self.subtract(ref)
+        return ref
+
     def polygon(self, points: Sequence[tuple[float, float]], *, add: bool = True) -> ShapeRef:
         poly = Polygon([(float(x), float(y)) for x, y in points])
         if not poly.is_valid:
@@ -284,13 +426,18 @@ class ChipBuilder:
         p2: Anchor | ShapeRef | tuple[float, float],
         width: float,
         *,
+        cap: str = "round",
         add: bool = True,
     ) -> ShapeRef:
         x1, y1 = _as_xy(p1)
         x2, y2 = _as_xy(p2)
         if math.hypot(x2 - x1, y2 - y1) < 1e-6:
             raise ValueError("Channel start and end points must be distinct")
-        poly = LineString([(x1, y1), (x2, y2)]).buffer(float(width) / 2.0, cap_style=2, join_style=2)
+        cap_map = {"round": 1, "flat": 2, "square": 3}
+        cap_style = cap_map.get(str(cap).strip().lower(), 1)
+        poly = LineString([(x1, y1), (x2, y2)]).buffer(
+            float(width) / 2.0, cap_style=cap_style, join_style=2, quad_segs=10
+        )
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)
@@ -335,7 +482,12 @@ class ChipBuilder:
         if len(pts) < 2:
             raise ValueError("polyline_channel requires at least 2 points")
         line = LineString(pts)
-        poly = line.buffer(float(width) / 2.0, cap_style=2, join_style=1 if rounded else 2, quad_segs=12)
+        poly = line.buffer(
+            float(width) / 2.0,
+            cap_style=1 if rounded else 3,
+            join_style=1 if rounded else 2,
+            quad_segs=12,
+        )
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)
@@ -522,14 +674,20 @@ class ChipBuilder:
         else:
             nx, ny, nz = 0.0, 0.0, 1.0
 
+        active_l = self._layers[self._active_layer]
+        l_zb = float(active_l["z_bottom"])
+        l_h = float(active_l["height"])
+        l_zt = l_zb + l_h
+
         if isinstance(target, ShapeRef) and target.diameter is not None and nz == 1.0:
             area = math.pi * (target.diameter / 2.0) ** 2
             port_dict: dict[str, Any] = {
                 "name": clean_name,
-                "center_um": [round(cx, 4), round(cy, 4), round(self.channel_height_um, 4)],
+                "center_um": [round(cx, 4), round(cy, 4), round(l_zt, 4)],
                 "normal": [0.0, 0.0, 1.0],
                 "area_um2": round(area, 4),
                 "diameter_um": round(target.diameter, 4),
+                "layer": self._active_layer,
             }
         else:
             eff_w = float(width) if width is not None else (
@@ -537,9 +695,10 @@ class ChipBuilder:
             )
             port_dict = {
                 "name": clean_name,
-                "center_um": [round(cx, 4), round(cy, 4), round(self.channel_height_um / 2.0, 4)],
+                "center_um": [round(cx, 4), round(cy, 4), round(l_zb + l_h / 2.0, 4)],
                 "normal": [round(nx, 6), round(ny, 6), round(nz, 6)],
-                "area_um2": round(eff_w * self.channel_height_um, 4),
+                "area_um2": round(eff_w * l_h, 4),
+                "layer": self._active_layer,
             }
         self._ports.append(port_dict)
 
@@ -565,48 +724,128 @@ class ChipBuilder:
 
     # --- Finalize ---
 
-    def build_shapes_and_ports(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        if not self._solids:
-            raise ValueError("Script produced an empty chip (no fluid geometry added)")
-        domain = unary_union(self._solids)
-        if self._cuts:
-            domain = domain.difference(unary_union(self._cuts))
-        if not domain.is_valid:
-            domain = domain.buffer(0)
-        if domain.is_empty:
-            raise ValueError("Boolean operations resulted in an empty fluid domain")
-
-        # Optional global morphological fillet (safe opening/closing)
-        if self.fillet_radius_um and self.fillet_radius_um > 0:
-            r = self.fillet_radius_um
-            try:
-                rounded = domain.buffer(r, quad_segs=10).buffer(-r, quad_segs=10)
-                if not rounded.is_empty and rounded.is_valid and rounded.area > domain.area * 0.5:
-                    domain = rounded
-            except Exception:
-                pass
-
+    def _extract_polys(self, domain: Any) -> list[Polygon]:
         polys: list[Polygon] = []
         if isinstance(domain, Polygon):
-            polys = [domain]
+            if domain.area > 1e-3:
+                polys = [domain]
         elif isinstance(domain, MultiPolygon):
             polys = [p for p in domain.geoms if p.area > 1e-3]
         else:
             for g in getattr(domain, "geoms", []):
                 if isinstance(g, Polygon) and g.area > 1e-3:
                     polys.append(g)
-        if not polys:
-            raise ValueError("Failed to extract valid 2D fluid polygons")
-
         polys.sort(key=lambda p: p.area, reverse=True)
+        return polys
+
+    def build_shapes_and_ports(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        populated_layers = [self._layers[name] for name in self._layer_order if self._layers[name]["solids"]]
+        if not populated_layers:
+            raise ValueError("Script produced an empty chip (no fluid geometry added)")
+
+        is_multilayer = len(populated_layers) > 1 or populated_layers[0]["name"] != "main" or bool(self._vias)
         shapes: list[dict[str, Any]] = []
-        for poly in polys:
-            ext = _clean_ring(list(poly.exterior.coords), ccw=True)
-            holes = [
-                _clean_ring(list(ring.coords), ccw=False)
-                for ring in poly.interiors
-                if Polygon(ring).area > 1e-3
-            ]
+        all_bounds: list[tuple[float, float, float, float]] = []
+        max_z_top = 0.0
+
+        for lmeta in populated_layers:
+            domain = unary_union(lmeta["solids"])
+            if lmeta["cuts"]:
+                domain = domain.difference(unary_union(lmeta["cuts"]))
+            if not domain.is_valid:
+                domain = domain.buffer(0)
+            if domain.is_empty:
+                raise ValueError(f"Boolean operations resulted in an empty domain on layer '{lmeta['name']}'")
+
+            if self.fillet_radius_um and self.fillet_radius_um > 0 and lmeta["kind"] == "fluid":
+                r = self.fillet_radius_um
+                try:
+                    rounded = domain.buffer(r, quad_segs=10).buffer(-r, quad_segs=10)
+                    if not rounded.is_empty and rounded.is_valid and rounded.area > domain.area * 0.5:
+                        domain = rounded
+                except Exception:
+                    pass
+
+            polys = self._extract_polys(domain)
+            if not polys:
+                raise ValueError(f"Failed to extract valid 2D polygons on layer '{lmeta['name']}'")
+
+            zb = round(float(lmeta["z_bottom"]), 4)
+            zt = round(zb + float(lmeta["height"]), 4)
+            max_z_top = max(max_z_top, zt)
+            for poly in polys:
+                all_bounds.append(poly.bounds)
+                ext = _clean_ring(list(poly.exterior.coords), ccw=True)
+                holes = [
+                    _clean_ring(list(ring.coords), ccw=False)
+                    for ring in poly.interiors
+                    if Polygon(ring).area > 1e-3
+                ]
+                if len(ext) >= 3:
+                    entry: dict[str, Any] = {"exterior": ext, "holes": holes}
+                    if is_multilayer:
+                        entry.update(
+                            layer=lmeta["name"],
+                            z_bottom=zb,
+                            z_top=zt,
+                            kind=lmeta["kind"],
+                            color=lmeta["color"],
+                        )
+                    shapes.append(entry)
+
+        # Vertical interconnecting vias
+        for via in self._vias:
+            fl = self._layers[via["from_layer"]]
+            tl = self._layers[via["to_layer"]]
+            v_zb = round(min(float(fl["z_bottom"]), float(tl["z_bottom"])), 4)
+            v_zt = round(max(float(fl["z_bottom"]) + float(fl["height"]), float(tl["z_bottom"]) + float(tl["height"])), 4)
+            max_z_top = max(max_z_top, v_zt)
+            ext = _clean_ring(list(via["geom"].exterior.coords), ccw=True)
             if len(ext) >= 3:
-                shapes.append({"exterior": ext, "holes": holes})
+                shapes.append({
+                    "exterior": ext,
+                    "holes": [],
+                    "layer": "VIA",
+                    "z_bottom": v_zb,
+                    "z_top": v_zt,
+                    "kind": "via",
+                    "color": "#f97316",
+                    "from_layer": via["from_layer"],
+                    "to_layer": via["to_layer"],
+                })
+
+        # Lithography / bonding alignment crosses at the 4 corners
+        if self._alignment_spec and all_bounds:
+            minx = min(b[0] for b in all_bounds)
+            miny = min(b[1] for b in all_bounds)
+            maxx = max(b[2] for b in all_bounds)
+            maxy = max(b[3] for b in all_bounds)
+            m = self._alignment_spec["margin"]
+            sz = self._alignment_spec["size"]
+            lw = self._alignment_spec["line_width"]
+            corners = [
+                (minx - m, miny - m),
+                (maxx + m, miny - m),
+                (minx - m, maxy + m),
+                (maxx + m, maxy + m),
+            ]
+            for cx, cy in corners:
+                h_bar = _rounded_rect(cx, cy, sz, lw, 0.0)
+                v_bar = _rounded_rect(cx, cy, lw, sz, 0.0)
+                cross = unary_union([h_bar, v_bar])
+                for poly in self._extract_polys(cross):
+                    ext = _clean_ring(list(poly.exterior.coords), ccw=True)
+                    if len(ext) >= 3:
+                        shapes.append({
+                            "exterior": ext,
+                            "holes": [],
+                            "layer": "ALIGNMENT",
+                            "z_bottom": 0.0,
+                            "z_top": round(max(max_z_top, self.channel_height_um), 4),
+                            "kind": "alignment",
+                            "color": "#64748b",
+                        })
+
+        if not shapes:
+            raise ValueError("Failed to extract valid 2D fluid polygons")
         return shapes, list(self._ports)

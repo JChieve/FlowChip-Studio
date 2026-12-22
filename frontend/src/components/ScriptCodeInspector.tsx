@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Code2, Copy } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Code2, Copy } from 'lucide-react';
 import type { Design } from '../types';
 
 interface ScriptCodeInspectorProps {
@@ -7,6 +7,7 @@ interface ScriptCodeInspectorProps {
 }
 
 export const ScriptCodeInspector: React.FC<ScriptCodeInspectorProps> = ({ design }) => {
+  const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
 
   if (!design || design.chip_type !== 'script' || !design.geometry.script_code) {
@@ -15,8 +16,10 @@ export const ScriptCodeInspector: React.FC<ScriptCodeInspectorProps> = ({ design
 
   const code = design.geometry.script_code;
   const summary = design.geometry.script_summary;
+  const lineCount = code.split('\n').length;
 
-  const handleCopy = async () => {
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
     try {
       await navigator.clipboard.writeText(code);
       setCopied(true);
@@ -27,54 +30,55 @@ export const ScriptCodeInspector: React.FC<ScriptCodeInspectorProps> = ({ design
   };
 
   return (
-    <div
-      style={{
-        border: '1px solid var(--border-base)',
-        borderRadius: 10,
-        background: 'var(--surface-2)',
-        overflow: 'hidden',
-        marginTop: 10,
-      }}
-    >
+    <div className="overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface-2)]">
       <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '8px 12px',
-          borderBottom: '1px solid var(--border-base)',
-          fontSize: 12,
+        role="button"
+        tabIndex={0}
+        onClick={() => setExpanded((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setExpanded((v) => !v);
+          }
         }}
+        className="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-[11.5px] transition-colors hover:bg-[var(--surface-hover)]"
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-          <Code2 className="h-3.5 w-3.5" />
-          <span>MicrofluidicsKernel 参数化脚本</span>
-          {summary && <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>· {summary}</span>}
+        <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-2)]">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-3)]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-3)]" />
+          )}
+          <Code2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+          <span className="truncate">底层建模脚本</span>
+          <span className="mono shrink-0 rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-3)]">
+            Python · {lineCount} 行
+          </span>
         </div>
+
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={handleCopy}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5 }}
+          onClick={(e) => void handleCopy(e)}
+          className="fc-btn fc-btn-ghost h-6 shrink-0 whitespace-nowrap px-2 text-[11px]"
+          title="复制 Python 建模源码"
         >
-          {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? '已复制' : '复制代码'}</span>
+          {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
+          <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre
-        className="mono scroll"
-        style={{
-          margin: 0,
-          padding: '10px 12px',
-          fontSize: 11.5,
-          lineHeight: 1.55,
-          maxHeight: 280,
-          overflow: 'auto',
-          whiteSpace: 'pre',
-        }}
-      >
-        {code}
-      </pre>
+
+      {expanded && (
+        <div className="border-t border-[var(--border)] bg-[var(--surface)]">
+          {summary && (
+            <div className="border-b border-[var(--border)] px-3 py-1.5 text-[11px] leading-relaxed text-[var(--text-3)]">
+              {summary}
+            </div>
+          )}
+          <pre className="fc-scroll mono selectable m-0 max-h-[260px] overflow-auto px-3 py-2.5 text-[11px] leading-relaxed text-[var(--text)]">
+            {code}
+          </pre>
+        </div>
+      )}
     </div>
   );
 };

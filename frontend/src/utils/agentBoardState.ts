@@ -21,7 +21,9 @@ export interface AgentRoleMeta {
 export const AGENT_ROLE_ORDER: AgentRole[] = [
   'main',
   'cad',
+  'cad_vision',
   'simulation',
+  'comsol_vision',
   'review',
   'audit',
   'analysis',
@@ -30,28 +32,42 @@ export const AGENT_ROLE_ORDER: AgentRole[] = [
 export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
   main: {
     id: 'main',
-    label: '主 Agent',
+    label: '设计总控',
     runningCopy: '正在分析需求',
     shortRunningCopy: '分析需求中',
     purpose: '理解设计需求、拆解意图、在参数缺失或意见冲突时追问并汇总结果',
   },
   cad: {
     id: 'cad',
-    label: 'CAD 工程师',
+    label: 'CAD 建模师',
     runningCopy: '正在生成并校验几何草稿',
     shortRunningCopy: '生成几何中',
     purpose: '根据设计要求生成或修改微流控几何参数，并校验拓扑与尺寸约束',
   },
+  cad_vision: {
+    id: 'cad_vision',
+    label: 'CAD 视觉质检',
+    runningCopy: '正在看图审查 2D 几何渲染图',
+    shortRunningCopy: '几何视觉质检中',
+    purpose: '独立审查 2D 工程渲染图（查悬空出口、孔粘连、微柱方向），需配置支持视觉的模型，纯文本模型自动跳过',
+  },
   simulation: {
     id: 'simulation',
-    label: '仿真工程师',
+    label: 'COMSOL 仿真师',
     runningCopy: '正在匹配端口与仿真条件',
     shortRunningCopy: '配置仿真中',
     purpose: '匹配几何端口并配置层流仿真边界条件（不包含实际求解执行）',
   },
+  comsol_vision: {
+    id: 'comsol_vision',
+    label: '流场视觉诊断',
+    runningCopy: '正在看图诊断仿真云图与流场',
+    shortRunningCopy: '流场视觉诊断中',
+    purpose: '结合 CAD 视觉关注区审查速度/压力/流线云图（查壁面短路与死区），需配置视觉模型，纯文本自动跳过',
+  },
   review: {
     id: 'review',
-    label: '审查工程师',
+    label: '工程审查员',
     runningCopy: '正在核对需求与方案',
     shortRunningCopy: '核对需求中',
     purpose: '对照用户输入与历史版本核查候选方案偏差，必要时退回修正',
@@ -66,7 +82,7 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
   },
   analysis: {
     id: 'analysis',
-    label: '结果分析师',
+    label: '仿真解读师',
     runningCopy: '正在解读求解指标',
     shortRunningCopy: '解读结果中',
     purpose: '只读解读 COMSOL 求解指标并生成工程分析说明',
@@ -85,7 +101,7 @@ export const AGENT_MODE_OPTIONS: Record<AgentMode, AgentModeOption> = {
     value: 'subagents',
     label: '专家模式',
     badgeLabel: '专家协作',
-    description: '按需调用专业角色，简单问答由主 Agent 直接完成',
+    description: '按需调用专业角色，简单问答由设计总控直接完成',
   },
   team: {
     value: 'team',
@@ -112,6 +128,7 @@ export const TERMINAL_RUN_STATUSES = new Set<RunStatus>([
 ]);
 
 export function getAgentRoleLabel(role: string): string {
+  if (role === 'principle_distiller') return '经验提炼';
   if (role === 'user') return '用户';
   const meta = AGENT_ROLE_META[role as AgentRole];
   return meta ? meta.label : '协作角色';
@@ -520,7 +537,8 @@ export function findInvalidAgentModelRoles(
 ): AgentRole[] {
   const invalid: AgentRole[] = [];
   for (const role of AGENT_ROLE_ORDER) {
-    const cid = agentModels[role];
+    const raw = agentModels[role];
+    const cid = raw && raw.includes('::') ? raw.slice(0, raw.indexOf('::')) : raw;
     if (cid && !validConfigIds.has(cid)) {
       invalid.push(role);
     }

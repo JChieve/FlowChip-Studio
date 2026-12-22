@@ -5,6 +5,7 @@ import {
   Box,
   Check,
   CheckCircle2,
+  Eye,
   Loader2,
   Workflow,
   ShieldCheck,
@@ -145,6 +146,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const lastAutoScrollRunIdRef = useRef<string | null>(null);
 
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [visionNudgeDismissed, setVisionNudgeDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fc_vision_nudge_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [liveExpandedByRunId, setLiveExpandedByRunId] = useState<Record<string, boolean>>({});
   const [historyExpandedByRunId, setHistoryExpandedByRunId] = useState<Record<string, boolean>>({});
   const prevLiveStatusRef = useRef<{ runId: string | null; status: RunStatus | null }>({
@@ -635,10 +643,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         {designToParamRows(cardDesign).map((row) => (
                           <div
                             key={row.label}
-                            className="flex items-center justify-between gap-3 py-1.5 text-[12px]"
+                            className="flex items-start justify-between gap-3 py-1.5 text-[12px]"
                           >
-                            <span className="text-[var(--text-2)]">{row.label}</span>
-                            <span className="mono text-right text-[var(--text)]">{row.value}</span>
+                            <span className="shrink-0 whitespace-nowrap text-[var(--text-2)]">{row.label}</span>
+                            <span className="mono text-right break-words text-[var(--text)]">{row.value}</span>
                           </div>
                         ))}
                       </div>
@@ -834,6 +842,47 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         </div>
       )}
 
+      {/* First-use / Unconfigured Vision Supervisor Nudge */}
+      {supportsMultiAgent &&
+        modelConfigs.length > 0 &&
+        !agentModels.cad_vision &&
+        !agentModels.comsol_vision &&
+        !visionNudgeDismissed && (
+          <div className="shrink-0 px-4 pb-1.5">
+            <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-3 py-1.5 text-[11.5px] text-[var(--warning)]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Eye className="h-3.5 w-3.5 shrink-0" />
+                <span className="leading-snug">
+                  尚未配置视觉监督模型：若主模型为纯文本（如 DeepSeek），看图质检与云图诊断会自动跳过。
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenRoleSettings}
+                  className="cursor-pointer rounded border border-[var(--warning)]/50 bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
+                >
+                  立即配置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisionNudgeDismissed(true);
+                    try {
+                      localStorage.setItem('fc_vision_nudge_dismissed', '1');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11px] text-[var(--text-3)] hover:text-[var(--text)]"
+                >
+                  不再提示
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* Bottom Docked Desktop Composer */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 py-3">
         <div className="mx-auto w-full max-w-[760px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] transition-colors focus-within:border-[var(--accent)]">
@@ -873,6 +922,38 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               disabled={isRunning}
               onOpenModelSettings={onOpenModelSettings}
             />
+
+            {supportsMultiAgent && (() => {
+              const hasVisionOverride = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenRoleSettings}
+                  title={
+                    hasVisionOverride
+                      ? '已为视觉监督 Agent 配置独立模型（点击管理角色模型）'
+                      : '未单独配置视觉监督模型：若主模型为纯文本（如 DeepSeek），将自动跳过看图纠偏；点击配置视觉模型'
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
+                  style={
+                    hasVisionOverride
+                      ? {
+                          borderColor: 'var(--success)',
+                          background: 'var(--success-soft)',
+                          color: 'var(--success)',
+                        }
+                      : {
+                          borderColor: 'var(--border-strong)',
+                          background: 'var(--surface-2)',
+                          color: 'var(--text-2)',
+                        }
+                  }
+                >
+                  <Eye className="h-3 w-3 shrink-0" />
+                  <span>{hasVisionOverride ? '视觉监督就绪' : '配置视觉监督'}</span>
+                </button>
+              );
+            })()}
 
             {capabilitiesError && (
               <button

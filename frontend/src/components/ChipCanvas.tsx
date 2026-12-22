@@ -122,6 +122,11 @@ function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[
         holes: Array.isArray(s.holes)
           ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
           : [],
+        layer: s.layer,
+        z_bottom: s.z_bottom,
+        z_top: s.z_top,
+        kind: s.kind,
+        color: s.color,
       }));
   }
   if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
@@ -177,6 +182,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [zoom, setZoom] = useState<number>(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
+  const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
   const measuredWidthsRef = useRef<Record<string, number>>({});
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
@@ -389,8 +395,19 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       const exterior = shape.exterior.map(([x, y]) => mapPt(x, y));
       const holes = shape.holes.map((ring) => ring.map(([x, y]) => mapPt(x, y)));
       const d = [ringToPathD(exterior), ...holes.map(ringToPathD)].filter(Boolean).join(' ');
-      return { exterior, holes, d };
+      return {
+        exterior,
+        holes,
+        d,
+        layer: shape.layer || 'main',
+        kind: shape.kind || 'fluid',
+        color: shape.color || null,
+      };
     });
+    const isMultiLayer = mappedShapes.some((s) => s.layer !== 'main');
+    const visibleMappedShapes = isMultiLayer
+      ? mappedShapes.filter((s) => !hiddenLayers[s.layer])
+      : mappedShapes;
 
     const dimParts: string[] = [];
     if (serverShapes.length > 1) {
@@ -666,59 +683,91 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         )}
 
         <g style={{ pointerEvents: 'none' }}>
-          {schematicPorts.map(({ port, px, py, r }) => (
-            <circle
-              key={`bg-${port.name}`}
-              cx={px}
-              cy={py}
-              r={r}
-              fill="var(--surface-2)"
-              stroke="none"
-            />
-          ))}
-          {mappedShapes.map(({ d }, idx) => (
-            <path
-              key={`bg-poly-${idx}`}
-              d={d}
-              fillRule="evenodd"
-              fill="var(--surface-2)"
-              stroke="none"
-            />
-          ))}
-          {hasSchematicPorts ? (
-            <rect
-              x="0"
-              y="0"
-              width="600"
-              height="380"
-              fill="var(--channel-fill)"
-              stroke="none"
-              mask={`url(#${fillMaskId})`}
-            />
+          {isMultiLayer ? (
+            visibleMappedShapes.map(({ d, kind, color }, idx) => {
+              const fillCol = color || 'var(--channel-stroke)';
+              const fillOp =
+                kind === 'membrane' ? 0.16 : kind === 'via' ? 0.55 : kind === 'alignment' ? 0.3 : 0.22;
+              return (
+                <path
+                  key={`ml-fill-${idx}`}
+                  d={d}
+                  fillRule="evenodd"
+                  fill={fillCol}
+                  fillOpacity={fillOp}
+                  stroke="none"
+                />
+              );
+            })
           ) : (
-            mappedShapes.map(({ d }, idx) => (
-              <path
-                key={`fill-poly-${idx}`}
-                d={d}
-                fillRule="evenodd"
-                fill="var(--channel-fill)"
-                stroke="none"
-              />
-            ))
+            <>
+              {schematicPorts.map(({ port, px, py, r }) => (
+                <circle
+                  key={`bg-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={r}
+                  fill="var(--surface-2)"
+                  stroke="none"
+                />
+              ))}
+              {mappedShapes.map(({ d }, idx) => (
+                <path
+                  key={`bg-poly-${idx}`}
+                  d={d}
+                  fillRule="evenodd"
+                  fill="var(--surface-2)"
+                  stroke="none"
+                />
+              ))}
+              {hasSchematicPorts ? (
+                <rect
+                  x="0"
+                  y="0"
+                  width="600"
+                  height="380"
+                  fill="var(--channel-fill)"
+                  stroke="none"
+                  mask={`url(#${fillMaskId})`}
+                />
+              ) : (
+                mappedShapes.map(({ d }, idx) => (
+                  <path
+                    key={`fill-poly-${idx}`}
+                    d={d}
+                    fillRule="evenodd"
+                    fill="var(--channel-fill)"
+                    stroke="none"
+                  />
+                ))
+              )}
+            </>
           )}
         </g>
 
-        {mappedShapes.map(({ d }, idx) => (
-          <path
-            key={`stroke-poly-${idx}`}
-            d={d}
-            fill="none"
-            stroke="var(--channel-stroke)"
-            strokeWidth={strokeW}
-            vectorEffect="non-scaling-stroke"
-            mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
-          />
-        ))}
+        {isMultiLayer
+          ? visibleMappedShapes.map(({ d, kind, color }, idx) => (
+              <path
+                key={`ml-stroke-${idx}`}
+                d={d}
+                fill="none"
+                stroke={color || 'var(--channel-stroke)'}
+                strokeWidth={kind === 'via' ? 1.8 : strokeW}
+                strokeDasharray={kind === 'membrane' ? '4 2.5' : undefined}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))
+          : mappedShapes.map(({ d }, idx) => (
+              <path
+                key={`stroke-poly-${idx}`}
+                d={d}
+                fill="none"
+                stroke="var(--channel-stroke)"
+                strokeWidth={strokeW}
+                vectorEffect="non-scaling-stroke"
+                mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
+              />
+            ))}
         {schematicPorts.map(({ port, px, py, r }) => (
           <circle
             key={`ring-${port.name}`}
@@ -1013,12 +1062,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       <div className="canvas-info">
         {mode === 'preview' ? (
           <>
-            <span className="badge mono">
+            <span className="badge mono whitespace-nowrap">
               {versionLabel}
               {geometryId ? ` · ${geometryId.slice(0, 8)}` : ''}
             </span>
-            <span className="badge mono">H = {h} μm</span>
-            <span className="badge mono">{design.chip_type}</span>
+            <span className="badge mono whitespace-nowrap">H = {h} μm</span>
+            <span className="badge mono whitespace-nowrap">{design.chip_type}</span>
           </>
         ) : (
           <>
@@ -1113,6 +1162,73 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           )}
         </svg>
       )}
+
+      {mode === 'preview' && (() => {
+        const rawShapes = previewData?.shapes || [];
+        const layerMap = new Map<string, { color: string; kind: string }>();
+        for (const s of rawShapes) {
+          const ln = s.layer || 'main';
+          if (ln !== 'main' && !layerMap.has(ln)) {
+            layerMap.set(ln, { color: s.color || '#3b82f6', kind: s.kind || 'fluid' });
+          }
+        }
+        if (layerMap.size === 0) return null;
+        return (
+          <div
+            style={{
+              position: 'absolute',
+              left: 12,
+              bottom: 12,
+              zIndex: 6,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 6,
+              maxWidth: 'calc(100% - 24px)',
+              padding: '5px 8px',
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'color-mix(in srgb, var(--surface) 92%, transparent)',
+              backdropFilter: 'blur(6px)',
+            }}
+          >
+            <span style={{ fontSize: 11, color: 'var(--text-3)', fontWeight: 600 }}>图层</span>
+            {Array.from(layerMap.entries()).map(([lname, meta]) => {
+              const isHidden = Boolean(hiddenLayers[lname]);
+              return (
+                <button
+                  key={lname}
+                  type="button"
+                  onClick={() => setHiddenLayers((prev) => ({ ...prev, [lname]: !prev[lname] }))}
+                  title={isHidden ? `点击显示图层 ${lname}` : `点击隐藏图层 ${lname}`}
+                  className="badge mono whitespace-nowrap"
+                  style={{
+                    cursor: 'pointer',
+                    opacity: isHidden ? 0.4 : 1,
+                    borderColor: isHidden ? 'var(--border)' : meta.color,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 7px',
+                    fontSize: 11,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: meta.color,
+                      display: 'inline-block',
+                    }}
+                  />
+                  <span>{lname}</span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {mode === 'preview' && (
         <div className="canvas-toolbar">

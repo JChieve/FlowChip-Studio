@@ -16,8 +16,9 @@ from filelock import FileLock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend import agent, pi_runtime
+from backend import agent, pi_runtime, principles, vision_supervisor
 from backend import llm
+from backend.agent_team import Team
 from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
@@ -227,14 +228,18 @@ def process_round(row):
                 )
             ][::-1]
         proj_name = (proj["name"] or "").strip() if proj else ""
-        msg_head = (row["message"] or "").strip()[:12]
+        norm_name = proj_name.rstrip(".… ").strip()
+        raw_msgs = [str(h.get("message") or "").strip() for h in history] + [str(row["message"] or "").strip()]
+        is_raw_msg_prefix = bool(
+            norm_name
+            and any(m and m.startswith(norm_name) for m in raw_msgs)
+        )
         need_title = bool(
             proj
             and (
                 proj_name == "微流控芯片"
                 or proj_name.startswith(("新建芯片", "新建设计", "未命名"))
-                or proj_name.endswith(("...", "…"))
-                or (not history and msg_head and proj_name.startswith(msg_head))
+                or is_raw_msg_prefix
             )
         )
         new_title = ""
@@ -492,14 +497,85 @@ def process_job(job):
                         items += inspect_artifacts(directory, {opt_name: opt_mime})
                 output.update(simulation_status="succeeded", result=result)
                 try:
+                    base_cfg = run_model_config(run_id)
                     with llm.use_config(
-                        run_model_config(run_id),
+                        base_cfg,
                         run_id,
                         project_id=job["project_id"],
                         run_id=run_id,
                     ):
+                        # Read cad_vision handoff notes from the shared blackboard (runs.checkpoint_state)
+                        cad_vision_notes = ""
+                        user_msg = ""
+                        with db() as conn:
+                            r_row = conn.execute(
+                                "SELECT message, checkpoint_state FROM runs WHERE id=?",
+                                (run_id,),
+                            ).fetchone()
+                            if r_row:
+                                user_msg = r_row["message"] or ""
+                                if r_row["checkpoint_state"]:
+                                    try:
+                                        ck = json.loads(r_row["checkpoint_state"])
+                                        cad_vision_notes = str(ck.get("cad_vision_notes") or "")
+                                    except Exception:
+                                        pass
+                        team = Team(run_id)
+                        sim_v_cfg = team.models.get("comsol_vision") or base_cfg
+                        sim_imgs = [
+                            directory / name
+                            for name in ("velocity.png", "streamlines.png", "pressure.png")
+                            if (directory / name).is_file()
+                        ]
+                        sv_tid, sv = team.auxiliary("comsol_vision", vision_supervisor.run_comsol_vision_supervision,
+                            user_request=user_msg,
+                            design=parameters or {},
+                            metrics=result.get("metrics") or {},
+                            image_paths=sim_imgs,
+                            cad_vision_notes=cad_vision_notes,
+                            model_config=sim_v_cfg,
+                        )
                         notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
-                                                   lambda: _is_cancelled(run_id, job_id))
+                                                   lambda: _is_cancelled(run_id, job_id), team=team, parents=[sv_tid])
+                        if not sv.get("skipped") and sv.get("summary"):
+                            try:
+                                if sv.get("cross_notes"):
+                                    team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
+                                if sv.get("cad_fix_prompt"):
+                                    team.tell("comsol_vision", "cad", sv["cad_fix_prompt"])
+                                if sv.get("sim_coaching"):
+                                    team.tell("comsol_vision", "simulation", sv["sim_coaching"])
+                            except Exception:
+                                pass
+                            vision_block = f"\n\n### 流场视觉诊断\n{sv['summary']}"
+                            if sv.get("cad_fix_prompt"):
+                                vision_block += f"\n\n> **建议改图指导**：{sv['cad_fix_prompt']}"
+                            if sv.get("sim_coaching"):
+                                vision_block += f"\n\n> **建议仿真指导**：{sv['sim_coaching']}"
+                            notes = f"{notes.rstrip()}{vision_block}"
+                            output["vision_diagnosis"] = sv
+                            # Trigger 2: Budgeted first-principles distillation from COMSOL visual diagnosis
+                            coaching_combined = "；".join(
+                                x for x in (sv.get("cad_fix_prompt"), sv.get("sim_coaching"), sv.get("cross_notes")) if x
+                            )
+                            if sv.get("status") in {"revise_cad", "revise_sim", "warn"} and coaching_combined:
+                                try:
+                                    with db() as conn:
+                                        p_row = conn.execute(
+                                            "SELECT owner FROM projects WHERE id=?",
+                                            (job["project_id"],),
+                                        ).fetchone()
+                                    if p_row and p_row["owner"]:
+                                        team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=[sv_tid],
+                                            owner=p_row["owner"],
+                                            source="comsol_vision",
+                                            context_summary=user_msg,
+                                            error_detail=sv["summary"],
+                                            fix_summary=coaching_combined,
+                                            model_config=base_cfg,
+                                        )
+                                except Exception:
+                                    pass
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})

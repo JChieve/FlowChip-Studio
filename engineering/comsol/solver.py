@@ -696,8 +696,23 @@ def validate_simulation_inputs(
     return dimension, channel_height, density, viscosity, inlet_flows_ul_min, outlet_pressure
 
 
+def _port_diameter_um(port: dict[str, Any]) -> float | None:
+    raw = port.get("port_diameter_um")
+    if raw is None:
+        raw = port.get("diameter_um")
+    if raw is not None:
+        val = float(raw)
+        if val > 0:
+            return val
+    nx, ny, _nz = [float(v) for v in port.get("normal", [0.0, 0.0, 1.0])]
+    area = float(port.get("area_um2", 0.0) or 0.0)
+    if math.hypot(nx, ny) < 1e-6 and area > 0:
+        return 2.0 * math.sqrt(area / math.pi)
+    return None
+
+
 def _needs_circular_port(port: dict[str, Any], chip_type: str) -> bool:
-    if port.get("port_diameter_um") is not None:
+    if port.get("port_diameter_um") is not None or port.get("diameter_um") is not None:
         return True
     if chip_type == "blocks":
         return True
@@ -734,9 +749,9 @@ def _port_box_bounds_3d(port: dict[str, Any], channel_height: float) -> dict[str
 
 def _port_stub_spec_3d(port: dict[str, Any], channel_height: float) -> dict[str, float]:
     cx, cy = _port_xy(port)
-    port_diam = port.get("port_diameter_um")
-    if port_diam is not None and float(port_diam) > 0:
-        r_stub = 0.80 * (float(port_diam) / 2.0)
+    port_diam = _port_diameter_um(port)
+    if port_diam is not None and port_diam > 0:
+        r_stub = 0.80 * (port_diam / 2.0)
     else:
         width_est = float(port.get("area_um2", 0.0)) / max(channel_height, 1e-9)
         r_stub = max(2.0, 0.40 * width_est)
@@ -770,9 +785,9 @@ def _port_stub_spec_3d(port: dict[str, Any], channel_height: float) -> dict[str,
 def _port_punch_spec_2d(port: dict[str, Any], channel_height: float) -> dict[str, float]:
     """2D concentric inner punch circle inside a circular well/port."""
     cx, cy = _port_xy(port)
-    port_diam = port.get("port_diameter_um")
-    if port_diam is not None and float(port_diam) > 0:
-        r_punch = 0.35 * (float(port_diam) / 2.0)
+    port_diam = _port_diameter_um(port)
+    if port_diam is not None and port_diam > 0:
+        r_punch = 0.35 * (port_diam / 2.0)
     else:
         width_est = float(port.get("area_um2", 0.0)) / max(channel_height, 1e-9)
         r_punch = max(2.0, 0.25 * width_est)
@@ -1528,6 +1543,13 @@ public class FlowChipSim {{
 """
 
 
+def mass_balance_limit() -> float:
+    limit = float(os.getenv("FLOWCHIP_MASS_BALANCE_LIMIT", "0.01"))
+    if not 0 < limit < 1:
+        raise ValueError("FLOWCHIP_MASS_BALANCE_LIMIT must be a fraction between 0 and 1")
+    return limit
+
+
 def validate_solver_result(result: dict[str, Any], template_version: str) -> dict[str, Any]:
     metrics = result.get("metrics")
     if (
@@ -1545,7 +1567,7 @@ def validate_solver_result(result: dict[str, Any], template_version: str) -> dic
                 "mesh_refinement_delta_fraction",
             )
         )
-        or not 0 <= metrics["mass_balance_error_fraction"] <= 0.01
+        or not 0 <= metrics["mass_balance_error_fraction"] <= mass_balance_limit()
         or not 0 <= metrics["mesh_refinement_delta_fraction"] <= 0.05
         or metrics["max_velocity_m_s"] <= 0
     ):

@@ -96,7 +96,7 @@ export function buildTrace(events: TraceEvent[]) {
       if (!explicit && !engineering) legacy = true;
       const parents = explicit ? (d.parents as unknown[]).map(text).filter(k => nodes.has(k)) : [...leaves];
       // Engineering events and post-solver analysis follow the last workflow frontier.
-      if (role === 'analysis' && nodes.has('job-submit_simulation')) parents.push('job-submit_simulation');
+      if (['analysis','comsol_vision'].includes(role) && !parents.length && nodes.has('job-submit_simulation')) parents.push('job-submit_simulation');
       if (!explicit && !engineering && ['review', 'audit'].includes(role)) {
         const peer = nodes.get(parents[0]);
         if (peer && peer.role !== role && ['review', 'audit'].includes(peer.role)) {
@@ -104,7 +104,7 @@ export function buildTrace(events: TraceEvent[]) {
         }
       }
       n = { id: key, role, parents, level: Math.max(-1, ...parents.map(p => nodes.get(p)!.level)) + 1,
-        label: engineering ? actions[tool] || tool : getAgentRoleLabel(role),
+        label: engineering ? actions[tool] || tool : role === 'principle_distiller' ? '经验提炼' : getAgentRoleLabel(role),
         state: 'running', activity: '准备中', attempt: 0, revision: 0, started: time, output: 0 };
       nodes.set(key, n);
       parents.forEach(p => leaves.delete(p));
@@ -140,6 +140,8 @@ export function buildTrace(events: TraceEvent[]) {
         n.activity = note || statuses[stage] || stage;
       }
       log(n.activity, n.revision ? '草稿 v' + n.revision : '', stage);
+    } else if (phase === 'vision_skipped') {
+      log('视觉监督已跳过', '当前模型不支持图像输入', 'needs_input');
     } else if (phase === 'start') {
       log('开始执行', Array.isArray(d.skills) ? d.skills.join(' · ') : '');
     } else if (phase === 'model_start') {

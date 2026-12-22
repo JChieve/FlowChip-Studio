@@ -259,13 +259,22 @@ export interface PortInfo {
   center_um: [number, number, number];
   normal: [number, number, number];
   area_um2: number;
+  diameter_um?: number | null;
   port_diameter_um?: number | null;
   reservoir_center_um?: [number, number, number] | null;
+  layer?: string;
 }
 
 export interface PreviewShape {
   exterior: [number, number][];
   holes: [number, number][][];
+  layer?: string;
+  z_bottom?: number;
+  z_top?: number;
+  kind?: 'fluid' | 'membrane' | 'via' | 'alignment' | string;
+  color?: string;
+  from_layer?: string;
+  to_layer?: string;
 }
 
 export interface PreviewData {
@@ -416,7 +425,7 @@ export interface ActiveModelSummary {
 
 export type AgentMode = 'subagents' | 'team';
 
-export type AgentRole = 'main' | 'cad' | 'simulation' | 'review' | 'audit' | 'analysis';
+export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'audit' | 'analysis';
 
 export type AgentModels = Partial<Record<AgentRole, string>>;
 
@@ -695,4 +704,20 @@ export interface DashboardSummary {
     recent_sims: DashboardRecentSimItem[];
   };
   recent_projects: DashboardProjectRow[];
+}
+
+export interface EngineeringPrinciple {
+  id: string;
+  category: string;
+  tags: string[];
+  principle: string;
+  source: 'builtin' | 'cad_vision' | 'comsol_vision' | 'user_correction' | 'manual' | string;
+  enabled: boolean;
+  hit_count: number;
+  created_at: string;
+}
+
+export interface PrinciplesResponse {
+  items: EngineeringPrinciple[];
+  categories: string[];
 }

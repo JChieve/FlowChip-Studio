@@ -67,6 +67,7 @@ export interface ViewportPanelProps {
   onSubmitDesignRun: (design: Design) => void;
   onApproveEditedPending: (design: Design) => void;
   onRunSimulation: (design: Design) => void;
+  onRequestScriptParamUpdate?: (prompt: string) => void;
 }
 
 export const ViewportPanel: React.FC<ViewportPanelProps> = ({
@@ -101,6 +102,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   onSubmitDesignRun,
   onApproveEditedPending,
   onRunSimulation,
+  onRequestScriptParamUpdate,
 }) => {
   const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
   const [simViewMode, setSimViewMode] = useState<'2d' | '3d'>('2d');
@@ -449,16 +451,27 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
         )}
 
         {activeTab === 'params' && (
-          <ParamInspector
-            design={design}
-            onChange={onChangeDesign}
-            hasPendingConfirmation={hasPendingConfirmation}
-            solverConfigured={solverConfigured}
-            busy={busy}
-            onSubmitDesignRun={onSubmitDesignRun}
-            onApproveEditedPending={onApproveEditedPending}
-            onRunSimulation={onRunSimulation}
-          />
+          !hasDesign ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center text-[12px] text-[var(--text-3)]">
+              <Sliders className="h-7 w-7 opacity-50" />
+              <div className="text-[13px] font-medium text-[var(--text-2)]">尚无芯片设计参数</div>
+              <div className="max-w-[280px] leading-relaxed">
+                请在左侧输入微流控芯片需求，AI 生成方案后将在此动态展示本项目专属尺寸与边界参数。
+              </div>
+            </div>
+          ) : (
+            <ParamInspector
+              design={design}
+              onChange={onChangeDesign}
+              hasPendingConfirmation={hasPendingConfirmation}
+              solverConfigured={solverConfigured}
+              busy={busy}
+              onSubmitDesignRun={onSubmitDesignRun}
+              onApproveEditedPending={onApproveEditedPending}
+              onRunSimulation={onRunSimulation}
+              onRequestScriptParamUpdate={onRequestScriptParamUpdate}
+            />
+          )
         )}
 
         {activeTab === 'files' && (

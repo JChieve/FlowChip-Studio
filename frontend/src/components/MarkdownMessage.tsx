@@ -102,7 +102,7 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content, class
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         components={{
           a: ({ ...props }) => (
             <a {...props} target="_blank" rel="noopener noreferrer" />

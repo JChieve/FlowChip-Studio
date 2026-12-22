@@ -11,7 +11,7 @@ import sqlite3
 from backend.storage.db import root
 
 LOG = logging.getLogger("flowchip.migrations")
-LATEST_SCHEMA_VERSION = 3
+LATEST_SCHEMA_VERSION = 4
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -134,10 +134,32 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migrate_v4(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS engineering_principles (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      category TEXT NOT NULL,
+      tags TEXT NOT NULL,
+      principle TEXT NOT NULL,
+      source TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS engineering_principles_owner ON engineering_principles(owner, enabled, created_at);
+    CREATE TABLE IF NOT EXISTS engineering_principle_seeds (
+      owner TEXT PRIMARY KEY,
+      seeded_at TEXT NOT NULL
+    );
+    """)
+
+
 MIGRATIONS = [
     (1, _migrate_v1),
     (2, _migrate_v2),
     (3, _migrate_v3),
+    (4, _migrate_v4),
 ]
 
 

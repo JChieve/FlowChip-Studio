@@ -107,7 +107,7 @@ export const ClarificationCard: React.FC<Props> = ({ questions, disabled, onSubm
                       setSelected((prev) => ({ ...prev, [q.id]: opt }));
                       setCustom((prev) => ({ ...prev, [q.id]: '' }));
                     }}
-                    className={`inline-flex h-6 items-center rounded-md border px-2 text-[11.5px] transition-colors ${
+                    className={`inline-flex min-h-[26px] max-w-full items-center rounded-md border px-2 py-1 text-left text-[11.5px] leading-snug whitespace-normal break-words transition-colors ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)]'
                         : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'

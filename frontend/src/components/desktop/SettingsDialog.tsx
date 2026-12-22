@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Cpu,
   Eye,
@@ -40,9 +41,10 @@ import type {
 } from '../../types';
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import { AgentRoleModelSection } from '../AgentRoleModelSection';
+import { PrinciplesSection } from '../PrinciplesSection';
 import { StorageCacheSection } from '../StorageCacheSection';
 
-export type DesktopSettingsTab = 'providers' | 'agents' | 'engine' | 'appearance';
+export type DesktopSettingsTab = 'providers' | 'agents' | 'principles' | 'engine' | 'appearance';
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
   openai: 'gpt-4o',
@@ -129,6 +131,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onToast,
 }) => {
   const providerList = providers.length > 0 ? providers : FALLBACK_PROVIDERS;
+  const hasVisionConfigured = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
   const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [name, setName] = useState('DeepSeek');
@@ -384,6 +387,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           badge: overrideCount || undefined,
           warn: invalidAgentRoles.length > 0,
         },
+        {
+          id: 'principles',
+          label: '经验原理库',
+          icon: <BookOpen className="h-3.5 w-3.5" />,
+        },
       ],
     },
     {
@@ -407,6 +415,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
     providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
     agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
+    principles: { title: '经验原理库', desc: '管理从视觉监督与纠错中自动沉淀的微流控第一性原理' },
     engine: { title: '引擎与仿真', desc: '查看本地 Pi / COMSOL 状态，或切换远程后端服务' },
     appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
   };
@@ -465,7 +474,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </div>
 
           <div className="mono border-t border-[var(--border)] pt-2.5 text-[10.5px] text-[var(--text-3)]">
-            FlowChip Studio v2.0.0
+            FlowChip Studio v2.3.0
           </div>
         </aside>
 
@@ -509,7 +518,31 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     ? `已就绪 (${capabilities.solver_mode || 'local'})`
                     : '未检测到（仅 CAD 设计可用）'}
                 </span>
+                <span>
+                  视觉监督模型：
+                  {hasVisionConfigured
+                    ? '已配置（CAD 视觉质检 + 流场视觉诊断已启用）'
+                    : '未配置（保存主模型后，建议在「Agent 与角色」中为视觉质检/诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
+                </span>
               </div>
+            </div>
+          )}
+
+          {!needsApiSetup && !hasVisionConfigured && (activeTab === 'providers' || activeTab === 'agents') && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning)]/35 bg-[var(--warning-soft)] px-5 py-2 text-[11.5px] text-[var(--warning)]">
+              <span>
+                <span className="font-semibold">建议配置视觉监督模型：</span>
+                尚未为「CAD 视觉质检」与「流场视觉诊断」指定多模态模型（若主模型为纯文本如 DeepSeek，看图纠偏与云图诊断将自动跳过）。
+              </span>
+              {activeTab === 'providers' && (
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('agents')}
+                  className="fc-btn h-6 shrink-0 border border-[var(--warning)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
+                >
+                  去配置视觉模型 →
+                </button>
+              )}
             </div>
           )}
 
@@ -851,6 +884,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               )}
             </div>
           )}
+
+          {/* 2.5 Engineering Principles Library */}
+          {activeTab === 'principles' && <PrinciplesSection onToast={onToast} />}
 
           {/* 3. Engine & Simulation */}
           {activeTab === 'engine' && (

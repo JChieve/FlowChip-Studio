@@ -14,8 +14,8 @@ from contextvars import copy_context
 
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
-from backend import agent, llm, pi_review
-from backend.storage import encode, uid
+from backend import agent, llm, pi_review, principles, vision_supervisor
+from backend.storage import db, encode, uid
 from backend.agent_team import ROOT, Team, profile, setting
 from backend.cad_workspace import Workspace, cad_workspace, load_checkpoint
 
@@ -53,13 +53,34 @@ class Round:
         self.parents = []
         self.active_tool = None
         self.checkpoints = os.getenv("FLOWCHIP_CHECKPOINT_ENABLED", "1") != "0"
+        self._owner_cache = None
+
+    def _run_owner(self) -> str | None:
+        if self._owner_cache is not None:
+            return self._owner_cache or None
+        ctx = llm.active_usage_context.get() or {}
+        owner = ctx.get("owner")
+        if not owner:
+            try:
+                with db() as conn:
+                    row = conn.execute(
+                        "SELECT p.owner FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?",
+                        (self.team.run_id,),
+                    ).fetchone()
+                    if row:
+                        owner = row["owner"]
+            except Exception:
+                owner = None
+        self._owner_cache = str(owner or "")
+        return self._owner_cache or None
 
     def start(self):
         parent = self.state["parent"]
         saved = load_checkpoint(self.team.run_id) if self.checkpoints else None
         if saved:
             self.workspace = Workspace(self.team.run_id, saved)
-            self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"])
+            self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"],
+                              cad_vision_notes=saved.get("cad_vision_notes", ""))
             self.parent = None if saved["spec"]["intent"] == "new_design" else parent
             return self.start_cad()
         if parent is not None and len(encode(parent)) > agent._PARENT_SUMMARY_THRESHOLD:
@@ -96,8 +117,7 @@ class Round:
 
     def task(self, role, payload, tools):
         if not self.team.remaining:
-            self.output = {"answer": "本轮已达到模型调用上限，未提交工程任务。请缩小修改范围后重试。"}
-            return
+            raise RuntimeError("AGENT_BUDGET")
         self.role = role
         prompt, self.tools, skills = profile(role, payload, tools, {
             "sim_section": agent.language_simulation_rules(),
@@ -264,20 +284,6 @@ class Round:
                             }
                         },
                     }]
-            # Fallback 2: if review/audit omits submit_review on its last attempt, never throw away an already-validated CAD/COMSOL proposal
-            if (
-                not valid_calls
-                and not truncated
-                and self.role in {"review", "audit"}
-                and "submit_review" in self.tools
-                and self.attempt >= self.limit
-            ):
-                LOG.warning("Pi role=%s omitted submit_review on final attempt; defaulting to pass", self.role)
-                valid_calls = [{
-                    "id": f"call_review_pass_{self.attempt}",
-                    "name": "submit_review",
-                    "args": {"target": "pass", "issue": ""},
-                }]
             empty_main = not valid_calls and self.role in {"main", "analysis"} and not (reply.text or "").strip()
             invalid = (
                 bool(reply.invalid_tool_calls)
@@ -338,8 +344,13 @@ class Round:
         if name == "submit_design_spec":
             raw = args.get("spec", args)
             spec = agent.DesignSpec.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
-            steps = str(args.get("summary_steps") or self.text).strip()[:2000]
-            self.state.update(spec=spec.model_dump(mode="json"), spec_steps=steps)
+            steps = str(args.get("summary_steps") or self.text).replace("\\n", "\n").strip()[:2000]
+            preflight = vision_supervisor.run_physics_preflight(spec.model_dump(mode="json"))
+            self.state.update(
+                spec=spec.model_dump(mode="json"),
+                spec_steps=steps,
+                physics_preflight=preflight,
+            )
             self.progress("completed")
             self.parent = None if spec.intent == "new_design" else self.state["parent"]
             if spec.intent == "simulate_current":
@@ -402,6 +413,71 @@ class Round:
         issue = pi_review.check_geometry(self.state["spec"], draft["geometry"])
         if issue:
             return self.revise("cad", issue)
+        # Residual CAD Visual Supervision loop (max 2 local self-heal iterations)
+        if self.state.pop("cad_vision_notes", None):
+            self.checkpoint()
+        vision_revs = int(self.state.get("cad_vision_revisions") or 0)
+        cv_cfg = self.team.models.get("cad_vision") or llm.active_config.get()
+        if vision_revs < 2 and not self.cancelled() and not vision_supervisor._is_likely_text_only(cv_cfg):
+            try:
+                from engineering.cad import preview as _cad_preview
+
+                pv = _cad_preview(design)
+                cv_task_id, cv = self.team.auxiliary("cad_vision", vision_supervisor.run_cad_vision_supervision,
+                    parents=self.parents,
+                    user_request=self.state.get("message", ""),
+                    spec=self.state["spec"],
+                    draft_design=draft,
+                    preview_data=pv,
+                    model_config=cv_cfg,
+                    learned_principles=self.state.get("learned_principles_text", ""),
+                )
+                self.parents = [cv_task_id]
+                if not cv.get("skipped"):
+                    if cv["status"] == "revise_cad" and cv.get("issue"):
+                        self.state["cad_vision_revisions"] = vision_revs + 1
+                        self.state["last_cad_vision_issue"] = cv["issue"]
+                        self.team.tell("cad_vision", "cad", cv["issue"])
+                        return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}", force=True)
+                    if cv["status"] == "revise_main" and cv.get("issue"):
+                        self.team.tell("cad_vision", "main", cv["issue"])
+                        return self.revise("user", f"【CAD 视觉监督提醒】{cv['issue']}")
+                    prev_cv_issue = self.state.pop("last_cad_vision_issue", None)
+                    if prev_cv_issue:
+                        owner = self._run_owner()
+                        if owner:
+                            self.team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=self.parents,
+                                owner=owner,
+                                source="cad_vision",
+                                context_summary=self.state.get("message", ""),
+                                error_detail=prev_cv_issue,
+                                fix_summary=summary,
+                                model_config=llm.active_config.get(),
+                            )
+                    if cv.get("watch_notes"):
+                        self.state["cad_vision_notes"] = cv["watch_notes"]
+                        self.team.tell("cad_vision", "comsol_vision", cv["watch_notes"])
+                        self.checkpoint()
+            except Exception as cv_exc:
+                LOG.warning("Residual cad_vision step skipped: %s", cv_exc)
+        elif vision_revs < 2 and not self.cancelled():
+            self.trace("vision_skipped", reason="text_only_model")
+        # Distill user corrections before the worker exits.
+        if (
+            not self.state.get("user_correction_distilled")
+            and principles.looks_like_user_correction(self.state.get("message", ""), bool(self.parent))
+        ):
+            owner = self._run_owner()
+            if owner:
+                self.state["user_correction_distilled"] = True
+                self.team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=self.parents,
+                    owner=owner,
+                    source="user_correction",
+                    context_summary=self.state.get("spec_steps", ""),
+                    error_detail=self.state.get("message", ""),
+                    fix_summary=summary,
+                    model_config=llm.active_config.get(),
+                )
         if self.state["spec"]["request_simulation"]:
             return self.start_simulation()
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})
@@ -426,6 +502,14 @@ class Round:
                 payload["confirmed_parent"] = agent._summarize_parent_design(self.parent)
         if "message" in self.state:
             self.checkpoint()
+        payload["physics_preflight"] = self.state.get("physics_preflight") or vision_supervisor.run_physics_preflight(self.state["spec"])
+        owner = self._run_owner()
+        query_text = f"{self.state.get('message', '')} {self.state.get('spec_steps', '')}"
+        retrieved = principles.retrieve_relevant_principles(owner, query_text, limit=5)
+        principles_text = principles.format_principles_for_prompt(retrieved)
+        self.state["learned_principles_text"] = principles_text
+        if principles_text:
+            payload["learned_principles"] = principles_text
         if self.rework:
             prior = self.state.pop("draft_design")
             payload.update(review_issue=self.rework, previous_draft=(
@@ -447,6 +531,15 @@ class Round:
         self.bound_geometry = pi_review.geometry_hash(payload["base_design"])
         if issue:
             payload["review_issue"] = issue
+        if self.state.get("cad_vision_notes"):
+            payload["cad_vision_coaching"] = self.state["cad_vision_notes"]
+        owner = self._run_owner()
+        sim_query = f"{self.state.get('message', '')} 层流 仿真 端口 边界 网格"
+        sim_principles = principles.format_principles_for_prompt(
+            principles.retrieve_relevant_principles(owner, sim_query, limit=4)
+        )
+        if sim_principles:
+            payload["learned_principles"] = sim_principles
         self.simulation = payload
         return self.task("simulation", payload,
                          [agent.configure_simulation, agent.ask_clarification])
@@ -469,7 +562,7 @@ class Round:
 
         def evaluate(role):
             child = Round(self.team, self.cancelled)
-            child.parents = [self.task_id]
+            child.parents = list(self.parents)
             task = child.task(role, payload, [pi_review.submit_review])
             return child.task_id, drive(child, task)
 
@@ -496,10 +589,10 @@ class Round:
         return self.revise(target, _clip_issue("；".join(dict.fromkeys(
             issue for group in problems.values() for issue in group))))
 
-    def revise(self, target, issue):
+    def revise(self, target, issue, *, force: bool = False):
         spec = self.state["spec"]
         self.candidate = None
-        if (self.rework or target == "user"
+        if (((self.rework and not force) or target == "user")
                 or (target == "cad" and spec["intent"] == "simulate_current")
                 or (target == "simulation" and not spec["request_simulation"])):
             self.progress("needs_input")
@@ -531,8 +624,9 @@ def invoke(state, run_id, cancelled):
     return drive(session, first)
 
 
-def analyze(parameters, metrics, run_id, cancelled):
-    session = Round(Team(run_id), cancelled)
+def analyze(parameters, metrics, run_id, cancelled, team=None, parents=()):
+    session = Round(team or Team(run_id), cancelled)
+    session.parents = list(parents)
     try:
         task = session.task("analysis", {"parameters": parameters, "validated_metrics": metrics}, [])
         return drive(session, task)["answer"]

@@ -1,6 +1,6 @@
 ---
 roles: [cad]
-keywords: [tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array]
+keywords: [um, chip, 芯片, 通道, 设计, tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array, 堆叠, 多层, 双层, 多孔膜, 过孔, 肺芯片, 肠芯片, 血脑屏障, stack, multilayer, membrane, via]
 ---
 
 ### Code-as-CAD Skill (`propose_cad_script` + `MicrofluidicsKernel`)
@@ -21,10 +21,50 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
   - **NOTE**: `width` is along X (length), `height` is along Y (transverse span)!
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`
 - `chip.circle(diameter, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` when creating an obstacle to pass to `chip.subtract(...)`!)
-- `chip.channel(p1, p2, width, add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`)
-- `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(pts, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
+- `chip.pillar(diameter, center=(cx, cy)) -> ShapeRef` — creates a circular solid micropillar and **automatically subtracts it** from the fluid domain!
+- `chip.channel(p1, p2, width, cap="round", add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`; `cap="round"` ensures seamless corner unions with zero notches)
+- `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
+- `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
+
+#### Multi-Layer Stackable Organ-on-a-Chip API (2.5D / 3D Z-Stacking)
+When the user requests a **stacked / multi-layer chip** (e.g., dual-layer lung/gut/BBB Organ-on-a-Chip, porous membrane sandwich, or 3D via-interconnected layers):
+- `with chip.layer(name, z_bottom=0, height=100, kind="fluid"):` — defines a Z-layer (`kind="fluid"` for channels/chambers, `kind="membrane"` for porous PDMS/PET membrane). Channels on different layers can cross in XY without merging!
+- `chip.via(diameter=200, center=(x, y), from_layer="bottom", to_layer="top")` — creates a vertical interconnecting via hole bridging two layers (MUST sit inside the XY overlap of both layers).
+- `chip.alignment_marks()` — auto-places 4 lithography/bonding alignment crosses around the chip corners.
+- Example (Dual-Layer Crossed Organ-on-a-Chip with Porous Membrane):
+```python
+def build(chip: ChipBuilder):
+    chip.set_height(100)
+    with chip.layer("vascular", z_bottom=0, height=100, kind="fluid"):
+        chip.rect(width=2400, height=400, center=(0, 0), corner_radius=60)
+        w1 = chip.well(diameter=500, center=(-1700, 0))
+        w2 = chip.well(diameter=500, center=(1700, 0))
+        chip.channel((-1700, 0), (-1180, 0), width=200)
+        chip.channel((1180, 0), (1700, 0), width=200)
+        chip.mark_inlet("inlet_vascular", w1)
+        chip.mark_outlet("outlet_vascular", w2)
+    with chip.layer("membrane", z_bottom=100, height=20, kind="membrane"):
+        chip.rect(width=1200, height=1200, center=(0, 0), corner_radius=80)
+    with chip.layer("tissue", z_bottom=120, height=150, kind="fluid"):
+        chip.rect(width=400, height=2400, center=(0, 0), corner_radius=60)
+        w3 = chip.well(diameter=500, center=(0, 1700))
+        w4 = chip.well(diameter=500, center=(0, -1700))
+        chip.channel((0, 1700), (0, 1180), width=200)
+        chip.channel((0, -1180), (0, -1700), width=200)
+        chip.mark_inlet("inlet_tissue", w3)
+        chip.mark_outlet("outlet_tissue", w4)
+    chip.alignment_marks()
+```
+
+#### Built-in Parametric Components
+- `tv = chip.add(tesla_valve(stages=4, channel_width=120, stage_length=900, loop_offset=340, bypass_width=100, start=(0, 0)))` — true alternating smooth Bezier teardrop Tesla valve; connect wells to `tv.inlets[0]` and `tv.outlets[0]`!
+- `sp = chip.add(serpentine(width=100, amplitude=400, pitch=400, cycles=4, start=(0, 0)))` — connect to `sp.inlets[0]` / `sp.outlets[0]`
+- `bt = chip.add(bifurcation_tree(levels=2, channel_width=100, branch_length=800, leaf_pitch=600, start=(0, 0)))` — `bt.inlets[0]`, `bt.outlets` (list of `2**levels` anchors)
+- `gt = chip.add(gradient_tree(inlets=2, stages=4, channel_width=80, stage_length=1200, pitch_y=600, start=(0, 0)))` — `gt.inlets`, `gt.outlets` (`inlets + stages` anchors)
+- `sr = chip.add(spiral(turns=3.0, channel_width=180, inner_radius=800, spacing=360, center=(0, 0)))` — `sr.inlets[0]`, `sr.outlets[0]`
+- `chip.subtract(pillar_array(bounds=(xmin, ymin, xmax, ymax), diameter=60, pitch_x=160, pitch_y=160, stagger_x=80))` — **MUST use `chip.subtract(...)`, NEVER `chip.add(...)`** (pillars are solid obstacles cut out of the fluid chamber)!
 
 #### Verified Pattern Example (3-Lane Organ-on-a-Chip with Pillar Barriers)
 ```python
@@ -46,9 +86,10 @@ def build(chip: ChipBuilder):
         chip.mark_outlet(f"outlet_{idx}", w_out)
 ```
 
-#### Strict Rules
-1. The final fluid domain MUST be a **single connected polygon** (no floating islands) after `subtract()`.
-2. Every external inlet/outlet well MUST overlap/connect to the main fluid domain via `chip.channel(...)` and be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`.
-3. Never create obstacle circles with default `add=True` before `subtract()` — always pass `add=False`!
-4. Keep distinct circular port wells separated by at least 100 μm edge-to-edge clearance (`center_distance >= r1 + r2 + 100`) so inlet/outlet punch holes never merge.
-5. ALWAYS fill `key_params` with 3–8 concise, domain-specific Chinese parameter name → value pairs tailored to this chip (e.g., `{"主分选腔室": "3000 × 800 μm", "微柱直径": "40 μm", "微柱中心距": "80 μm", "周期偏移": "N = 10", "入口/出口通道宽": "200 / 250 μm"}`) so the UI displays clean, chip-specific parameters instead of generic placeholders.
+#### Universal First-Principles Modeling Rules (applies to ANY chip)
+1. **Smooth curves, never crude polylines**: Whenever a design calls for curved, sine-wave, teardrop, arc, spiral, or streamlined walls/loops, ALWAYS sample smooth points with `math`/`np` and call `chip.polyline_channel(pts, width, rounded=True)` (or `chip.bezier_channel` / `chip.arc_channel`) — NEVER substitute a rectangular/square-wave helper like `serpentine()` when a smooth sine/organic curve is requested, and NEVER approximate smooth curves with 2–3 jagged straight-line triangles or boxy rectangles. For multi-segment paths (whether smooth or 90° square), prefer a single `chip.polyline_channel(pts, width, rounded=True/False)` over disjoint `channel()` segments so every bend is cleanly mitered/rounded with zero notches.
+2. **Physics-aware clearance & anti-bypass**: When placing obstacle/pillar arrays inside a chamber, match the wall-to-pillar edge gap with the internal pillar gap so fluid does not short-circuit along the top/bottom walls.
+3. **Single connected fluid domain**: The final domain MUST be one connected polygon (no floating islands or dangling dead-end branches) after `subtract()`.
+4. **Clean port geometry**: Every external inlet/outlet well MUST connect to the main fluid domain via `chip.channel(...)`, be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`, and keep at least 100 μm edge-to-edge clearance between distinct port wells (`center_distance >= r1 + r2 + 100`).
+5. **Obstacles require `add=False`**: Always pass `add=False` when creating shapes to pass to `chip.subtract(...)`.
+6. **Chip-specific `key_params`**: ALWAYS fill `key_params` with 3–8 concise Chinese parameter name → value pairs tailored to this chip (excluding `通道高度` and `芯片拓扑`, which are shown automatically).

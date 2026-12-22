@@ -141,7 +141,7 @@ function buildHeaders(extra?: Record<string, string>, idempotencyKey?: string): 
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -162,7 +162,20 @@ async function requestJson<T>(
     let detail = `HTTP ${res.status}`;
     try {
       const errBody = await res.json();
-      detail = typeof errBody?.detail === 'string' ? errBody.detail : JSON.stringify(errBody?.detail || errBody);
+      if (typeof errBody?.detail === 'string') {
+        detail = errBody.detail;
+      } else if (Array.isArray(errBody?.detail)) {
+        const msgs = errBody.detail
+          .map((item: { msg?: string; loc?: unknown[] }) => {
+            const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join('.') : '';
+            const msg = typeof item?.msg === 'string' ? item.msg : '';
+            return loc && msg ? `${loc}: ${msg}` : msg || loc;
+          })
+          .filter(Boolean);
+        detail = msgs.length > 0 ? msgs.slice(0, 2).join('；') : `参数校验失败 (${res.status})`;
+      } else {
+        detail = JSON.stringify(errBody?.detail || errBody).slice(0, 220);
+      }
     } catch {
       try {
         detail = (await res.text()) || detail;
@@ -212,7 +225,20 @@ export async function loginWithCode(code: string): Promise<LoginCodeResponse> {
     let detail = `HTTP ${res.status}`;
     try {
       const errBody = await res.json();
-      detail = typeof errBody?.detail === 'string' ? errBody.detail : JSON.stringify(errBody?.detail || errBody);
+      if (typeof errBody?.detail === 'string') {
+        detail = errBody.detail;
+      } else if (Array.isArray(errBody?.detail)) {
+        const msgs = errBody.detail
+          .map((item: { msg?: string; loc?: unknown[] }) => {
+            const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join('.') : '';
+            const msg = typeof item?.msg === 'string' ? item.msg : '';
+            return loc && msg ? `${loc}: ${msg}` : msg || loc;
+          })
+          .filter(Boolean);
+        detail = msgs.length > 0 ? msgs.slice(0, 2).join('；') : `参数校验失败 (${res.status})`;
+      } else {
+        detail = JSON.stringify(errBody?.detail || errBody).slice(0, 220);
+      }
     } catch {
       // ignore
     }
@@ -281,7 +307,9 @@ export async function fetchProjectRuns(projectId: string, limit = 50, offset = 0
 const VALID_AGENT_ROLES = new Set<string>([
   'main',
   'cad',
+  'cad_vision',
   'simulation',
+  'comsol_vision',
   'review',
   'audit',
   'analysis',
@@ -313,8 +341,16 @@ export function sanitizeAgentModels(
     if (!allowed.has(role)) continue;
     if (typeof rawId !== 'string') continue;
     const trimmed = rawId.trim();
-    if (!trimmed || trimmed.includes('::')) continue;
-    clean[role as AgentRole] = trimmed;
+    if (!trimmed) continue;
+    if (trimmed.includes('::')) {
+      const idx = trimmed.indexOf('::');
+      const cid = trimmed.slice(0, idx).trim();
+      const mname = trimmed.slice(idx + 2).trim();
+      if (!cid || !mname) continue;
+      clean[role as AgentRole] = `${cid}::${mname}`;
+    } else {
+      clean[role as AgentRole] = trimmed;
+    }
   }
   return clean;
 }
@@ -595,12 +631,14 @@ export function subscribeRunEvents(
       }
       case 'agent.progress': {
         const roles: Record<string, [string, string]> = {
-          main: ['主 Agent', '正在分析需求'],
-          cad: ['CAD 工程师', '正在生成并校验几何草稿'],
-          simulation: ['仿真工程师', '正在匹配端口与仿真条件'],
-          review: ['审查工程师', '正在核对需求与方案'],
+          main: ['设计总控', '正在分析需求'],
+          cad: ['CAD 建模师', '正在生成并校验几何草稿'],
+          cad_vision: ['CAD 视觉质检', '正在看图审查 2D 几何渲染图'],
+          simulation: ['COMSOL 仿真师', '正在匹配端口与仿真条件'],
+          comsol_vision: ['流场视觉诊断', '正在看图诊断仿真云图与流场'],
+          review: ['工程审查员', '正在核对需求与方案'],
           audit: ['独立复核员', '正在独立复核工程约束'],
-          analysis: ['结果分析师', '正在解读求解指标'],
+          analysis: ['仿真解读师', '正在解读求解指标'],
         };
         const agent = typeof payload.agent === 'string' && payload.agent.trim() ? payload.agent.trim() : 'unknown';
         const taskId = typeof payload.task_id === 'string' ? payload.task_id : '';
@@ -867,9 +905,13 @@ export async function deleteModelConfig(configId: string): Promise<{ deleted: bo
   });
 }
 
-export async function testModelConfig(configId: string): Promise<ModelTestResult> {
+export async function testModelConfig(
+  configId: string,
+  options?: { model?: string; vision?: boolean }
+): Promise<ModelTestResult> {
   return requestJson<ModelTestResult>(`/api/model-configs/${configId}/test`, {
     method: 'POST',
+    body: options && (options.model || options.vision) ? options : undefined,
   });
 }
 
@@ -1017,4 +1059,62 @@ export async function cleanupStorageCache(
     `/api/storage/cleanup?keep_latest_jobs=${encodeURIComponent(String(keepLatestJobs))}`,
     { method: 'POST' }
   );
+}
+
+/* ---------- v2.2 Self-Evolving Engineering Principles Library ---------- */
+
+export async function fetchPrinciples(): Promise<import('./types').PrinciplesResponse> {
+  return requestJson<import('./types').PrinciplesResponse>('/api/principles');
+}
+
+export async function createPrinciple(payload: {
+  category: string;
+  tags: string[];
+  principle: string;
+}): Promise<import('./types').EngineeringPrinciple> {
+  return requestJson<import('./types').EngineeringPrinciple>('/api/principles', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updatePrinciple(
+  principleId: string,
+  payload: {
+    enabled?: boolean;
+    category?: string;
+    tags?: string[];
+    principle?: string;
+  }
+): Promise<import('./types').EngineeringPrinciple> {
+  return requestJson<import('./types').EngineeringPrinciple>(
+    `/api/principles/${encodeURIComponent(principleId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export async function deletePrinciple(
+  principleId: string
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/api/principles/${encodeURIComponent(principleId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export async function restoreBuiltinPrinciples(): Promise<{
+  restored: number;
+  items: import('./types').EngineeringPrinciple[];
+}> {
+  return requestJson<{
+    restored: number;
+    items: import('./types').EngineeringPrinciple[];
+  }>('/api/principles/restore-builtins', {
+    method: 'POST',
+  });
 }

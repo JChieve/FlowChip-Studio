@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from copy import copy
 import os
+import time
+import json
 from pathlib import Path
 from threading import Lock
 
@@ -103,8 +105,64 @@ class Team:
         self.parallel = bool(row and row["mode"] == "team")
         self.models = llm.decrypt(row["models"]) if row else {}
         self.budget = Budget()
-        self.remaining = self.budget.steps
+        # A later engineering worker continues the planning worker's allowance.
+        with db() as conn:
+            prior = conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id DESC LIMIT 1",
+                                 (run_id,)).fetchone()
+        if prior:
+            counters = json.loads(prior[0])
+            self.budget.calls = counters.get("steps", 0)
+            self.budget.used = counters.get("used", 0)
+        self.remaining = max(0, self.budget.steps - self.budget.calls)
         self.lock = Lock()
+
+    def auxiliary(self, role, operation, *, parents=(), **kwargs):
+        """Run optional specialist work under the same quota, with traceable outcomes."""
+        task = self.start(role, [], parents)
+        if not self.remaining or self.budget.used >= self.budget.limit:
+            self.progress(task, role, "completed", 0, note="调用预算不足，已跳过")
+            return task, {"status": "skipped", "skipped": True, "reason": "budget"}
+        self.progress(task, role, "running", 1)
+        def invoke(model, messages):
+            if not self.reserve():
+                raise RuntimeError("AGENT_BUDGET")
+            def call(bounded):
+                ident = uid()
+                self.trace(task, role, 1, "model_start", call_id=ident, limit=bounded.max_tokens)
+                start = time.monotonic()
+                result = None
+                try:
+                    result = bounded.invoke(messages)
+                    return result
+                finally:
+                    self.trace(task, role, 1, "model_end", call_id=ident,
+                               outcome="completed" if result else "failed",
+                               duration_ms=round((time.monotonic()-start)*1000),
+                               **llm.extract_token_usage(result))
+            reply = self.budget.invoke(model, call)
+            meta = reply.response_metadata or {}
+            if (meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"):
+                raise RuntimeError("MODEL_MAX_TOKENS")
+            return reply
+
+        try:
+            result = operation(invoke=invoke, **kwargs)
+        except Exception:
+            self.progress(task, role, "failed", 1, note="辅助任务异常")
+            raise
+        status = (result or {}).get("status")
+        if role == "principle_distiller":
+            stage, note = "completed", "新经验待审核" if result else "未新增经验"
+        elif result.get("skipped"):
+            stage, note = "completed", "视觉审核已跳过 · " + result.get("reason", "skipped")
+        elif status == "revise_main":
+            stage, note = "needs_input", "待用户确认"
+        elif status in ("revise_cad", "revise_sim", "warn"):
+            stage, note = "rework", "视觉审核提出修改建议"
+        else:
+            stage, note = "completed", "视觉审核通过"
+        self.progress(task, role, stage, 1, note=note)
+        return task, result
 
     def reserve(self):
         with self.lock:

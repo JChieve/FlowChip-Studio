@@ -96,10 +96,10 @@ try {
   if (start.type !== "run.start" || !["main", "cad", "analysis", "review", "audit"].includes(start.task.role)) throw new Error("invalid start");
   runId = start.run_id;
   // Flatten handoffs so a failed child cannot be retried as a parent tool.
-  // Longest route: main → CAD → simulation → review → CAD → simulation → review.
+  // Allow two visual revisions in addition to normal review handoffs.
   let task: Task | undefined = start.task;
   for (let n = 0; task; n++) {
-    if (n >= 7 || (n > 0 && task.role === "main")) throw new Error("invalid handoff");
+    if (n >= 10 || (n > 0 && task.role === "main")) throw new Error("invalid handoff");
     task = await run(task);
   }
   send("run.result", {});

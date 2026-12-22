@@ -1171,6 +1171,38 @@ def _blocks_layout(design: Design) -> tuple[list[dict], list[dict]]:
                         a_id, b_id = grid_ids[ix][iy], grid_ids[ix][iy + 1]
                         all_polys.append(_polyline_ribbon_poly([node_centers[a_id], node_centers[b_id]], el.connect_y_width))
 
+    # 校验所有宏观结构（gradient_tree / bifurcation_tree / spiral）的进出口锚点是否均已连接，防止悬空未接出口
+    required_macro_anchors: list[str] = []
+    for el in elements:
+        if el.kind == "gradient_tree":
+            for i in range(el.inlets):
+                required_macro_anchors.append(f"{el.id}_in_{i}")
+            for i in range(el.inlets + el.stages):
+                required_macro_anchors.append(f"{el.id}_out_{i}")
+        elif el.kind == "bifurcation_tree":
+            required_macro_anchors.append(f"{el.id}_in")
+            for i in range(2 ** el.levels):
+                required_macro_anchors.append(f"{el.id}_leaf_{i}")
+        elif el.kind == "spiral":
+            required_macro_anchors.append(f"{el.id}_in")
+            required_macro_anchors.append(f"{el.id}_out")
+    if required_macro_anchors:
+        wired_anchors: set[str] = set()
+        for el in elements:
+            if el.kind == "channel":
+                wired_anchors.add(el.from_id)
+                wired_anchors.add(el.to_id)
+            elif el.kind in ("well", "node") and getattr(el, "anchor_to", None):
+                if abs(float(getattr(el, "dx", 0.0) or 0.0)) < 1e-6 and abs(float(getattr(el, "dy", 0.0) or 0.0)) < 1e-6:
+                    wired_anchors.add(el.anchor_to)
+        unwired = [a for a in required_macro_anchors if a not in wired_anchors]
+        if unwired:
+            raise ValueError(
+                f"Unwired macro-block anchor(s): {', '.join(unwired[:8])}. "
+                "Every gradient_tree/bifurcation_tree/spiral inlet and outlet anchor MUST be connected via a channel or port well "
+                "(note: a gradient_tree with `inlets` and `stages` has `inlets + stages` outlets: out_0..out_{N-1})."
+            )
+
     # 校验实体节点（well / chamber / 带圆孔 node）之间的最小净壁厚
     node_items = list(solid_node_polys.items())
     for i in range(len(node_items)):
