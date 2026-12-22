@@ -16,7 +16,7 @@ from filelock import FileLock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend import agent, pi_runtime, vision_supervisor
+from backend import agent, pi_runtime, principles, vision_supervisor
 from backend import llm
 from backend.agent_team import Team
 from backend.logging_setup import job_log_context, setup_logging, tail_text
@@ -539,6 +539,27 @@ def process_job(job):
                                 vision_block += f"\n\n> **建议改图指令**：{sv['cad_fix_prompt']}"
                             notes = f"{notes.rstrip()}{vision_block}"
                             output["vision_diagnosis"] = sv
+                            # Trigger 2: Async first-principles distillation from COMSOL visual diagnosis
+                            if sv.get("status") in {"revise_cad", "warn"} and (
+                                sv.get("cad_fix_prompt") or sv.get("cross_notes")
+                            ):
+                                try:
+                                    with db() as conn:
+                                        p_row = conn.execute(
+                                            "SELECT owner FROM projects WHERE id=?",
+                                            (job["project_id"],),
+                                        ).fetchone()
+                                    if p_row and p_row["owner"]:
+                                        principles.distill_principle_async(
+                                            owner=p_row["owner"],
+                                            source="comsol_vision",
+                                            context_summary=user_msg,
+                                            error_detail=sv["summary"],
+                                            fix_summary=sv.get("cad_fix_prompt") or sv.get("cross_notes") or "",
+                                            model_config=base_cfg,
+                                        )
+                                except Exception:
+                                    pass
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})

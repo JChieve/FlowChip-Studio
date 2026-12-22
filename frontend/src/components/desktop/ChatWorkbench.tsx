@@ -5,6 +5,7 @@ import {
   Box,
   Check,
   CheckCircle2,
+  Eye,
   Loader2,
   ShieldCheck,
   Sliders,
@@ -845,6 +846,38 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               disabled={isRunning}
               onOpenModelSettings={onOpenModelSettings}
             />
+
+            {supportsMultiAgent && (() => {
+              const hasVisionOverride = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenRoleSettings}
+                  title={
+                    hasVisionOverride
+                      ? '已为视觉监督 Agent 配置独立模型（点击管理角色模型）'
+                      : '未单独配置视觉监督模型：若主模型为纯文本（如 DeepSeek），将自动跳过看图纠偏；点击配置视觉模型'
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
+                  style={
+                    hasVisionOverride
+                      ? {
+                          borderColor: 'var(--success)',
+                          background: 'var(--success-soft)',
+                          color: 'var(--success)',
+                        }
+                      : {
+                          borderColor: 'var(--border-strong)',
+                          background: 'var(--surface-2)',
+                          color: 'var(--text-2)',
+                        }
+                  }
+                >
+                  <Eye className="h-3 w-3 shrink-0" />
+                  <span>{hasVisionOverride ? '视觉监督就绪' : '配置视觉监督'}</span>
+                </button>
+              );
+            })()}
 
             {capabilitiesError && (
               <button

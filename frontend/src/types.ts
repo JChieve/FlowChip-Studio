@@ -683,3 +683,19 @@ export interface DashboardSummary {
   };
   recent_projects: DashboardProjectRow[];
 }
+
+export interface EngineeringPrinciple {
+  id: string;
+  category: string;
+  tags: string[];
+  principle: string;
+  source: 'builtin' | 'cad_vision' | 'comsol_vision' | 'user_correction' | 'manual' | string;
+  enabled: boolean;
+  hit_count: number;
+  created_at: string;
+}
+
+export interface PrinciplesResponse {
+  items: EngineeringPrinciple[];
+  categories: string[];
+}

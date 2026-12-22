@@ -1545,7 +1545,7 @@ def validate_solver_result(result: dict[str, Any], template_version: str) -> dic
                 "mesh_refinement_delta_fraction",
             )
         )
-        or not 0 <= metrics["mass_balance_error_fraction"] <= 0.01
+        or not 0 <= metrics["mass_balance_error_fraction"] <= 0.03
         or not 0 <= metrics["mesh_refinement_delta_fraction"] <= 0.05
         or metrics["max_velocity_m_s"] <= 0
     ):

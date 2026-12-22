@@ -13,7 +13,7 @@ from contextvars import copy_context
 
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
-from backend import agent, llm, pi_review, vision_supervisor
+from backend import agent, llm, pi_review, principles, vision_supervisor
 from backend.storage import db, encode
 from backend.agent_team import ROOT, Team, profile
 
@@ -47,6 +47,26 @@ class Round:
         self.cancelled = cancelled
         self.state = dict(state or {})
         self.output = self.candidate = self.simulation = self.rework = None
+        self._owner_cache = None
+
+    def _run_owner(self) -> str | None:
+        if self._owner_cache is not None:
+            return self._owner_cache or None
+        ctx = llm.active_usage_context.get() or {}
+        owner = ctx.get("owner")
+        if not owner:
+            try:
+                with db() as conn:
+                    row = conn.execute(
+                        "SELECT p.owner FROM runs r JOIN projects p ON p.id=r.project_id WHERE r.id=?",
+                        (self.team.run_id,),
+                    ).fetchone()
+                    if row:
+                        owner = row["owner"]
+            except Exception:
+                owner = None
+        self._owner_cache = str(owner or "")
+        return self._owner_cache or None
 
     def start(self):
         parent = self.state["parent"]
@@ -291,11 +311,13 @@ class Round:
                     draft_design=draft,
                     preview_data=pv,
                     model_config=cv_cfg,
+                    learned_principles=self.state.get("learned_principles_text", ""),
                 )
                 if not cv.get("skipped"):
                     cv_task_id = self.team.start("cad_vision", [])
                     if cv["status"] == "revise_cad" and cv.get("issue"):
                         self.state["cad_vision_revisions"] = vision_revs + 1
+                        self.state["last_cad_vision_issue"] = cv["issue"]
                         self.team.progress(cv_task_id, "cad_vision", "rework", vision_revs + 1)
                         self.team.tell("cad_vision", "cad", cv["issue"])
                         return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}")
@@ -304,6 +326,18 @@ class Round:
                         self.team.tell("cad_vision", "main", cv["issue"])
                         return self.revise("user", f"【CAD 视觉监督提醒】{cv['issue']}")
                     self.team.progress(cv_task_id, "cad_vision", "completed", vision_revs + 1)
+                    prev_cv_issue = self.state.pop("last_cad_vision_issue", None)
+                    if prev_cv_issue:
+                        owner = self._run_owner()
+                        if owner:
+                            principles.distill_principle_async(
+                                owner=owner,
+                                source="cad_vision",
+                                context_summary=self.state.get("message", ""),
+                                error_detail=prev_cv_issue,
+                                fix_summary=summary,
+                                model_config=llm.active_config.get(),
+                            )
                     if cv.get("watch_notes"):
                         self.state["cad_vision_notes"] = cv["watch_notes"]
                         self.team.tell("cad_vision", "comsol_vision", cv["watch_notes"])
@@ -317,6 +351,22 @@ class Round:
                             pass
             except Exception as cv_exc:
                 LOG.warning("Residual cad_vision step skipped: %s", cv_exc)
+        # Trigger 3: Async first-principles distillation when user directly corrected a prior design
+        if (
+            not self.state.get("user_correction_distilled")
+            and principles.looks_like_user_correction(self.state.get("message", ""), bool(self.parent))
+        ):
+            owner = self._run_owner()
+            if owner:
+                self.state["user_correction_distilled"] = True
+                principles.distill_principle_async(
+                    owner=owner,
+                    source="user_correction",
+                    context_summary=self.state.get("spec_steps", ""),
+                    error_detail=self.state.get("message", ""),
+                    fix_summary=summary,
+                    model_config=llm.active_config.get(),
+                )
         if self.state["spec"]["request_simulation"]:
             return self.start_simulation()
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})
@@ -327,6 +377,13 @@ class Round:
             tools.append(agent.patch_blocks)
         payload = {"design_spec": self.state["spec"], "drawing_steps": self.state["spec_steps"],
                    "confirmed_parent": self.parent}
+        owner = self._run_owner()
+        query_text = f"{self.state.get('message', '')} {self.state.get('spec_steps', '')}"
+        retrieved = principles.retrieve_relevant_principles(owner, query_text, limit=5)
+        principles_text = principles.format_principles_for_prompt(retrieved)
+        self.state["learned_principles_text"] = principles_text
+        if principles_text:
+            payload["learned_principles"] = principles_text
         if self.rework:
             payload.update(review_issue=self.rework, previous_draft=self.state.pop("draft_design"))
             self.state.pop("cad_summary", None)

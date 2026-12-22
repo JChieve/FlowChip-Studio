@@ -21,6 +21,7 @@ from backend.routers import (
     register_dashboard_routes,
     register_local_build_routes,
     register_model_routes,
+    register_principle_routes,
     register_project_routes,
     register_run_routes,
     register_storage_routes,
@@ -47,7 +48,7 @@ if is_local_mode():
     cors_kwargs = {
         "allow_origins": origins,
         "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9.-]+\.qoder\.zone$",
-        "allow_methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         "allow_headers": ["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
     }
     if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
@@ -64,12 +65,13 @@ elif origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
     )
 
 register_auth_routes(app)
 register_model_routes(app, owner)
+register_principle_routes(app, owner)
 register_compute_routes(app, owner)
 register_dashboard_routes(app)
 register_project_routes(app)

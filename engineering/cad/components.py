@@ -201,11 +201,13 @@ def tesla_valve(
     stages: int = 4,
     channel_width: float = 120.0,
     stage_length: float = 900.0,
-    loop_offset: float = 320.0,
+    loop_offset: float = 340.0,
+    bypass_width: float | None = None,
     start: Anchor | tuple[float, float] = (0.0, 0.0),
 ) -> ShapeRef:
-    """Parametric multi-stage Tesla valvular conduit (classic non-moving micro-diode)."""
+    """Parametric multi-stage Tesla valvular conduit with alternating smooth Bezier teardrop loops."""
     x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    bw = float(bypass_width) if bypass_width is not None else float(channel_width)
     parts = []
     cx = x0
     for i in range(max(1, int(stages))):
@@ -213,15 +215,23 @@ def tesla_valve(
         x_next = cx + stage_length
         # Straight main trunk
         parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=2))
-        # Angled teardrop return loop
-        p_split = (cx + stage_length * 0.2, y0)
-        p_peak1 = (cx + stage_length * 0.45, y0 + sign * loop_offset)
-        p_peak2 = (cx + stage_length * 0.78, y0 + sign * loop_offset * 0.85)
-        p_rejoin = (cx + stage_length * 0.92, y0)
+        # Smooth cubic Bezier teardrop return loop:
+        # Leaves main trunk at a shallow forward angle, curves smoothly around, and re-enters
+        # opposing reverse flow at a sharp angle.
+        p0 = (cx + stage_length * 0.14, y0)
+        p1 = (cx + stage_length * 0.52, y0 + sign * loop_offset * 1.35)
+        p2 = (cx + stage_length * 1.06, y0 + sign * loop_offset * 0.95)
+        p3 = (cx + stage_length * 0.86, y0)
+        curve_pts = []
+        steps = 28
+        for k in range(steps + 1):
+            t = k / steps
+            mt = 1.0 - t
+            bx = (mt**3) * p0[0] + 3 * (mt**2) * t * p1[0] + 3 * mt * (t**2) * p2[0] + (t**3) * p3[0]
+            by = (mt**3) * p0[1] + 3 * (mt**2) * t * p1[1] + 3 * mt * (t**2) * p2[1] + (t**3) * p3[1]
+            curve_pts.append((bx, by))
         parts.append(
-            LineString([p_split, p_peak1, p_peak2, p_rejoin]).buffer(
-                channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10
-            )
+            LineString(curve_pts).buffer(bw / 2.0, cap_style=2, join_style=1, quad_segs=10)
         )
         cx = x_next
     return ShapeRef(

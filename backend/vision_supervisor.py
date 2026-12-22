@@ -113,6 +113,7 @@ def run_cad_vision_supervision(
     draft_design: dict[str, Any],
     preview_data: dict[str, Any],
     model_config: dict[str, Any] | None = None,
+    learned_principles: str = "",
 ) -> dict[str, Any]:
     """Run Residual CAD Visual Supervisor on a rendered 2D CAD preview PNG.
 
@@ -140,10 +141,12 @@ def run_cad_vision_supervision(
         {"name": p.get("name"), "center_um": p.get("center_um"), "diameter_um": p.get("diameter_um") or p.get("port_diameter_um")}
         for p in (preview_data.get("ports") or [])
     ]
+    principles_block = f"\n{learned_principles.strip()}\n" if learned_principles and learned_principles.strip() else ""
     user_prompt = (
         f"用户原始需求：{user_request[:1200]}\n"
         f"构型：{draft_design.get('chip_type')}，通道高度：{h_um} μm\n"
         f"端口清单：{json.dumps(ports_summary, ensure_ascii=False)}\n"
+        f"{principles_block}"
         "请仔细观察附带的 2D 工程渲染图并输出严格 JSON 审查结论。"
     )
 

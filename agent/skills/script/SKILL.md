@@ -19,6 +19,13 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
 
+#### Built-in Parametric Components (PREFER calling these via `chip.add(...)`!)
+- `tv = chip.add(tesla_valve(stages=4, channel_width=120, stage_length=900, loop_offset=340, bypass_width=100, start=(0, 0)))` — true alternating smooth Bezier teardrop Tesla valve; connect wells to `tv.inlets[0]` and `tv.outlets[0]`!
+- `sp = chip.add(serpentine(width=100, amplitude=400, pitch=400, cycles=4, start=(0, 0)))` — connect to `sp.inlets[0]` / `sp.outlets[0]`
+- `bt = chip.add(bifurcation_tree(levels=2, channel_width=100, branch_length=800, leaf_pitch=600, start=(0, 0)))` — `bt.inlets[0]`, `bt.outlets` (list of `2**levels` anchors)
+- `gt = chip.add(gradient_tree(inlets=2, stages=4, channel_width=80, stage_length=1200, pitch_y=600, start=(0, 0)))` — `gt.inlets`, `gt.outlets` (`inlets + stages` anchors)
+- `sr = chip.add(spiral(turns=3.0, channel_width=180, inner_radius=800, spacing=360, center=(0, 0)))` — `sr.inlets[0]`, `sr.outlets[0]`
+
 #### Verified Pattern Example (3-Lane Organ-on-a-Chip with Pillar Barriers)
 ```python
 def build(chip: ChipBuilder):
@@ -39,9 +46,10 @@ def build(chip: ChipBuilder):
         chip.mark_outlet(f"outlet_{idx}", w_out)
 ```
 
-#### Strict Rules
-1. The final fluid domain MUST be a **single connected polygon** (no floating islands) after `subtract()`.
-2. Every external inlet/outlet well MUST overlap/connect to the main fluid domain via `chip.channel(...)` and be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`.
-3. Never create obstacle circles with default `add=True` before `subtract()` — always pass `add=False`!
-4. Keep distinct circular port wells separated by at least 100 μm edge-to-edge clearance (`center_distance >= r1 + r2 + 100`) so inlet/outlet punch holes never merge.
-5. ALWAYS fill `key_params` with 3–8 concise, domain-specific Chinese parameter name → value pairs tailored to this chip (e.g., `{"主分选腔室": "3000 × 800 μm", "微柱直径": "40 μm", "微柱中心距": "80 μm", "周期偏移": "N = 10", "入口/出口通道宽": "200 / 250 μm"}`) so the UI displays clean, chip-specific parameters instead of generic placeholders.
+#### Universal First-Principles Modeling Rules (applies to ANY chip)
+1. **Smooth curves, never crude polylines**: Whenever a design calls for curved, teardrop, arc, spiral, or streamlined walls/loops, ALWAYS use `chip.bezier_channel`, `chip.arc_channel`, built-in parametric components, or sampled `math`/`np` parametric curves — NEVER approximate smooth curves with 2–3 jagged straight-line triangles or boxy rectangles.
+2. **Physics-aware clearance & anti-bypass**: When placing obstacle/pillar arrays inside a chamber, match the wall-to-pillar edge gap with the internal pillar gap so fluid does not short-circuit along the top/bottom walls.
+3. **Single connected fluid domain**: The final domain MUST be one connected polygon (no floating islands or dangling dead-end branches) after `subtract()`.
+4. **Clean port geometry**: Every external inlet/outlet well MUST connect to the main fluid domain via `chip.channel(...)`, be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`, and keep at least 100 μm edge-to-edge clearance between distinct port wells (`center_distance >= r1 + r2 + 100`).
+5. **Obstacles require `add=False`**: Always pass `add=False` when creating shapes to pass to `chip.subtract(...)`.
+6. **Chip-specific `key_params`**: ALWAYS fill `key_params` with 3–8 concise Chinese parameter name → value pairs tailored to this chip (excluding `通道高度` and `芯片拓扑`, which are shown automatically).

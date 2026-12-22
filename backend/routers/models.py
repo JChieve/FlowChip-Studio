@@ -21,6 +21,17 @@ class DiscoverModelsInput(BaseModel):
     config_id: str | None = Field(default=None, max_length=128)
 
 
+class TestModelInput(BaseModel):
+    model: str | None = Field(default=None, max_length=200)
+    vision: bool = False
+
+
+# Minimal valid 8x8 solid blue PNG (base64) for multimodal vision probe
+_TINY_VISION_PROBE_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVR4nGNg+M9AJAAAAPkA/5q6S1wAAAAASUVORK5CYII="
+)
+
+
 def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: float = 20.0) -> tuple[list[str], bool]:
     if provider not in llm.PROVIDERS:
         raise HTTPException(422, "UNSUPPORTED_PROVIDER")
@@ -155,13 +166,31 @@ def register_routes(app, owner):
         return {"deleted": True}
 
     @app.post("/api/model-configs/{config_id}/test")
-    def test(config_id: ID, identity: str = Depends(owner)):
+    def test(config_id: ID, body: TestModelInput | None = None, identity: str = Depends(owner)):
         with db() as conn:
             config = llm.decrypt(owned(conn, config_id, identity)["config"])
+        if body and body.model and body.model.strip():
+            config = config | {"model": body.model.strip()}
         started = time.monotonic()
-        probe_msg = [LLMMessage(role="user", content="Call connection_probe with value 'ok'.")]
         try:
             base_model = llm.create_model(config)
+            if body and body.vision:
+                resp = base_model.invoke([
+                    LLMMessage(
+                        role="user",
+                        content="Reply with 'ok' if you can see this image.",
+                        images_b64=[_TINY_VISION_PROBE_PNG_B64],
+                    )
+                ])
+                if not (resp.text or "").strip():
+                    return {"ok": False, "error": "MODEL_VISION_UNSUPPORTED", "detail": "模型未返回有效视觉回复"}
+                return {
+                    "ok": True,
+                    "model": config["model"],
+                    "tool_calling": True,
+                    "latency_ms": round((time.monotonic() - started) * 1000),
+                }
+            probe_msg = [LLMMessage(role="user", content="Call connection_probe with value 'ok'.")]
             try:
                 response = base_model.bind_tools([connection_probe], tool_choice="connection_probe").invoke(probe_msg)
             except Exception as first_exc:

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Cpu,
   Eye,
@@ -40,9 +41,10 @@ import type {
 } from '../../types';
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import { AgentRoleModelSection } from '../AgentRoleModelSection';
+import { PrinciplesSection } from '../PrinciplesSection';
 import { StorageCacheSection } from '../StorageCacheSection';
 
-export type DesktopSettingsTab = 'providers' | 'agents' | 'engine' | 'appearance';
+export type DesktopSettingsTab = 'providers' | 'agents' | 'principles' | 'engine' | 'appearance';
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
   openai: 'gpt-4o',
@@ -376,6 +378,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           badge: overrideCount || undefined,
           warn: invalidAgentRoles.length > 0,
         },
+        {
+          id: 'principles',
+          label: '经验原理库',
+          icon: <BookOpen className="h-3.5 w-3.5" />,
+        },
       ],
     },
     {
@@ -399,6 +406,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
     providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
     agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
+    principles: { title: '经验原理库', desc: '管理从视觉监督与纠错中自动沉淀的微流控第一性原理' },
     engine: { title: '引擎与仿真', desc: '查看本地 Pi / COMSOL 状态，或切换远程后端服务' },
     appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
   };
@@ -457,7 +465,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           </div>
 
           <div className="mono border-t border-[var(--border)] pt-2.5 text-[10.5px] text-[var(--text-3)]">
-            FlowChip Studio v2.1.0
+            FlowChip Studio v2.2.0
           </div>
         </aside>
 
@@ -830,6 +838,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               )}
             </div>
           )}
+
+          {/* 2.5 Engineering Principles Library */}
+          {activeTab === 'principles' && <PrinciplesSection onToast={onToast} />}
 
           {/* 3. Engine & Simulation */}
           {activeTab === 'engine' && (

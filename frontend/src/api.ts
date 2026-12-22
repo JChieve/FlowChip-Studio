@@ -140,7 +140,7 @@ function buildHeaders(extra?: Record<string, string>, idempotencyKey?: string): 
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     idempotencyKey?: string;
     signal?: AbortSignal;
@@ -861,9 +861,13 @@ export async function deleteModelConfig(configId: string): Promise<{ deleted: bo
   });
 }
 
-export async function testModelConfig(configId: string): Promise<ModelTestResult> {
+export async function testModelConfig(
+  configId: string,
+  options?: { model?: string; vision?: boolean }
+): Promise<ModelTestResult> {
   return requestJson<ModelTestResult>(`/api/model-configs/${configId}/test`, {
     method: 'POST',
+    body: options && (options.model || options.vision) ? options : undefined,
   });
 }
 
@@ -1011,4 +1015,62 @@ export async function cleanupStorageCache(
     `/api/storage/cleanup?keep_latest_jobs=${encodeURIComponent(String(keepLatestJobs))}`,
     { method: 'POST' }
   );
+}
+
+/* ---------- v2.2 Self-Evolving Engineering Principles Library ---------- */
+
+export async function fetchPrinciples(): Promise<import('./types').PrinciplesResponse> {
+  return requestJson<import('./types').PrinciplesResponse>('/api/principles');
+}
+
+export async function createPrinciple(payload: {
+  category: string;
+  tags: string[];
+  principle: string;
+}): Promise<import('./types').EngineeringPrinciple> {
+  return requestJson<import('./types').EngineeringPrinciple>('/api/principles', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updatePrinciple(
+  principleId: string,
+  payload: {
+    enabled?: boolean;
+    category?: string;
+    tags?: string[];
+    principle?: string;
+  }
+): Promise<import('./types').EngineeringPrinciple> {
+  return requestJson<import('./types').EngineeringPrinciple>(
+    `/api/principles/${encodeURIComponent(principleId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export async function deletePrinciple(
+  principleId: string
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/api/principles/${encodeURIComponent(principleId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export async function restoreBuiltinPrinciples(): Promise<{
+  restored: number;
+  items: import('./types').EngineeringPrinciple[];
+}> {
+  return requestJson<{
+    restored: number;
+    items: import('./types').EngineeringPrinciple[];
+  }>('/api/principles/restore-builtins', {
+    method: 'POST',
+  });
 }

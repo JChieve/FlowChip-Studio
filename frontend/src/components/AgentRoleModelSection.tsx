@@ -1,6 +1,7 @@
-import React from 'react';
-import { AlertTriangle, RotateCcw, Users } from 'lucide-react';
-import type { AgentModels, AgentRole, ModelConfigPublic } from '../types';
+import React, { useState } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Users, XCircle, Zap } from 'lucide-react';
+import { testModelConfig } from '../api';
+import type { AgentModels, AgentRole, ModelConfigPublic, ModelTestResult } from '../types';
 import { AGENT_ROLE_META, AGENT_ROLE_ORDER } from '../utils/agentBoardState';
 
 export interface AgentRoleModelSectionProps {
@@ -29,8 +30,31 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
   if (orderedRoles.length === 0) return null;
 
+  const [testingRole, setTestingRole] = useState<AgentRole | null>(null);
+  const [roleTestResults, setRoleTestResults] = useState<Partial<Record<AgentRole, ModelTestResult>>>({});
+
   const validConfigIds = new Set(modelConfigs.map((c) => c.id));
   const extractConfigId = (sel: string) => (sel.includes('::') ? sel.slice(0, sel.indexOf('::')) : sel);
+  const extractModelOverride = (sel: string) => (sel.includes('::') ? sel.slice(sel.indexOf('::') + 2) : undefined);
+
+  const handleTestRole = async (role: AgentRole, selectedVal: string) => {
+    const cid = extractConfigId(selectedVal);
+    if (!cid || !validConfigIds.has(cid)) return;
+    const modelOverride = extractModelOverride(selectedVal);
+    const isVision = role === 'cad_vision' || role === 'comsol_vision';
+    setTestingRole(role);
+    try {
+      const res = await testModelConfig(cid, { model: modelOverride, vision: isVision });
+      setRoleTestResults((prev) => ({ ...prev, [role]: res }));
+    } catch (err) {
+      setRoleTestResults((prev) => ({
+        ...prev,
+        [role]: { ok: false, error: err instanceof Error ? err.message : '测试请求失败' },
+      }));
+    } finally {
+      setTestingRole((cur) => (cur === role ? null : cur));
+    }
+  };
   const invalidSet = new Set<AgentRole>(invalidRoles);
   for (const role of orderedRoles) {
     const selectedId = agentModels[role];
@@ -106,7 +130,14 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                   aria-label={`${meta.label} 模型连接`}
                   className={`fc-select role-model-select ${isInvalid ? 'is-invalid' : ''}`}
                   value={selectedId}
-                  onChange={(e) => onChangeRoleModel(role, e.target.value || null)}
+                  onChange={(e) => {
+                    setRoleTestResults((prev) => {
+                      const next = { ...prev };
+                      delete next[role];
+                      return next;
+                    });
+                    onChangeRoleModel(role, e.target.value || null);
+                  }}
                 >
                   <option value="">继承本轮模型</option>
                   {isInvalid && selectedId && (
@@ -138,6 +169,27 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                   })}
                 </select>
 
+                {selectedId && !isInvalid && (
+                  <button
+                    type="button"
+                    disabled={testingRole === role}
+                    onClick={() => void handleTestRole(role, selectedId)}
+                    title={
+                      role === 'cad_vision' || role === 'comsol_vision'
+                        ? '发送测试图片验证该模型是否支持视觉输入且已授权'
+                        : '测试该角色所选模型的连通性与工具调用'
+                    }
+                    className="fc-btn fc-btn-secondary h-7 shrink-0 px-2 text-[11px]"
+                  >
+                    {testingRole === role ? (
+                      <Loader2 className="fc-spin h-3 w-3" />
+                    ) : (
+                      <Zap className="h-3 w-3" />
+                    )}
+                    <span>{testingRole === role ? '测试中…' : '测试'}</span>
+                  </button>
+                )}
+
                 {isInvalid && (
                   <button
                     type="button"
@@ -148,6 +200,33 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                   </button>
                 )}
               </div>
+              {roleTestResults[role] && (
+                <div
+                  className="col-span-full mt-1.5 flex w-full items-center gap-1.5 rounded px-2 py-1 text-[11px]"
+                  style={{
+                    background: roleTestResults[role]!.ok ? 'var(--success-soft)' : 'var(--danger-soft)',
+                    color: roleTestResults[role]!.ok ? 'var(--success)' : 'var(--danger)',
+                  }}
+                >
+                  {roleTestResults[role]!.ok ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {role === 'cad_vision' || role === 'comsol_vision' ? '视觉测试通过' : '连通测试通过'}
+                        （{roleTestResults[role]!.model} · {roleTestResults[role]!.latency_ms}ms）
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="break-all">
+                        测试失败：{roleTestResults[role]!.error}
+                        {roleTestResults[role]!.detail ? ` — ${roleTestResults[role]!.detail}` : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
