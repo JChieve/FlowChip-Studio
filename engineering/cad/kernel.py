@@ -750,13 +750,11 @@ class ChipBuilder:
 
         for lmeta in populated_layers:
             domain = unary_union(lmeta["solids"])
-            if lmeta["cuts"]:
-                domain = domain.difference(unary_union(lmeta["cuts"]))
             if not domain.is_valid:
                 domain = domain.buffer(0)
-            if domain.is_empty:
-                raise ValueError(f"Boolean operations resulted in an empty domain on layer '{lmeta['name']}'")
 
+            # Apply optional global morphological fillet BEFORE subtracting micropillars/cuts,
+            # otherwise buffer(+r).buffer(-r) would close and erase holes with radius <= r!
             if self.fillet_radius_um and self.fillet_radius_um > 0 and lmeta["kind"] == "fluid":
                 r = self.fillet_radius_um
                 try:
@@ -765,6 +763,13 @@ class ChipBuilder:
                         domain = rounded
                 except Exception:
                     pass
+
+            if lmeta["cuts"]:
+                domain = domain.difference(unary_union(lmeta["cuts"]))
+                if not domain.is_valid:
+                    domain = domain.buffer(0)
+            if domain.is_empty:
+                raise ValueError(f"Boolean operations resulted in an empty domain on layer '{lmeta['name']}'")
 
             polys = self._extract_polys(domain)
             if not polys:
