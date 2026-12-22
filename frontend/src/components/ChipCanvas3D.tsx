@@ -482,9 +482,12 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
         const px = (anchor[0] - cx) * scale;
         const pz = -(anchor[1] - cy) * scale;
 
+        const portDiamUm = port.port_diameter_um || port.diameter_um || 0;
         let portRadius: number;
         if (hasRealReservoir) {
           portRadius = (port.port_diameter_um! / 2) * scale;
+        } else if (portDiamUm > 0) {
+          portRadius = Math.max(0.05, Math.min(defaultPortRadius, (portDiamUm / 2) * scale * 0.52));
         } else if (isBlocks && hUm > 0 && port.area_um2 > 0) {
           const estHalfW = (port.area_um2 / hUm / 2) * scale;
           portRadius = Math.max(0.035, Math.min(defaultPortRadius, estHalfW * 1.4));
@@ -492,11 +495,17 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
           portRadius = defaultPortRadius;
         }
 
-        const colRadius = hasRealReservoir ? portRadius : portRadius * 0.78;
+        const colRadius = hasRealReservoir ? portRadius : portRadius * 0.82;
         const sleeveRadius = hasRealReservoir ? portRadius + 0.015 : portRadius;
 
-        const colStartY = hasRealReservoir ? glassBaseH + chHeight : glassBaseH;
-        const colHeight = Math.max(0.04, glassBaseH + portHeight - colStartY);
+        const portZTopUm = typeof anchor[2] === 'number' && anchor[2] > 0 ? anchor[2] : hUm;
+        const colStartY = hasMultiLayer
+          ? glassBaseH + portZTopUm * scale * zScale
+          : hasRealReservoir
+          ? glassBaseH + chHeight
+          : glassBaseH;
+        const colTopY = glassBaseH + portHeight;
+        const colHeight = Math.max(0.06, colTopY - colStartY);
         const isOutlet = isOutletPort(port.name);
         const colMat = isOutlet ? outletColMat : inletColMat;
         const ringMat = isOutlet ? outletRingMat : inletRingMat;
@@ -511,14 +520,14 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
           const sleeveGeom = new THREE.CylinderGeometry(
             sleeveRadius,
             sleeveRadius,
-            portHeight,
+            colHeight,
             radialSegs,
             1,
             true
           );
           geometries.push(sleeveGeom);
           const sleeve = new THREE.Mesh(sleeveGeom, sleeveMat);
-          sleeve.position.set(px, glassBaseH + portHeight / 2, pz);
+          sleeve.position.set(px, colStartY + colHeight / 2, pz);
           chipGroup.add(sleeve);
         }
 
