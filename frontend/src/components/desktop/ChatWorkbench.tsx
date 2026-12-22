@@ -144,6 +144,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   const lastAutoScrollRunIdRef = useRef<string | null>(null);
 
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [visionNudgeDismissed, setVisionNudgeDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fc_vision_nudge_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [liveExpandedByRunId, setLiveExpandedByRunId] = useState<Record<string, boolean>>({});
   const [historyExpandedByRunId, setHistoryExpandedByRunId] = useState<Record<string, boolean>>({});
   const prevLiveStatusRef = useRef<{ runId: string | null; status: RunStatus | null }>({
@@ -806,6 +813,47 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </div>
         </div>
       )}
+
+      {/* First-use / Unconfigured Vision Supervisor Nudge */}
+      {supportsMultiAgent &&
+        modelConfigs.length > 0 &&
+        !agentModels.cad_vision &&
+        !agentModels.comsol_vision &&
+        !visionNudgeDismissed && (
+          <div className="shrink-0 px-4 pb-1.5">
+            <div className="mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-3 py-1.5 text-[11.5px] text-[var(--warning)]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Eye className="h-3.5 w-3.5 shrink-0" />
+                <span className="leading-snug">
+                  尚未配置视觉监督模型：若主模型为纯文本（如 DeepSeek），看图质检与云图诊断会自动跳过。
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenRoleSettings}
+                  className="cursor-pointer rounded border border-[var(--warning)]/50 bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
+                >
+                  立即配置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisionNudgeDismissed(true);
+                    try {
+                      localStorage.setItem('fc_vision_nudge_dismissed', '1');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11px] text-[var(--text-3)] hover:text-[var(--text)]"
+                >
+                  不再提示
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Bottom Docked Desktop Composer */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 py-3">

@@ -131,6 +131,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onToast,
 }) => {
   const providerList = providers.length > 0 ? providers : FALLBACK_PROVIDERS;
+  const hasVisionConfigured = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
   const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [name, setName] = useState('DeepSeek');
@@ -509,7 +510,31 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     ? `已就绪 (${capabilities.solver_mode || 'local'})`
                     : '未检测到（仅 CAD 设计可用）'}
                 </span>
+                <span>
+                  视觉监督模型：
+                  {hasVisionConfigured
+                    ? '已配置（CAD 视觉质检 + 流场视觉诊断已启用）'
+                    : '未配置（保存主模型后，建议在「Agent 与角色」中为视觉质检/诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
+                </span>
               </div>
+            </div>
+          )}
+
+          {!needsApiSetup && !hasVisionConfigured && (activeTab === 'providers' || activeTab === 'agents') && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning)]/35 bg-[var(--warning-soft)] px-5 py-2 text-[11.5px] text-[var(--warning)]">
+              <span>
+                <span className="font-semibold">建议配置视觉监督模型：</span>
+                尚未为「CAD 视觉质检」与「流场视觉诊断」指定多模态模型（若主模型为纯文本如 DeepSeek，看图纠偏与云图诊断将自动跳过）。
+              </span>
+              {activeTab === 'providers' && (
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('agents')}
+                  className="fc-btn h-6 shrink-0 border border-[var(--warning)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
+                >
+                  去配置视觉模型 →
+                </button>
+              )}
             </div>
           )}
 
