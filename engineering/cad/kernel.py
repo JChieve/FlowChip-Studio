@@ -294,13 +294,18 @@ class ChipBuilder:
         p2: Anchor | ShapeRef | tuple[float, float],
         width: float,
         *,
+        cap: str = "round",
         add: bool = True,
     ) -> ShapeRef:
         x1, y1 = _as_xy(p1)
         x2, y2 = _as_xy(p2)
         if math.hypot(x2 - x1, y2 - y1) < 1e-6:
             raise ValueError("Channel start and end points must be distinct")
-        poly = LineString([(x1, y1), (x2, y2)]).buffer(float(width) / 2.0, cap_style=2, join_style=2)
+        cap_map = {"round": 1, "flat": 2, "square": 3}
+        cap_style = cap_map.get(str(cap).strip().lower(), 1)
+        poly = LineString([(x1, y1), (x2, y2)]).buffer(
+            float(width) / 2.0, cap_style=cap_style, join_style=2, quad_segs=10
+        )
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)
@@ -345,7 +350,12 @@ class ChipBuilder:
         if len(pts) < 2:
             raise ValueError("polyline_channel requires at least 2 points")
         line = LineString(pts)
-        poly = line.buffer(float(width) / 2.0, cap_style=2, join_style=1 if rounded else 2, quad_segs=12)
+        poly = line.buffer(
+            float(width) / 2.0,
+            cap_style=1 if rounded else 3,
+            join_style=1 if rounded else 2,
+            quad_segs=12,
+        )
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)

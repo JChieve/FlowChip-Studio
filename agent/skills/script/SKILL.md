@@ -15,8 +15,9 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`
 - `chip.circle(diameter, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` when creating an obstacle to pass to `chip.subtract(...)`!)
 - `chip.pillar(diameter, center=(cx, cy)) -> ShapeRef` — creates a circular solid micropillar and **automatically subtracts it** from the fluid domain!
-- `chip.channel(p1, p2, width, add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`)
-- `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(pts, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
+- `chip.channel(p1, p2, width, cap="round", add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`; `cap="round"` ensures seamless corner unions with zero notches)
+- `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
+- `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
 
@@ -49,7 +50,7 @@ def build(chip: ChipBuilder):
 ```
 
 #### Universal First-Principles Modeling Rules (applies to ANY chip)
-1. **Smooth curves, never crude polylines**: Whenever a design calls for curved, teardrop, arc, spiral, or streamlined walls/loops, ALWAYS use `chip.bezier_channel`, `chip.arc_channel`, built-in parametric components, or sampled `math`/`np` parametric curves — NEVER approximate smooth curves with 2–3 jagged straight-line triangles or boxy rectangles.
+1. **Smooth curves, never crude polylines**: Whenever a design calls for curved, sine-wave, teardrop, arc, spiral, or streamlined walls/loops, ALWAYS sample smooth points with `math`/`np` and call `chip.polyline_channel(pts, width, rounded=True)` (or `chip.bezier_channel` / `chip.arc_channel`) — NEVER substitute a rectangular/square-wave helper like `serpentine()` when a smooth sine/organic curve is requested, and NEVER approximate smooth curves with 2–3 jagged straight-line triangles or boxy rectangles. For multi-segment paths (whether smooth or 90° square), prefer a single `chip.polyline_channel(pts, width, rounded=True/False)` over disjoint `channel()` segments so every bend is cleanly mitered/rounded with zero notches.
 2. **Physics-aware clearance & anti-bypass**: When placing obstacle/pillar arrays inside a chamber, match the wall-to-pillar edge gap with the internal pillar gap so fluid does not short-circuit along the top/bottom walls.
 3. **Single connected fluid domain**: The final domain MUST be one connected polygon (no floating islands or dangling dead-end branches) after `subtract()`.
 4. **Clean port geometry**: Every external inlet/outlet well MUST connect to the main fluid domain via `chip.channel(...)`, be registered with `chip.mark_inlet(...)` / `chip.mark_outlet(...)`, and keep at least 100 μm edge-to-edge clearance between distinct port wells (`center_distance >= r1 + r2 + 100`).

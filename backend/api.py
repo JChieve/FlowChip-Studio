@@ -109,7 +109,10 @@ if _STATIC_DIST is not None:
         candidate = (_STATIC_DIST / full_path).resolve()
         if full_path and candidate.is_relative_to(_STATIC_DIST) and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(_STATIC_DIST / "index.html")
+        return FileResponse(
+            _STATIC_DIST / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
 
 __all__ = ["app", "is_local_mode", "local_identity", "login_codes", "owner"]

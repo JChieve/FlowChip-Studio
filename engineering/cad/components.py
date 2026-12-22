@@ -20,6 +20,8 @@ def serpentine(
     pitch: float = 400.0,
     cycles: int = 4,
     start: Anchor | tuple[float, float] = (0.0, 0.0),
+    *,
+    corner_style: str = "rounded",
 ) -> ShapeRef:
     x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
     half_p = pitch / 2.0
@@ -33,7 +35,14 @@ def serpentine(
         pts.append((cx, y0))
         cx += half_p
         pts.append((cx, y0))
-    poly = LineString(pts).buffer(width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    is_square = str(corner_style).strip().lower() == "square"
+    # cap_style=3 (square) or 1 (round) ensures seamless overlap at (x0, y0) with zero notch
+    poly = LineString(pts).buffer(
+        width / 2.0,
+        cap_style=3 if is_square else 1,
+        join_style=2 if is_square else 1,
+        quad_segs=12,
+    )
     return ShapeRef(
         geom=poly,
         inlets=[Anchor(x0, y0, -1.0, 0.0, width)],

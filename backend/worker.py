@@ -228,14 +228,18 @@ def process_round(row):
                 )
             ][::-1]
         proj_name = (proj["name"] or "").strip() if proj else ""
-        msg_head = (row["message"] or "").strip()[:12]
+        norm_name = proj_name.rstrip(".… ").strip()
+        raw_msgs = [str(h.get("message") or "").strip() for h in history] + [str(row["message"] or "").strip()]
+        is_raw_msg_prefix = bool(
+            norm_name
+            and any(m and m.startswith(norm_name) for m in raw_msgs)
+        )
         need_title = bool(
             proj
             and (
                 proj_name == "微流控芯片"
                 or proj_name.startswith(("新建芯片", "新建设计", "未命名"))
-                or proj_name.endswith(("...", "…"))
-                or (not history and msg_head and proj_name.startswith(msg_head))
+                or is_raw_msg_prefix
             )
         )
         new_title = ""

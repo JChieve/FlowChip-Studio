@@ -477,6 +477,7 @@ async function loadAppIntoWindow(win) {
     backendState.error = null;
     const servesHtml = await probeRootHtml(BACKEND_URL);
     if (servesHtml) {
+      await session.defaultSession.clearCache().catch(() => {});
       await win.loadURL(BACKEND_URL);
       return;
     }
