@@ -101,7 +101,7 @@ export const AGENT_MODE_OPTIONS: Record<AgentMode, AgentModeOption> = {
     value: 'subagents',
     label: '专家模式',
     badgeLabel: '专家协作',
-    description: '按需调用专业角色，简单问答由主 Agent 直接完成',
+    description: '按需调用专业角色，简单问答由设计总控直接完成',
   },
   team: {
     value: 'team',

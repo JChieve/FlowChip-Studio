@@ -45,7 +45,7 @@ function getActiveRoleHint(
   if (running.length === 2) {
     const roles = new Set(running.map((t) => t.role));
     if (roles.has('review') && roles.has('audit')) {
-      return { role: 'review', detail: '审查工程师与独立复核员正在并行核对方案…' };
+      return { role: 'review', detail: '工程审查员与独立复核员正在并行核对方案…' };
     }
   }
   if (running.length > 0) {
@@ -197,7 +197,7 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
       title: '正在准备层流仿真参数与边界条件',
       detail:
         activeRole === 'simulation'
-          ? activeRoleDetail || '仿真工程师正在匹配入口流量与流体物性…'
+          ? activeRoleDetail || 'COMSOL 仿真师正在匹配入口流量与流体物性…'
           : activeRole === 'cad'
             ? '等待 CAD 几何编译完成以提取进出口端口…'
             : activeRoleDetail || '正在同步几何端口并配置层流求解条件…',

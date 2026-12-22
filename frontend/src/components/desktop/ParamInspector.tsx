@@ -221,26 +221,35 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
 
   return (
     <div className="fc-scroll flex h-full flex-col gap-4 p-3.5">
-      {/* Topology */}
+      {/* Topology / Engine */}
       <section className="flex flex-col gap-2">
-        <div className="text-[11px] font-semibold tracking-wider text-[var(--text-3)] uppercase">
-          芯片拓扑
+        <div className="text-[11px] font-semibold tracking-wider text-[var(--text-3)]">
+          {design.chip_type === 'script' ? '建模引擎' : '芯片拓扑'}
         </div>
-        <select
-          value={design.chip_type}
-          onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
-          className="fc-select w-full"
-        >
-          {(
-            (design.chip_type === 'modular'
-              ? ['script', 'blocks', 'straight', 'T_junction', 'Y_junction', 'modular']
-              : ['script', 'blocks', 'straight', 'T_junction', 'Y_junction']) as ChipType[]
-          ).map((t) => (
-            <option key={t} value={t}>
-              {CHIP_TYPE_LABELS[t]}
-            </option>
-          ))}
-        </select>
+        {design.chip_type === 'script' ? (
+          <div className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-2 text-[12px] text-[var(--text)]">
+            <span className="font-medium">参数化 Python CAD</span>
+            <span className="mono rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--accent-text)]">
+              script
+            </span>
+          </div>
+        ) : (
+          <select
+            value={design.chip_type}
+            onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
+            className="fc-select w-full"
+          >
+            {(
+              (design.chip_type === 'modular'
+                ? ['script', 'blocks', 'straight', 'T_junction', 'Y_junction', 'modular']
+                : ['script', 'blocks', 'straight', 'T_junction', 'Y_junction']) as ChipType[]
+            ).map((t) => (
+              <option key={t} value={t}>
+                {CHIP_TYPE_LABELS[t]}
+              </option>
+            ))}
+          </select>
+        )}
       </section>
 
       {/* Geometry Params */}

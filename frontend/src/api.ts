@@ -591,12 +591,14 @@ export function subscribeRunEvents(
       }
       case 'agent.progress': {
         const roles: Record<string, [string, string]> = {
-          main: ['主 Agent', '正在分析需求'],
-          cad: ['CAD 工程师', '正在生成并校验几何草稿'],
-          simulation: ['仿真工程师', '正在匹配端口与仿真条件'],
-          review: ['审查工程师', '正在核对需求与方案'],
+          main: ['设计总控', '正在分析需求'],
+          cad: ['CAD 建模师', '正在生成并校验几何草稿'],
+          cad_vision: ['CAD 视觉质检', '正在看图审查 2D 几何渲染图'],
+          simulation: ['COMSOL 仿真师', '正在匹配端口与仿真条件'],
+          comsol_vision: ['流场视觉诊断', '正在看图诊断仿真云图与流场'],
+          review: ['工程审查员', '正在核对需求与方案'],
           audit: ['独立复核员', '正在独立复核工程约束'],
-          analysis: ['结果分析师', '正在解读求解指标'],
+          analysis: ['仿真解读师', '正在解读求解指标'],
         };
         const agent = typeof payload.agent === 'string' && payload.agent.trim() ? payload.agent.trim() : 'unknown';
         const taskId = typeof payload.task_id === 'string' ? payload.task_id : '';
