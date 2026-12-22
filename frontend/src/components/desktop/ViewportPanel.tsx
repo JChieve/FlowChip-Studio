@@ -67,6 +67,7 @@ export interface ViewportPanelProps {
   onSubmitDesignRun: (design: Design) => void;
   onApproveEditedPending: (design: Design) => void;
   onRunSimulation: (design: Design) => void;
+  onRequestScriptParamUpdate?: (prompt: string) => void;
 }
 
 export const ViewportPanel: React.FC<ViewportPanelProps> = ({
@@ -101,6 +102,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   onSubmitDesignRun,
   onApproveEditedPending,
   onRunSimulation,
+  onRequestScriptParamUpdate,
 }) => {
   const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
   const [simViewMode, setSimViewMode] = useState<'2d' | '3d'>('2d');
@@ -458,6 +460,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             onSubmitDesignRun={onSubmitDesignRun}
             onApproveEditedPending={onApproveEditedPending}
             onRunSimulation={onRunSimulation}
+            onRequestScriptParamUpdate={onRequestScriptParamUpdate}
           />
         )}
 

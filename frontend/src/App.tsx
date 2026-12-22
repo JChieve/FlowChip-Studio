@@ -1558,6 +1558,7 @@ export const App: React.FC = () => {
                         onSubmitDesignRun={(d) => void handleSubmitDesignRun(d)}
                         onApproveEditedPending={(d) => void handleLiveDecision('approve', d)}
                         onRunSimulation={(d) => void handleRunSimulation(d)}
+                        onRequestScriptParamUpdate={(prompt) => void handleSendPrompt(prompt)}
                       />
                     </ErrorBoundary>
                   </div>

@@ -235,7 +235,7 @@ class Round:
         if name == "submit_design_spec":
             raw = args.get("spec", args)
             spec = agent.DesignSpec.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
-            steps = str(args.get("summary_steps") or self.text).strip()[:2000]
+            steps = str(args.get("summary_steps") or self.text).replace("\\n", "\n").strip()[:2000]
             preflight = vision_supervisor.run_physics_preflight(spec.model_dump(mode="json"))
             self.state.update(
                 spec=spec.model_dump(mode="json"),

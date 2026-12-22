@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Play, Send } from 'lucide-react';
+import { Check, Play, RotateCcw, Send, Sparkles } from 'lucide-react';
 import { ScriptCodeInspector } from '../ScriptCodeInspector';
 import type { ChipType, Design } from '../../types';
 import {
@@ -17,6 +17,7 @@ export interface ParamInspectorProps {
   onSubmitDesignRun: (design: Design) => void;
   onApproveEditedPending: (design: Design) => void;
   onRunSimulation: (design: Design) => void;
+  onRequestScriptParamUpdate?: (prompt: string) => void;
 }
 
 const NumField: React.FC<{
@@ -96,17 +97,21 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
   onSubmitDesignRun,
   onApproveEditedPending,
   onRunSimulation,
+  onRequestScriptParamUpdate,
 }) => {
   const [jsonText, setJsonText] = useState('');
   const [jsonError, setJsonError] = useState<string | null>(null);
-  const isComplex = design.chip_type === 'modular' || design.chip_type === 'blocks';
+  const [editedKeyParams, setEditedKeyParams] = useState<Record<string, string>>({});
+  const isComplex =
+    design.chip_type === 'modular' || design.chip_type === 'blocks' || design.chip_type === 'script';
 
   useEffect(() => {
-    if (isComplex) {
+    if (design.chip_type === 'modular' || design.chip_type === 'blocks') {
       setJsonText(JSON.stringify(design.geometry, null, 2));
       setJsonError(null);
     }
-  }, [design, isComplex]);
+    setEditedKeyParams({ ...(design.geometry.key_params || {}) });
+  }, [design]);
 
   const patchGeometry = (patch: Partial<Design['geometry']>) => {
     onChange({
@@ -226,7 +231,11 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
           onChange={(e) => handleChipTypeChange(e.target.value as ChipType)}
           className="fc-select w-full"
         >
-          {(['straight', 'T_junction', 'Y_junction', 'modular', 'blocks', 'script'] as ChipType[]).map((t) => (
+          {(
+            (design.chip_type === 'modular'
+              ? ['script', 'blocks', 'straight', 'T_junction', 'Y_junction', 'modular']
+              : ['script', 'blocks', 'straight', 'T_junction', 'Y_junction']) as ChipType[]
+          ).map((t) => (
             <option key={t} value={t}>
               {CHIP_TYPE_LABELS[t]}
             </option>
@@ -236,21 +245,23 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
 
       {/* Geometry Params */}
       <section className="flex flex-col gap-2.5">
-        <div className="text-[11px] font-semibold tracking-wider text-[var(--text-3)] uppercase">
+        <div className="text-[11px] font-semibold tracking-wider text-[var(--text-3)]">
           几何尺寸 (μm)
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className={`grid gap-2 ${design.chip_type === 'script' ? 'grid-cols-1' : 'grid-cols-2'}`}>
           <NumField
             label="通道高度 (Z)"
             allowEmpty={false}
             value={g.channel_height}
             onChange={(v) => patchGeometry({ channel_height: v && v > 0 ? v : 50 })}
           />
-          <NumField
-            label="圆角半径"
-            value={g.fillet_radius_um}
-            onChange={(v) => patchGeometry({ fillet_radius_um: v })}
-          />
+          {design.chip_type !== 'script' && (
+            <NumField
+              label="圆角半径"
+              value={g.fillet_radius_um}
+              onChange={(v) => patchGeometry({ fillet_radius_um: v })}
+            />
+          )}
         </div>
 
         {!isComplex ? (
@@ -307,7 +318,73 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
             </div>
           </>
         ) : design.chip_type === 'script' ? (
-          <ScriptCodeInspector design={design} />
+          <div className="flex flex-col gap-2.5">
+            {g.key_params && Object.keys(g.key_params).length > 0 && (() => {
+              const orig = g.key_params!;
+              const changed = Object.entries(editedKeyParams).filter(
+                ([k, v]) => v.trim() !== '' && v.trim() !== String(orig[k] ?? '').trim()
+              );
+              return (
+                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--text-2)]">
+                      项目核心尺寸（可直接修改后重绘）
+                    </span>
+                    {changed.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setEditedKeyParams({ ...orig })}
+                        className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[10.5px] text-[var(--text-3)] hover:text-[var(--text)]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>重置</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.entries(orig).map(([k, origVal]) => {
+                      const curVal = editedKeyParams[k] ?? origVal;
+                      const dirty = curVal.trim() !== String(origVal ?? '').trim();
+                      return (
+                        <label key={k} className="flex flex-col gap-1">
+                          <span className="truncate text-[11px] text-[var(--text-2)]" title={k}>
+                            {k}
+                          </span>
+                          <input
+                            type="text"
+                            value={curVal}
+                            onChange={(e) =>
+                              setEditedKeyParams((prev) => ({ ...prev, [k]: e.target.value }))
+                            }
+                            className={`fc-input mono w-full ${
+                              dirty ? 'border-[var(--accent)]' : ''
+                            }`}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {changed.length > 0 && onRequestScriptParamUpdate && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        const summary = changed.map(([k, v]) => `${k}改为 ${v.trim()}`).join('，');
+                        onRequestScriptParamUpdate(
+                          `请保持当前芯片整体构型不变，仅将以下核心几何参数调整：${summary}，并重新生成 CAD。`
+                        );
+                      }}
+                      className="fc-btn fc-btn-primary mt-2.5 h-8 w-full justify-center text-[12px]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>按修改参数重绘 CAD（已改 {changed.length} 项）</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+            <ScriptCodeInspector design={design} />
+          </div>
         ) : (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
