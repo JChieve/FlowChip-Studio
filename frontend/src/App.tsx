@@ -1693,7 +1693,7 @@ export const App: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-4 bottom-9 z-50 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-[12px] text-[var(--text)] shadow-[var(--shadow-lg)]"
+          className="fixed right-4 bottom-9 z-50 max-w-[min(460px,calc(100vw-32px))] break-words rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-[12px] leading-relaxed text-[var(--text)] shadow-[var(--shadow-lg)]"
         >
           {toast}
         </div>

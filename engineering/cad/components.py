@@ -64,13 +64,13 @@ def bifurcation_tree(
 
     def _build(x: float, y: float, depth: int, span: float) -> list[Anchor]:
         x_mid = x + branch_length * 0.5
-        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=3))
         if depth == 0:
             x_end = x + branch_length
-            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=2))
+            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=3))
             return [Anchor(x_end, y, 1.0, 0.0, channel_width)]
         dy = span / 2.0
-        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=3))
         upper = _build(x_mid, y + dy, depth - 1, span / 2.0)
         lower = _build(x_mid, y - dy, depth - 1, span / 2.0)
         return lower + upper
@@ -115,8 +115,8 @@ def gradient_tree(
         split_x = curr_x + stage_dx * 0.25
         # Split & recombine manifold
         for y in curr_ys:
-            parts.append(LineString([(curr_x, y), (split_x, y)]).buffer(channel_width / 2.0, cap_style=2))
-        parts.append(LineString([(split_x, min(next_ys)), (split_x, max(next_ys))]).buffer(channel_width / 2.0, cap_style=2))
+            parts.append(LineString([(curr_x, y), (split_x, y)]).buffer(channel_width / 2.0, cap_style=3))
+        parts.append(LineString([(split_x, min(next_ys)), (split_x, max(next_ys))]).buffer(channel_width / 2.0, cap_style=3))
 
         mix_start_x = split_x
         mix_end_x = curr_x + stage_dx
@@ -134,7 +134,7 @@ def gradient_tree(
                 )
                 parts.append(sref.geom)
             else:
-                parts.append(LineString([(mix_start_x, y), (mix_end_x, y)]).buffer(channel_width / 2.0, cap_style=2))
+                parts.append(LineString([(mix_start_x, y), (mix_end_x, y)]).buffer(channel_width / 2.0, cap_style=3))
         curr_x = mix_end_x
         curr_ys = next_ys
 
@@ -198,7 +198,7 @@ def spiral(
         t = (i / steps) * turns * 2.0 * math.pi
         r = inner_radius + (spacing / (2.0 * math.pi)) * t
         pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
-    poly = LineString(pts).buffer(channel_width / 2.0, cap_style=2, join_style=1, quad_segs=10)
+    poly = LineString(pts).buffer(channel_width / 2.0, cap_style=1, join_style=1, quad_segs=12)
     return ShapeRef(
         geom=poly,
         inlets=[Anchor(pts[0][0], pts[0][1], 0.0, -1.0, channel_width)],
@@ -223,7 +223,7 @@ def tesla_valve(
         sign = 1.0 if i % 2 == 0 else -1.0
         x_next = cx + stage_length
         # Straight main trunk
-        parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=2))
+        parts.append(LineString([(cx, y0), (x_next, y0)]).buffer(channel_width / 2.0, cap_style=1, quad_segs=10))
         # Smooth cubic Bezier teardrop return loop:
         # Leaves main trunk at a shallow forward angle, curves smoothly around, and re-enters
         # opposing reverse flow at a sharp angle.
@@ -240,7 +240,7 @@ def tesla_valve(
             by = (mt**3) * p0[1] + 3 * (mt**2) * t * p1[1] + 3 * mt * (t**2) * p2[1] + (t**3) * p3[1]
             curve_pts.append((bx, by))
         parts.append(
-            LineString(curve_pts).buffer(bw / 2.0, cap_style=2, join_style=1, quad_segs=10)
+            LineString(curve_pts).buffer(bw / 2.0, cap_style=1, join_style=1, quad_segs=12)
         )
         cx = x_next
     return ShapeRef(

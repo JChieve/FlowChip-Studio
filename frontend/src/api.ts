@@ -161,7 +161,20 @@ async function requestJson<T>(
     let detail = `HTTP ${res.status}`;
     try {
       const errBody = await res.json();
-      detail = typeof errBody?.detail === 'string' ? errBody.detail : JSON.stringify(errBody?.detail || errBody);
+      if (typeof errBody?.detail === 'string') {
+        detail = errBody.detail;
+      } else if (Array.isArray(errBody?.detail)) {
+        const msgs = errBody.detail
+          .map((item: { msg?: string; loc?: unknown[] }) => {
+            const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join('.') : '';
+            const msg = typeof item?.msg === 'string' ? item.msg : '';
+            return loc && msg ? `${loc}: ${msg}` : msg || loc;
+          })
+          .filter(Boolean);
+        detail = msgs.length > 0 ? msgs.slice(0, 2).join('；') : `参数校验失败 (${res.status})`;
+      } else {
+        detail = JSON.stringify(errBody?.detail || errBody).slice(0, 220);
+      }
     } catch {
       try {
         detail = (await res.text()) || detail;
@@ -211,7 +224,20 @@ export async function loginWithCode(code: string): Promise<LoginCodeResponse> {
     let detail = `HTTP ${res.status}`;
     try {
       const errBody = await res.json();
-      detail = typeof errBody?.detail === 'string' ? errBody.detail : JSON.stringify(errBody?.detail || errBody);
+      if (typeof errBody?.detail === 'string') {
+        detail = errBody.detail;
+      } else if (Array.isArray(errBody?.detail)) {
+        const msgs = errBody.detail
+          .map((item: { msg?: string; loc?: unknown[] }) => {
+            const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join('.') : '';
+            const msg = typeof item?.msg === 'string' ? item.msg : '';
+            return loc && msg ? `${loc}: ${msg}` : msg || loc;
+          })
+          .filter(Boolean);
+        detail = msgs.length > 0 ? msgs.slice(0, 2).join('；') : `参数校验失败 (${res.status})`;
+      } else {
+        detail = JSON.stringify(errBody?.detail || errBody).slice(0, 220);
+      }
     } catch {
       // ignore
     }

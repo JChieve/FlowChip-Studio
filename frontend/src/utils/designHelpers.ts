@@ -171,6 +171,21 @@ export function sanitizeDesignForSubmit(design: Design): Design {
       }
     : null;
 
+  if (design.chip_type === 'script') {
+    return {
+      chip_type: 'script',
+      geometry: {
+        unit: 'um',
+        channel_height: finiteOr(g.channel_height, 50),
+        fillet_radius_um: positiveOrNull(g.fillet_radius_um),
+        script_code: g.script_code ?? '',
+        script_summary: g.script_summary ?? null,
+        key_params: g.key_params ?? null,
+      },
+      simulation: sim,
+    };
+  }
+
   if (design.chip_type === 'blocks') {
     return {
       chip_type: 'blocks',
