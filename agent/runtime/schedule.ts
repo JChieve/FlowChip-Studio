@@ -1,0 +1,196 @@
+// Version 2 runs all role decisions on one pipe, including concurrent review.
+type Task = { role: string; prompt: string; input: string; tools: string[]; limit: number;
+  task_id: string; parents: string[]; height: number };
+type Frame = Record<string, any>;
+type Bridge = { model: (feedback: unknown) => Promise<any>; tool: (id: string, name: string, args: unknown) => Promise<any> };
+type Runner = (task: any, bridge: Bridge) => Promise<unknown>;
+
+export async function schedule(start: Frame, lines: AsyncIterator<string>, run: Runner) {
+  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  let sequence = 0;
+  function send(type: string, data: Frame = {}) {
+    process.stdout.write(JSON.stringify({ protocol_version: 2, run_id: start.run_id, type, ...data }) + "\n");
+  }
+  function rpc(type: string, data: Frame = {}) {
+    const id = ++sequence;
+    return new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("PI_RUNTIME_UNAVAILABLE")), 900000);
+      pending.set(id, {
+        resolve(v) { clearTimeout(timer); resolve(v); },
+        reject(e) { clearTimeout(timer); reject(e); },
+      });
+      send(type, { id, ...data });
+    });
+  }
+  async function read() {
+    for (;;) {
+      const line = await lines.next();
+      if (line.done) throw Error("PI_RUNTIME_UNAVAILABLE");
+      const f = JSON.parse(line.value);
+      const item = pending.get(f.id);
+      if (f.run_id !== start.run_id || f.protocol_version !== 2 || !item || f.type !== "response")
+        throw Error("INVALID_MODEL_OUTPUT");
+      pending.delete(f.id);
+      item.resolve(f.result);
+    }
+  }
+  void read().catch(e => { for (const item of pending.values()) item.reject(e); });
+  async function turn(t: Task) {
+    const { role, tools, task_id, parents } = t;
+    const ref = { role, task_id, parents };
+    const messages: Frame[] = [{role:"system",content:t.prompt}, {role:"user",content:t.input}];
+    let result: Frame = {};
+    let attempt = 0;
+    let previous = "";
+    let extracted = false;
+    let error: Error | undefined;
+    const stalls: string[] = [];
+    async function model(feedback: any) {
+      if (previous) messages.push({role:"tool", tool_call_id:previous,
+        content:feedback.map((x:Frame)=>x.text).join("").slice(0,1500) || "请修正工具参数"});
+      let force = false, truncations = 0;
+      for (;;) {
+        if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
+        const request = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
+        let r = await rpc("model.request", request);
+        if (r.unsupported) {
+          force = false;
+          r = await rpc("model.request", {...request, force, fallback:true});
+        }
+        extracted = false;
+        if (!r.calls.length && !r.invalid && role==="cad" && tools.includes("propose_cad_script")) {
+          const code = /\x60{3}python\s*\n([\s\S]*?)\x60{3}/.exec(r.text)?.[1];
+          if (code && /def build|cb\.|chip\.|mark_inlet/.test(code)) {
+            extracted = true;
+            r.calls.push({id:"call_extracted_"+attempt,name:"propose_cad_script",args:{script:{
+              channel_height:t.height, script_code:code.trim(), script_summary:"从模型输出提取的参数化微流控 CAD 脚本"}}});
+          }
+        }
+        const reason = r.truncated ? "truncated" : r.invalid ? "invalid_tool_calls" :
+          r.calls.length ? "" : ["analysis","main"].includes(role) ? (r.text.trim() ? "" : "empty_reply") : "missing_tool_call";
+        if (!reason) {
+          previous = r.calls[0]?.id;
+          messages.push({role:"assistant", content:r.text, tool_calls:r.calls});
+          if (!r.calls.length) await rpc("text", ref);
+          return r;
+        }
+        const cut = r.truncated && role==="cad";
+        if (cut && ++truncations>=2) {
+          await rpc("progress",{...ref,stage:"failed",note:"连续两次达到输出上限，已停止重试"});
+          throw Error("MODEL_MAX_TOKENS");
+        }
+        stalls.push(reason);
+        if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
+          throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
+        await rpc("progress",{...ref,stage:"retry",note:cut?"输出截断，改用分段编辑":"正在修正输出"});
+        if (reason==="missing_tool_call") force=true;
+        const content = cut ? "上轮输出达到长度上限。只提交一次完整工具调用，省略推导、坐标表和逐项说明。保留全部设计约束。"+
+          (tools.includes("propose_cad_script") && !tools.includes("patch_blocks") ?
+          "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。" : "") :
+          r.invalid ? "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。" :
+          role==="cad" && !r.calls.length ? "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。" :
+          "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。";
+        messages.push({role:"user",content});
+      }
+    }
+    try {
+      await run(t, {
+        model: f => model(f).catch(e=>{error=e;throw e;}),
+        async tool(callId,name,args) {
+          result = await rpc("tool.request", {...ref, callId, name, args, extracted, call_id:task_id+"-"+attempt});
+          if (result.changed) stalls.length=0;
+          if (result.rejected) {
+            const hint=result.message;
+            stalls.push(hint);
+            if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===hint).length>start.same) {
+              result.verdict=await rpc("constraint",{...ref,hint});
+              result.done=result.finished=true;
+            } else {
+              await rpc("progress",{...ref,stage:"retry",note:role==="cad"?"几何检查未通过，正在局部修正":"正在修正参数"});
+            }
+          }
+          return result;
+        }
+      });
+    } catch (e) { throw error || e; }
+    return result;
+  }
+  const open = (role:string, issue?:string) => rpc("open",{role,issue});
+  async function execute() {
+    if (start.job) {
+      const v = await rpc("comsol_vision");
+      await turn(await open("analysis"));
+      if (!v.skipped && v.summary) {
+        await rpc("diagnosis");
+        const fix = [v.cad_fix_prompt,v.sim_coaching,v.cross_notes].filter(Boolean).join("；");
+        if (fix && ["revise_cad","revise_sim","warn"].includes(v.status))
+          await rpc("distill",{source:"comsol_vision",error:v.summary,fix});
+      }
+      return;
+    }
+    let task = start.task || await open("initial");
+    let revisions=0, prior="", corrected=false, rework=false;
+    for(let n=0;task;n++) {
+      if (n>=10) throw Error("INVALID_MODEL_OUTPUT");
+      const r = await turn(task);
+      if (!r.finished || r.done) return;
+      if (task.role==="main") {
+        task = await open(r.intent==="simulate_current"?"simulation":"cad");
+        continue;
+      }
+      let issue = r.facts.issue, target = task.role, force=false, sender="main";
+      if (!issue && task.role==="cad") {
+        if (revisions<2 && r.textOnly) await rpc("vision_skipped");
+        if (revisions<2 && !r.textOnly) {
+          const v=await rpc("cad_vision");
+          if (!v.skipped) {
+            if (v.issue && ["revise_cad","revise_main"].includes(v.status)) {
+              force=v.status==="revise_cad";
+              target=force?"cad":"user";
+              await rpc("tell",{recipient:force?"cad":"main",issue:v.issue});
+              issue=(force?"【CAD 视觉监督发现图形缺陷】":"【CAD 视觉监督提醒】")+v.issue;
+              if(force){revisions++;prior=v.issue;}
+            } else {
+              if(prior) await rpc("distill",{source:"cad_vision",error:prior});
+              prior="";
+              if(v.watch_notes) await rpc("watch",{notes:v.watch_notes});
+            }
+          }
+        }
+        if(!issue && r.correction && !corrected) {
+          corrected=true;
+          await rpc("distill",{source:"user_correction",error:r.messageText});
+        }
+        if(!issue && r.simulation){task=await open("simulation");continue;}
+      }
+      if(!issue) {
+        if(start.parallel && r.remaining<4) {
+          await rpc("answer",{text:"本轮剩余调用次数不足以完成双人复核，未提交方案。请缩小修改范围。"});
+          return;
+        }
+        const readers:Task[]=await Promise.all((start.parallel?["review","audit"]:["review"]).map(role=>open(role)));
+        const results=await Promise.all(readers.map(turn));
+        await rpc("join",{tasks:readers.map(x=>x.task_id)});
+        const votes=results.map(x=>x.verdict);
+        if(!start.parallel && votes[0].answer){await rpc("answer",{text:votes[0].answer});return;}
+        const problems=votes.filter(x=>x.target!=="pass");
+        if(!problems.length){await rpc("accept",{note:start.parallel?"":votes[0].issue});return;}
+        target=new Set(problems.map(x=>x.target)).size===1 ? problems[0].target || "user" : "user";
+        issue=[...new Set(problems.map(x=>x.issue||x.answer||"通过"))].join("；");
+        if(!start.parallel)sender="review";
+      }
+      const stop=(rework&&!force)||target==="user"||(target==="cad"&&r.intent==="simulate_current")||
+        (target==="simulation"&&!r.simulation);
+      issue=await rpc("revision",{target,issue,stop,sender});
+      if(stop)return;
+      rework=true;
+      task=await open(target,issue);
+    }
+  }
+  try {
+    await execute();
+    send("run.result");
+  } catch(e) {
+    send("run.error",{error:e instanceof Error && e.message==="MODEL_MAX_TOKENS"?e.message:"INVALID_MODEL_OUTPUT"});
+  }
+}

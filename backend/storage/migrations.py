@@ -11,7 +11,7 @@ import sqlite3
 from backend.storage.db import root
 
 LOG = logging.getLogger("flowchip.migrations")
-LATEST_SCHEMA_VERSION = 4
+LATEST_SCHEMA_VERSION = 5
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -155,11 +155,18 @@ def _migrate_v4(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migrate_v5(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS run_scheduler (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        engine TEXT NOT NULL CHECK(engine IN ('legacy','pi')))""")
+
+
 MIGRATIONS = [
     (1, _migrate_v1),
     (2, _migrate_v2),
     (3, _migrate_v3),
     (4, _migrate_v4),
+    (5, _migrate_v5),
 ]
 
 

@@ -527,55 +527,61 @@ def process_job(job):
                             for name in ("velocity.png", "streamlines.png", "pressure.png")
                             if (directory / name).is_file()
                         ]
-                        sv_tid, sv = team.auxiliary("comsol_vision", vision_supervisor.run_comsol_vision_supervision,
-                            user_request=user_msg,
-                            design=parameters or {},
-                            metrics=result.get("metrics") or {},
-                            image_paths=sim_imgs,
-                            cad_vision_notes=cad_vision_notes,
-                            model_config=sim_v_cfg,
-                        )
-                        notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
-                                                   lambda: _is_cancelled(run_id, job_id), team=team, parents=[sv_tid])
-                        if not sv.get("skipped") and sv.get("summary"):
-                            try:
-                                if sv.get("cross_notes"):
-                                    team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
-                                if sv.get("cad_fix_prompt"):
-                                    team.tell("comsol_vision", "cad", sv["cad_fix_prompt"])
-                                if sv.get("sim_coaching"):
-                                    team.tell("comsol_vision", "simulation", sv["sim_coaching"])
-                            except Exception:
-                                pass
-                            vision_block = f"\n\n### 流场视觉诊断\n{sv['summary']}"
-                            if sv.get("cad_fix_prompt"):
-                                vision_block += f"\n\n> **建议改图指导**：{sv['cad_fix_prompt']}"
-                            if sv.get("sim_coaching"):
-                                vision_block += f"\n\n> **建议仿真指导**：{sv['sim_coaching']}"
-                            notes = f"{notes.rstrip()}{vision_block}"
-                            output["vision_diagnosis"] = sv
-                            # Trigger 2: Budgeted first-principles distillation from COMSOL visual diagnosis
-                            coaching_combined = "；".join(
-                                x for x in (sv.get("cad_fix_prompt"), sv.get("sim_coaching"), sv.get("cross_notes")) if x
+                        if pi_runtime.scheduler(run_id) == "pi":
+                            from backend.pi_bridge import postprocess
+                            notes = postprocess(team, lambda: _is_cancelled(run_id, job_id), output,
+                                                user_msg, parameters, result["metrics"], sim_imgs,
+                                                cad_vision_notes, sim_v_cfg, base_cfg)
+                        else:
+                            sv_tid, sv = team.auxiliary("comsol_vision", vision_supervisor.run_comsol_vision_supervision,
+                                user_request=user_msg,
+                                design=parameters or {},
+                                metrics=result.get("metrics") or {},
+                                image_paths=sim_imgs,
+                                cad_vision_notes=cad_vision_notes,
+                                model_config=sim_v_cfg,
                             )
-                            if sv.get("status") in {"revise_cad", "revise_sim", "warn"} and coaching_combined:
+                            notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
+                                                       lambda: _is_cancelled(run_id, job_id), team=team, parents=[sv_tid])
+                            if not sv.get("skipped") and sv.get("summary"):
                                 try:
-                                    with db() as conn:
-                                        p_row = conn.execute(
-                                            "SELECT owner FROM projects WHERE id=?",
-                                            (job["project_id"],),
-                                        ).fetchone()
-                                    if p_row and p_row["owner"]:
-                                        team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=[sv_tid],
-                                            owner=p_row["owner"],
-                                            source="comsol_vision",
-                                            context_summary=user_msg,
-                                            error_detail=sv["summary"],
-                                            fix_summary=coaching_combined,
-                                            model_config=base_cfg,
-                                        )
+                                    if sv.get("cross_notes"):
+                                        team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
+                                    if sv.get("cad_fix_prompt"):
+                                        team.tell("comsol_vision", "cad", sv["cad_fix_prompt"])
+                                    if sv.get("sim_coaching"):
+                                        team.tell("comsol_vision", "simulation", sv["sim_coaching"])
                                 except Exception:
                                     pass
+                                vision_block = f"\n\n### 流场视觉诊断\n{sv['summary']}"
+                                if sv.get("cad_fix_prompt"):
+                                    vision_block += f"\n\n> **建议改图指导**：{sv['cad_fix_prompt']}"
+                                if sv.get("sim_coaching"):
+                                    vision_block += f"\n\n> **建议仿真指导**：{sv['sim_coaching']}"
+                                notes = f"{notes.rstrip()}{vision_block}"
+                                output["vision_diagnosis"] = sv
+                                # Trigger 2: Budgeted first-principles distillation from COMSOL visual diagnosis
+                                coaching_combined = "；".join(
+                                    x for x in (sv.get("cad_fix_prompt"), sv.get("sim_coaching"), sv.get("cross_notes")) if x
+                                )
+                                if sv.get("status") in {"revise_cad", "revise_sim", "warn"} and coaching_combined:
+                                    try:
+                                        with db() as conn:
+                                            p_row = conn.execute(
+                                                "SELECT owner FROM projects WHERE id=?",
+                                                (job["project_id"],),
+                                            ).fetchone()
+                                        if p_row and p_row["owner"]:
+                                            team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=[sv_tid],
+                                                owner=p_row["owner"],
+                                                source="comsol_vision",
+                                                context_summary=user_msg,
+                                                error_detail=sv["summary"],
+                                                fix_summary=coaching_combined,
+                                                model_config=base_cfg,
+                                            )
+                                    except Exception:
+                                        pass
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})
