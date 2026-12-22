@@ -21,7 +21,9 @@ export interface AgentRoleMeta {
 export const AGENT_ROLE_ORDER: AgentRole[] = [
   'main',
   'cad',
+  'cad_vision',
   'simulation',
+  'comsol_vision',
   'review',
   'audit',
   'analysis',
@@ -42,12 +44,26 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
     shortRunningCopy: '生成几何中',
     purpose: '根据设计要求生成或修改微流控几何参数，并校验拓扑与尺寸约束',
   },
+  cad_vision: {
+    id: 'cad_vision',
+    label: 'CAD 视觉监督',
+    runningCopy: '正在看图审查 2D 几何渲染图',
+    shortRunningCopy: '几何视觉监督中',
+    purpose: '独立审查 2D 工程渲染图（查悬空出口、孔粘连、微柱方向），需配置支持视觉的模型，纯文本模型自动跳过',
+  },
   simulation: {
     id: 'simulation',
     label: '仿真工程师',
     runningCopy: '正在匹配端口与仿真条件',
     shortRunningCopy: '配置仿真中',
     purpose: '匹配几何端口并配置层流仿真边界条件（不包含实际求解执行）',
+  },
+  comsol_vision: {
+    id: 'comsol_vision',
+    label: 'COMSOL 视觉监督',
+    runningCopy: '正在看图诊断仿真云图与流场',
+    shortRunningCopy: '流场视觉监督中',
+    purpose: '结合 CAD 视觉关注区审查速度/压力/流线云图（查壁面短路与死区），需配置视觉模型，纯文本自动跳过',
   },
   review: {
     id: 'review',

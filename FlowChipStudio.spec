@@ -49,6 +49,7 @@ hiddenimports = [
     "backend.agent_team",
     "backend.pi_runtime",
     "backend.pi_review",
+    "backend.vision_supervisor",
     "backend.logging_setup",
     "backend.llm",
     "backend.llm_client",

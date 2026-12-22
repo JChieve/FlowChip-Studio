@@ -13,8 +13,8 @@ from contextvars import copy_context
 
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
-from backend import agent, llm, pi_review
-from backend.storage import encode
+from backend import agent, llm, pi_review, vision_supervisor
+from backend.storage import db, encode
 from backend.agent_team import ROOT, Team, profile
 
 LOG = logging.getLogger("flowchip.pi")
@@ -216,7 +216,12 @@ class Round:
             raw = args.get("spec", args)
             spec = agent.DesignSpec.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
             steps = str(args.get("summary_steps") or self.text).strip()[:2000]
-            self.state.update(spec=spec.model_dump(mode="json"), spec_steps=steps)
+            preflight = vision_supervisor.run_physics_preflight(spec.model_dump(mode="json"))
+            self.state.update(
+                spec=spec.model_dump(mode="json"),
+                spec_steps=steps,
+                physics_preflight=preflight,
+            )
             self.progress("completed")
             self.parent = None if spec.intent == "new_design" else self.state["parent"]
             if spec.intent == "simulate_current":
@@ -272,6 +277,46 @@ class Round:
         issue = pi_review.check_geometry(self.state["spec"], draft["geometry"])
         if issue:
             return self.revise("cad", issue)
+        # Residual CAD Visual Supervision loop (max 2 local self-heal iterations)
+        vision_revs = int(self.state.get("cad_vision_revisions") or 0)
+        if vision_revs < 2 and not self.cancelled():
+            try:
+                from engineering.cad import preview as _cad_preview
+
+                pv = _cad_preview(design)
+                cv_cfg = self.team.models.get("cad_vision") or llm.active_config.get()
+                cv = vision_supervisor.run_cad_vision_supervision(
+                    user_request=self.state.get("message", ""),
+                    spec=self.state["spec"],
+                    draft_design=draft,
+                    preview_data=pv,
+                    model_config=cv_cfg,
+                )
+                if not cv.get("skipped"):
+                    cv_task_id = self.team.start("cad_vision", [])
+                    if cv["status"] == "revise_cad" and cv.get("issue"):
+                        self.state["cad_vision_revisions"] = vision_revs + 1
+                        self.team.progress(cv_task_id, "cad_vision", "rework", vision_revs + 1)
+                        self.team.tell("cad_vision", "cad", cv["issue"])
+                        return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}")
+                    if cv["status"] == "revise_main" and cv.get("issue"):
+                        self.team.progress(cv_task_id, "cad_vision", "needs_input", vision_revs + 1)
+                        self.team.tell("cad_vision", "main", cv["issue"])
+                        return self.revise("user", f"【CAD 视觉监督提醒】{cv['issue']}")
+                    self.team.progress(cv_task_id, "cad_vision", "completed", vision_revs + 1)
+                    if cv.get("watch_notes"):
+                        self.state["cad_vision_notes"] = cv["watch_notes"]
+                        self.team.tell("cad_vision", "comsol_vision", cv["watch_notes"])
+                        try:
+                            with db(write=True) as conn:
+                                conn.execute(
+                                    "UPDATE runs SET checkpoint_state=? WHERE id=?",
+                                    (encode({"cad_vision_notes": cv["watch_notes"]}), self.team.run_id),
+                                )
+                        except Exception:
+                            pass
+            except Exception as cv_exc:
+                LOG.warning("Residual cad_vision step skipped: %s", cv_exc)
         if self.state["spec"]["request_simulation"]:
             return self.start_simulation()
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})

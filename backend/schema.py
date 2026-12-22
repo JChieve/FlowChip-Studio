@@ -676,7 +676,7 @@ class ProjectInput(Strict):
     name: str = Field(min_length=1, max_length=120)
 
 
-AgentRole = Literal["main", "cad", "simulation", "review", "audit", "analysis"]
+AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "audit", "analysis"]
 
 
 class RunInput(Strict):

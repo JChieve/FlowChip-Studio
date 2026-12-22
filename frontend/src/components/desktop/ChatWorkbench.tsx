@@ -607,10 +607,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         {designToParamRows(cardDesign).map((row) => (
                           <div
                             key={row.label}
-                            className="flex items-center justify-between gap-3 py-1.5 text-[12px]"
+                            className="flex items-start justify-between gap-3 py-1.5 text-[12px]"
                           >
-                            <span className="text-[var(--text-2)]">{row.label}</span>
-                            <span className="mono text-right text-[var(--text)]">{row.value}</span>
+                            <span className="shrink-0 whitespace-nowrap text-[var(--text-2)]">{row.label}</span>
+                            <span className="mono text-right break-words text-[var(--text)]">{row.value}</span>
                           </div>
                         ))}
                       </div>

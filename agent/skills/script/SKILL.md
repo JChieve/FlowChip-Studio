@@ -1,6 +1,6 @@
 ---
 roles: [cad]
-keywords: [tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array]
+keywords: [um, chip, 芯片, 通道, 设计, tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array]
 ---
 
 ### Code-as-CAD Skill (`propose_cad_script` + `MicrofluidicsKernel`)

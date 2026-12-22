@@ -119,7 +119,7 @@ def lint_shapes(
             pt = Point(float(center[0]), float(center[1]))
             if polys:
                 min_dist = min(poly.distance(pt) for poly in polys)
-                if min_dist > 50.0:
+                if min_dist > 5.0:
                     errors.append(
                         LintIssue(
                             "error",

@@ -281,10 +281,13 @@ export function designToParamRows(design: Design): ParamRow[] {
       rows.push({ label: '圆角半径', value: `${g.fillet_radius_um} μm`, source: '几何' });
     }
     const code = g.script_code || '';
-    const inletCount = (code.match(/mark_inlet\s*\(/g) || []).length;
-    const outletCount = (code.match(/mark_outlet\s*\(/g) || []).length;
-    if (inletCount > 0 || outletCount > 0) {
-      rows.push({ label: '端口配置', value: `${inletCount} 进 ${outletCount} 出`, source: '端口' });
+    const hasLoop = /\bfor\s+/.test(code);
+    if (!hasLoop) {
+      const inletCount = (code.match(/mark_inlet\s*\(/g) || []).length;
+      const outletCount = (code.match(/mark_outlet\s*\(/g) || []).length;
+      if (inletCount > 0 || outletCount > 0) {
+        rows.push({ label: '端口配置', value: `${inletCount} 进 ${outletCount} 出`, source: '端口' });
+      }
     }
   } else {
     rows.push({

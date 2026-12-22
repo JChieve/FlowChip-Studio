@@ -415,7 +415,7 @@ export interface ActiveModelSummary {
 
 export type AgentMode = 'subagents' | 'team';
 
-export type AgentRole = 'main' | 'cad' | 'simulation' | 'review' | 'audit' | 'analysis';
+export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'audit' | 'analysis';
 
 export type AgentModels = Partial<Record<AgentRole, string>>;
 

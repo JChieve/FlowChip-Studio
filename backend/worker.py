@@ -16,8 +16,9 @@ from filelock import FileLock
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend import agent, pi_runtime
+from backend import agent, pi_runtime, vision_supervisor
 from backend import llm
+from backend.agent_team import Team
 from backend.logging_setup import job_log_context, setup_logging, tail_text
 from backend.schema import Design
 from backend.storage import db, encode, event, init, now, root, set_run, uid
@@ -485,14 +486,59 @@ def process_job(job):
                         items += inspect_artifacts(directory, {opt_name: opt_mime})
                 output.update(simulation_status="succeeded", result=result)
                 try:
+                    base_cfg = run_model_config(run_id)
                     with llm.use_config(
-                        run_model_config(run_id),
+                        base_cfg,
                         run_id,
                         project_id=job["project_id"],
                         run_id=run_id,
                     ):
+                        # Read cad_vision handoff notes from the shared blackboard (runs.checkpoint_state)
+                        cad_vision_notes = ""
+                        user_msg = ""
+                        with db() as conn:
+                            r_row = conn.execute(
+                                "SELECT message, checkpoint_state FROM runs WHERE id=?",
+                                (run_id,),
+                            ).fetchone()
+                            if r_row:
+                                user_msg = r_row["message"] or ""
+                                if r_row["checkpoint_state"]:
+                                    try:
+                                        ck = json.loads(r_row["checkpoint_state"])
+                                        cad_vision_notes = str(ck.get("cad_vision_notes") or "")
+                                    except Exception:
+                                        pass
+                        team = Team(run_id)
+                        sim_v_cfg = team.models.get("comsol_vision") or base_cfg
+                        sim_imgs = [
+                            directory / name
+                            for name in ("velocity.png", "streamlines.png", "pressure.png")
+                            if (directory / name).is_file()
+                        ]
+                        sv = vision_supervisor.run_comsol_vision_supervision(
+                            user_request=user_msg,
+                            design=parameters or {},
+                            metrics=result.get("metrics") or {},
+                            image_paths=sim_imgs,
+                            cad_vision_notes=cad_vision_notes,
+                            model_config=sim_v_cfg,
+                        )
                         notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
                                                    lambda: _is_cancelled(run_id, job_id))
+                        if not sv.get("skipped") and sv.get("summary"):
+                            try:
+                                sv_tid = team.start("comsol_vision", [])
+                                team.progress(sv_tid, "comsol_vision", "completed", 1)
+                                if sv.get("cross_notes"):
+                                    team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
+                            except Exception:
+                                pass
+                            vision_block = f"\n\n### COMSOL 视觉监督诊断\n{sv['summary']}"
+                            if sv.get("cad_fix_prompt"):
+                                vision_block += f"\n\n> **建议改图指令**：{sv['cad_fix_prompt']}"
+                            notes = f"{notes.rstrip()}{vision_block}"
+                            output["vision_diagnosis"] = sv
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})
