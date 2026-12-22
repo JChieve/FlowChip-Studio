@@ -65,10 +65,14 @@ def lint_shapes(
         return LintReport(ok=False, errors=errors, warnings=warnings, summary={"shape_count": 0})
 
     polys: list[Polygon] = []
+    fluid_by_layer: dict[str, list[Polygon]] = {}
+    vias: list[tuple[Polygon, dict[str, Any]]] = []
     total_holes = 0
     for idx, sh in enumerate(shapes):
         ext = sh.get("exterior") or []
         holes = sh.get("holes") or []
+        kind = str(sh.get("kind") or "fluid").lower()
+        layer_name = str(sh.get("layer") or "main")
         total_holes += len(holes)
         if len(ext) < 3:
             errors.append(LintIssue("error", "DEGENERATE_POLYGON", f"Shape #{idx} has fewer than 3 exterior vertices."))
@@ -76,20 +80,56 @@ def lint_shapes(
         poly = Polygon(ext, holes)
         if not poly.is_valid:
             errors.append(LintIssue("error", "INVALID_POLYGON", f"Shape #{idx} is self-intersecting or invalid."))
-        elif poly.area < min_area_um2:
+        elif kind == "fluid" and poly.area < min_area_um2:
             errors.append(LintIssue("error", "TINY_DOMAIN", f"Shape #{idx} area ({poly.area:.1f} um^2) is too small."))
-        polys.append(poly)
+        if kind == "fluid":
+            polys.append(poly)
+            fluid_by_layer.setdefault(layer_name, []).append(poly)
+        elif kind == "via":
+            vias.append((poly, sh))
 
-    if len(polys) > 1 and not allow_multi_region:
-        areas = [round(p.area, 1) for p in polys]
-        errors.append(
-            LintIssue(
-                "error",
-                "DISCONNECTED_REGIONS",
-                f"Fluid domain split into {len(polys)} disconnected regions (areas um^2: {areas[:5]}). "
-                "Ensure every well, chamber, and branch is connected into one continuous fluid path.",
+    is_multilayer = len(fluid_by_layer) > 1 or any(sh.get("layer") not in (None, "main") for sh in shapes)
+    if not allow_multi_region:
+        if is_multilayer:
+            for lname, lpolys in fluid_by_layer.items():
+                if len(lpolys) > 1:
+                    areas = [round(p.area, 1) for p in lpolys]
+                    errors.append(
+                        LintIssue(
+                            "error",
+                            "DISCONNECTED_REGIONS",
+                            f"Layer '{lname}' split into {len(lpolys)} disconnected fluid regions (areas um^2: {areas[:5]}). "
+                            "Ensure all channels and wells on the same layer are connected.",
+                            element_id=lname,
+                        )
+                    )
+        elif len(polys) > 1:
+            areas = [round(p.area, 1) for p in polys]
+            errors.append(
+                LintIssue(
+                    "error",
+                    "DISCONNECTED_REGIONS",
+                    f"Fluid domain split into {len(polys)} disconnected regions (areas um^2: {areas[:5]}). "
+                    "Ensure every well, chamber, and branch is connected into one continuous fluid path.",
+                )
             )
-        )
+
+    # Cross-layer via alignment check
+    for idx, (vpoly, sh) in enumerate(vias):
+        vpt = vpoly.centroid
+        for end_key in ("from_layer", "to_layer"):
+            target_layer = str(sh.get(end_key) or "")
+            target_polys = fluid_by_layer.get(target_layer) or []
+            if target_polys and min(p.distance(vpt) for p in target_polys) > 5.0:
+                errors.append(
+                    LintIssue(
+                        "error",
+                        "MISALIGNED_VIA",
+                        f"Via #{idx + 1} at ({vpt.x:.1f}, {vpt.y:.1f}) does not overlap fluid layer '{target_layer}'. "
+                        "Place the via inside the XY overlap region of both connected layers.",
+                        element_id=target_layer,
+                    )
+                )
 
     # Port checks
     port_names = [str(p.get("name") or "").strip() for p in ports]
@@ -117,8 +157,10 @@ def lint_shapes(
 
             center = p.get("center_um") or [0.0, 0.0, 0.0]
             pt = Point(float(center[0]), float(center[1]))
-            if polys:
-                min_dist = min(poly.distance(pt) for poly in polys)
+            p_layer = str(p.get("layer") or "")
+            check_polys = fluid_by_layer.get(p_layer) if (p_layer and p_layer in fluid_by_layer) else polys
+            if check_polys:
+                min_dist = min(poly.distance(pt) for poly in check_polys)
                 if min_dist > 5.0:
                     errors.append(
                         LintIssue(
@@ -128,21 +170,24 @@ def lint_shapes(
                             element_id=name,
                         )
                     )
-        # Ensure distinct circular port wells do not overlap or merge into a figure-8
+        # Ensure distinct circular port wells on the SAME layer do not overlap or merge into a figure-8
         well_ports = [
             (
                 str(p.get("name") or "").strip(),
                 float((p.get("center_um") or [0.0, 0.0])[0]),
                 float((p.get("center_um") or [0.0, 0.0])[1]),
                 float(p.get("diameter_um") or 0.0) / 2.0,
+                str(p.get("layer") or "main"),
             )
             for p in ports
             if float(p.get("diameter_um") or 0.0) > 0.0
         ]
         for i in range(len(well_ports)):
-            n1, x1, y1, r1 = well_ports[i]
+            n1, x1, y1, r1, l1 = well_ports[i]
             for j in range(i + 1, len(well_ports)):
-                n2, x2, y2, r2 = well_ports[j]
+                n2, x2, y2, r2, l2 = well_ports[j]
+                if l1 != l2:
+                    continue
                 dist = math.hypot(x2 - x1, y2 - y1)
                 clearance = dist - (r1 + r2)
                 if clearance < 50.0:
@@ -150,7 +195,7 @@ def lint_shapes(
                         LintIssue(
                             "error",
                             "OVERLAPPING_PORTS",
-                            f"Ports '{n1}' and '{n2}' overlap or are too close (center distance {dist:.1f} um, "
+                            f"Ports '{n1}' and '{n2}' on layer '{l1}' overlap or are too close (center distance {dist:.1f} um, "
                             f"combined radii {r1 + r2:.1f} um, clearance {clearance:.1f} um < 50.0 um). "
                             "Spread their Y/X coordinates apart or reduce well diameter.",
                             element_id=f"{n1},{n2}",

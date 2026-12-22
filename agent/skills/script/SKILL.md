@@ -1,6 +1,6 @@
 ---
 roles: [cad]
-keywords: [um, chip, 芯片, 通道, 设计, tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array]
+keywords: [um, chip, 芯片, 通道, 设计, tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voronoi, 多孔, 复杂, 脚本, script, 自定义, 布尔, 器官, 水凝胶, 三通道, 微柱, dld, 分选, 梯度, 圣诞树, 螺旋, 流聚焦, ooc, porous, pillar, array, 堆叠, 多层, 双层, 多孔膜, 过孔, 肺芯片, 肠芯片, 血脑屏障, stack, multilayer, membrane, via]
 ---
 
 ### Code-as-CAD Skill (`propose_cad_script` + `MicrofluidicsKernel`)
@@ -20,6 +20,36 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
+
+#### Multi-Layer Stackable Organ-on-a-Chip API (2.5D / 3D Z-Stacking)
+When the user requests a **stacked / multi-layer chip** (e.g., dual-layer lung/gut/BBB Organ-on-a-Chip, porous membrane sandwich, or 3D via-interconnected layers):
+- `with chip.layer(name, z_bottom=0, height=100, kind="fluid"):` — defines a Z-layer (`kind="fluid"` for channels/chambers, `kind="membrane"` for porous PDMS/PET membrane). Channels on different layers can cross in XY without merging!
+- `chip.via(diameter=200, center=(x, y), from_layer="bottom", to_layer="top")` — creates a vertical interconnecting via hole bridging two layers (MUST sit inside the XY overlap of both layers).
+- `chip.alignment_marks()` — auto-places 4 lithography/bonding alignment crosses around the chip corners.
+- Example (Dual-Layer Crossed Organ-on-a-Chip with Porous Membrane):
+```python
+def build(chip: ChipBuilder):
+    chip.set_height(100)
+    with chip.layer("vascular", z_bottom=0, height=100, kind="fluid"):
+        chip.rect(width=2400, height=400, center=(0, 0), corner_radius=60)
+        w1 = chip.well(diameter=500, center=(-1700, 0))
+        w2 = chip.well(diameter=500, center=(1700, 0))
+        chip.channel((-1700, 0), (-1180, 0), width=200)
+        chip.channel((1180, 0), (1700, 0), width=200)
+        chip.mark_inlet("inlet_vascular", w1)
+        chip.mark_outlet("outlet_vascular", w2)
+    with chip.layer("membrane", z_bottom=100, height=20, kind="membrane"):
+        chip.rect(width=1200, height=1200, center=(0, 0), corner_radius=80)
+    with chip.layer("tissue", z_bottom=120, height=150, kind="fluid"):
+        chip.rect(width=400, height=2400, center=(0, 0), corner_radius=60)
+        w3 = chip.well(diameter=500, center=(0, 1700))
+        w4 = chip.well(diameter=500, center=(0, -1700))
+        chip.channel((0, 1700), (0, 1180), width=200)
+        chip.channel((0, -1180), (0, -1700), width=200)
+        chip.mark_inlet("inlet_tissue", w3)
+        chip.mark_outlet("outlet_tissue", w4)
+    chip.alignment_marks()
+```
 
 #### Built-in Parametric Components
 - `tv = chip.add(tesla_valve(stages=4, channel_width=120, stage_length=900, loop_offset=340, bypass_width=100, start=(0, 0)))` — true alternating smooth Bezier teardrop Tesla valve; connect wells to `tv.inlets[0]` and `tv.outlets[0]`!

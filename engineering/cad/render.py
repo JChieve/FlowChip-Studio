@@ -119,6 +119,20 @@ def render_preview_png_bytes(
     ports = preview_data.get("ports") or []
 
     polys: list[Polygon] = []
+    layered_polys: list[tuple[Polygon, tuple[int, int, int], float]] = []
+
+    def _hex_to_rgb(hex_color: str | None, default_rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+        if not hex_color or not isinstance(hex_color, str):
+            return default_rgb
+        s = hex_color.strip().lstrip("#")
+        if len(s) == 6:
+            try:
+                return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+            except ValueError:
+                pass
+        return default_rgb
+
+    has_multilayer = any(sh.get("layer") not in (None, "main") for sh in shapes)
     for sh in shapes:
         ext = sh.get("exterior") or []
         holes = sh.get("holes") or []
@@ -128,6 +142,10 @@ def render_preview_png_bytes(
                 p = p.buffer(0)
             if not p.is_empty:
                 polys.append(p)
+                kind = str(sh.get("kind") or "fluid").lower()
+                rgb = _hex_to_rgb(sh.get("color"), (59, 130, 246))
+                alpha = 0.35 if kind == "membrane" else (0.90 if kind == "via" else (0.65 if has_multilayer else 1.0))
+                layered_polys.append((p, rgb, alpha))
 
     img = np.full((height, width, 3), (248, 250, 252), dtype=np.uint8)
     # Subtle engineering grid
@@ -139,7 +157,6 @@ def render_preview_png_bytes(
         return _encode_png(img)
 
     domain = unary_union(polys)
-    shapely.prepare(domain)
     minx, miny, maxx, maxy = domain.bounds
     span_x = max(maxx - minx, 1.0)
     span_y = max(maxy - miny, 1.0)
@@ -159,16 +176,27 @@ def render_preview_png_bytes(
     xs = (np.arange(width, dtype=np.float64) - cx_px) / scale + cx_world
     ys = (cy_px - np.arange(height, dtype=np.float64)) / scale + cy_world
     gx, gy = np.meshgrid(xs, ys)
-    mask = shapely.contains_xy(domain, gx, gy)
 
-    # Fluid fill: vivid blueprint blue
-    img[mask] = (59, 130, 246)
-
-    # Crisp 1px boundary outline via 4-neighbor edge detection
-    edge = np.zeros_like(mask)
-    edge[1:, :] |= mask[1:, :] ^ mask[:-1, :]
-    edge[:, 1:] |= mask[:, 1:] ^ mask[:, :-1]
-    img[edge] = (15, 23, 42)
+    if has_multilayer:
+        for poly, rgb, alpha in layered_polys:
+            shapely.prepare(poly)
+            lmask = shapely.contains_xy(poly, gx, gy)
+            if not np.any(lmask):
+                continue
+            col = np.array(rgb, dtype=np.float64)
+            img[lmask] = np.clip(img[lmask].astype(np.float64) * (1.0 - alpha) + col * alpha, 0, 255).astype(np.uint8)
+            edge = np.zeros_like(lmask)
+            edge[1:, :] |= lmask[1:, :] ^ lmask[:-1, :]
+            edge[:, 1:] |= lmask[:, 1:] ^ lmask[:, :-1]
+            img[edge] = (15, 23, 42)
+    else:
+        shapely.prepare(domain)
+        mask = shapely.contains_xy(domain, gx, gy)
+        img[mask] = (59, 130, 246)
+        edge = np.zeros_like(mask)
+        edge[1:, :] |= mask[1:, :] ^ mask[:-1, :]
+        edge[:, 1:] |= mask[:, 1:] ^ mask[:, :-1]
+        img[edge] = (15, 23, 42)
 
     # Draw port markers & labels
     for p in ports:

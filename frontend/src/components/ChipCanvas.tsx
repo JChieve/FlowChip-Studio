@@ -177,6 +177,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [zoom, setZoom] = useState<number>(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
+  const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
   const measuredWidthsRef = useRef<Record<string, number>>({});
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
@@ -389,8 +390,19 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       const exterior = shape.exterior.map(([x, y]) => mapPt(x, y));
       const holes = shape.holes.map((ring) => ring.map(([x, y]) => mapPt(x, y)));
       const d = [ringToPathD(exterior), ...holes.map(ringToPathD)].filter(Boolean).join(' ');
-      return { exterior, holes, d };
+      return {
+        exterior,
+        holes,
+        d,
+        layer: shape.layer || 'main',
+        kind: shape.kind || 'fluid',
+        color: shape.color || null,
+      };
     });
+    const isMultiLayer = mappedShapes.some((s) => s.layer !== 'main');
+    const visibleMappedShapes = isMultiLayer
+      ? mappedShapes.filter((s) => !hiddenLayers[s.layer])
+      : mappedShapes;
 
     const dimParts: string[] = [];
     if (serverShapes.length > 1) {
@@ -666,59 +678,91 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         )}
 
         <g style={{ pointerEvents: 'none' }}>
-          {schematicPorts.map(({ port, px, py, r }) => (
-            <circle
-              key={`bg-${port.name}`}
-              cx={px}
-              cy={py}
-              r={r}
-              fill="var(--surface-2)"
-              stroke="none"
-            />
-          ))}
-          {mappedShapes.map(({ d }, idx) => (
-            <path
-              key={`bg-poly-${idx}`}
-              d={d}
-              fillRule="evenodd"
-              fill="var(--surface-2)"
-              stroke="none"
-            />
-          ))}
-          {hasSchematicPorts ? (
-            <rect
-              x="0"
-              y="0"
-              width="600"
-              height="380"
-              fill="var(--channel-fill)"
-              stroke="none"
-              mask={`url(#${fillMaskId})`}
-            />
+          {isMultiLayer ? (
+            visibleMappedShapes.map(({ d, kind, color }, idx) => {
+              const fillCol = color || 'var(--channel-stroke)';
+              const fillOp =
+                kind === 'membrane' ? 0.16 : kind === 'via' ? 0.55 : kind === 'alignment' ? 0.3 : 0.22;
+              return (
+                <path
+                  key={`ml-fill-${idx}`}
+                  d={d}
+                  fillRule="evenodd"
+                  fill={fillCol}
+                  fillOpacity={fillOp}
+                  stroke="none"
+                />
+              );
+            })
           ) : (
-            mappedShapes.map(({ d }, idx) => (
-              <path
-                key={`fill-poly-${idx}`}
-                d={d}
-                fillRule="evenodd"
-                fill="var(--channel-fill)"
-                stroke="none"
-              />
-            ))
+            <>
+              {schematicPorts.map(({ port, px, py, r }) => (
+                <circle
+                  key={`bg-${port.name}`}
+                  cx={px}
+                  cy={py}
+                  r={r}
+                  fill="var(--surface-2)"
+                  stroke="none"
+                />
+              ))}
+              {mappedShapes.map(({ d }, idx) => (
+                <path
+                  key={`bg-poly-${idx}`}
+                  d={d}
+                  fillRule="evenodd"
+                  fill="var(--surface-2)"
+                  stroke="none"
+                />
+              ))}
+              {hasSchematicPorts ? (
+                <rect
+                  x="0"
+                  y="0"
+                  width="600"
+                  height="380"
+                  fill="var(--channel-fill)"
+                  stroke="none"
+                  mask={`url(#${fillMaskId})`}
+                />
+              ) : (
+                mappedShapes.map(({ d }, idx) => (
+                  <path
+                    key={`fill-poly-${idx}`}
+                    d={d}
+                    fillRule="evenodd"
+                    fill="var(--channel-fill)"
+                    stroke="none"
+                  />
+                ))
+              )}
+            </>
           )}
         </g>
 
-        {mappedShapes.map(({ d }, idx) => (
-          <path
-            key={`stroke-poly-${idx}`}
-            d={d}
-            fill="none"
-            stroke="var(--channel-stroke)"
-            strokeWidth={strokeW}
-            vectorEffect="non-scaling-stroke"
-            mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
-          />
-        ))}
+        {isMultiLayer
+          ? visibleMappedShapes.map(({ d, kind, color }, idx) => (
+              <path
+                key={`ml-stroke-${idx}`}
+                d={d}
+                fill="none"
+                stroke={color || 'var(--channel-stroke)'}
+                strokeWidth={kind === 'via' ? 1.8 : strokeW}
+                strokeDasharray={kind === 'membrane' ? '4 2.5' : undefined}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))
+          : mappedShapes.map(({ d }, idx) => (
+              <path
+                key={`stroke-poly-${idx}`}
+                d={d}
+                fill="none"
+                stroke="var(--channel-stroke)"
+                strokeWidth={strokeW}
+                vectorEffect="non-scaling-stroke"
+                mask={hasSchematicPorts ? `url(#${polyStrokeMaskId})` : undefined}
+              />
+            ))}
         {schematicPorts.map(({ port, px, py, r }) => (
           <circle
             key={`ring-${port.name}`}
@@ -1019,6 +1063,52 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             </span>
             <span className="badge mono">H = {h} μm</span>
             <span className="badge mono">{design.chip_type}</span>
+            {(() => {
+              const rawShapes = previewData?.shapes || [];
+              const layerMap = new Map<string, { color: string; kind: string }>();
+              for (const s of rawShapes) {
+                const ln = s.layer || 'main';
+                if (ln !== 'main' && !layerMap.has(ln)) {
+                  layerMap.set(ln, { color: s.color || '#3b82f6', kind: s.kind || 'fluid' });
+                }
+              }
+              if (layerMap.size === 0) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-1" style={{ marginLeft: 4 }}>
+                  {Array.from(layerMap.entries()).map(([lname, meta]) => {
+                    const isHidden = Boolean(hiddenLayers[lname]);
+                    return (
+                      <button
+                        key={lname}
+                        type="button"
+                        onClick={() => setHiddenLayers((prev) => ({ ...prev, [lname]: !prev[lname] }))}
+                        title={isHidden ? `点击显示图层 ${lname}` : `点击隐藏图层 ${lname}`}
+                        className="badge mono"
+                        style={{
+                          cursor: 'pointer',
+                          opacity: isHidden ? 0.42 : 1,
+                          borderColor: isHidden ? 'var(--border)' : meta.color,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: meta.color,
+                            display: 'inline-block',
+                          }}
+                        />
+                        <span>{lname}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </>
         ) : (
           <>

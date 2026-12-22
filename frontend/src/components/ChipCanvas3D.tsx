@@ -46,6 +46,11 @@ function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[
         holes: Array.isArray(s.holes)
           ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
           : [],
+        layer: s.layer,
+        z_bottom: s.z_bottom,
+        z_top: s.z_top,
+        kind: s.kind,
+        color: s.color,
       }));
   }
   if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
@@ -203,15 +208,19 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       const normW = spanX * scale;
       const normD = spanY * scale;
 
-      const chHeight = Math.max(0.05, hUm * scale * zScale);
+      const hasMultiLayer = serverShapes.some((s) => s.layer && s.layer !== 'main');
+      const maxZTopUm = serverShapes.reduce(
+        (acc, s) => Math.max(acc, typeof s.z_top === 'number' ? s.z_top : hUm),
+        hUm
+      );
+      const chHeight = Math.max(0.05, maxZTopUm * scale * zScale);
       const glassBaseH = 0.14;
-      const pdmsTopH = Math.max(0.45, chHeight * 1.9 + 0.25);
+      const pdmsTopH = Math.max(0.45, chHeight * 1.55 + 0.25);
 
       const chipGroup = new THREE.Group();
       scene.add(chipGroup);
 
-      // 1. Extruded Microchannel Fluid Bodies (with interior holes / pillars / closed loops)
-      const channelShapes: THREE.Shape[] = serverShapes.map((s) => {
+      const buildThreeShape = (s: PreviewShape): THREE.Shape => {
         const shape = new THREE.Shape();
         s.exterior.forEach(([x, y], idx) => {
           const sx = (x - cx) * scale;
@@ -233,49 +242,109 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
           shape.holes.push(holePath);
         }
         return shape;
-      });
+      };
 
-      const enableBevel = !isBlocks && serverShapes.length === 1 && totalHoles === 0;
-      const chGeom = new THREE.ExtrudeGeometry(channelShapes, {
-        depth: chHeight,
-        bevelEnabled: enableBevel,
-        bevelThickness: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
-        bevelSize: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
-        bevelSegments: enableBevel ? 2 : 0,
-      });
-      chGeom.rotateX(-Math.PI / 2);
-      geometries.push(chGeom);
+      // 1. Extruded Microchannel Fluid Bodies (single-layer or true Z-stacked multi-layer)
+      if (hasMultiLayer) {
+        for (const s of serverShapes) {
+          const zbUm = typeof s.z_bottom === 'number' ? s.z_bottom : 0;
+          const ztUm = typeof s.z_top === 'number' ? s.z_top : zbUm + hUm;
+          const layerDepth = Math.max(0.015, (ztUm - zbUm) * scale * zScale);
+          const layerY = glassBaseH + zbUm * scale * zScale;
+          const threeShape = buildThreeShape(s);
+          const lGeom = new THREE.ExtrudeGeometry(threeShape, {
+            depth: layerDepth,
+            bevelEnabled: false,
+          });
+          lGeom.rotateX(-Math.PI / 2);
+          geometries.push(lGeom);
 
-      const chMat = new THREE.MeshPhysicalMaterial({
-        color: 0x0ea5e9,
-        emissive: 0x0284c7,
-        emissiveIntensity: 0.42,
-        roughness: 0.12,
-        metalness: 0.05,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
-        transparent: true,
-        opacity: wireframe ? 0.3 : 0.9,
-        wireframe,
-      });
-      materials.push(chMat);
+          const col = new THREE.Color(s.color || '#0ea5e9');
+          const kind = s.kind || 'fluid';
+          const opacity = wireframe
+            ? 0.3
+            : kind === 'membrane'
+            ? 0.38
+            : kind === 'alignment'
+            ? 0.45
+            : kind === 'via'
+            ? 0.95
+            : 0.86;
+          const lMat = new THREE.MeshPhysicalMaterial({
+            color: col,
+            emissive: col.clone().multiplyScalar(0.35),
+            emissiveIntensity: 0.45,
+            roughness: kind === 'membrane' ? 0.35 : 0.14,
+            metalness: 0.05,
+            clearcoat: kind === 'membrane' ? 0.2 : 0.9,
+            transparent: true,
+            opacity,
+            wireframe,
+            depthWrite: kind !== 'membrane',
+          });
+          materials.push(lMat);
 
-      const chMesh = new THREE.Mesh(chGeom, chMat);
-      chMesh.position.y = glassBaseH;
-      chipGroup.add(chMesh);
+          const lMesh = new THREE.Mesh(lGeom, lMat);
+          lMesh.position.y = layerY;
+          chipGroup.add(lMesh);
 
-      const edgeAngle = totalHoles > 20 ? 32 : 18;
-      const chEdgesGeom = new THREE.EdgesGeometry(chGeom, edgeAngle);
-      geometries.push(chEdgesGeom);
-      const chEdgesMat = new THREE.LineBasicMaterial({
-        color: 0x7dd3fc,
-        transparent: true,
-        opacity: totalHoles > 40 ? 0.55 : 0.78,
-      });
-      materials.push(chEdgesMat);
-      const chEdges = new THREE.LineSegments(chEdgesGeom, chEdgesMat);
-      chEdges.position.y = glassBaseH;
-      chipGroup.add(chEdges);
+          const lEdgesGeom = new THREE.EdgesGeometry(lGeom, 24);
+          geometries.push(lEdgesGeom);
+          const lEdgesMat = new THREE.LineBasicMaterial({
+            color: col.clone().lerp(new THREE.Color(0xffffff), 0.45),
+            transparent: true,
+            opacity: kind === 'membrane' ? 0.55 : 0.75,
+          });
+          materials.push(lEdgesMat);
+          const lEdges = new THREE.LineSegments(lEdgesGeom, lEdgesMat);
+          lEdges.position.y = layerY;
+          chipGroup.add(lEdges);
+        }
+      } else {
+        const channelShapes: THREE.Shape[] = serverShapes.map(buildThreeShape);
+
+        const enableBevel = !isBlocks && serverShapes.length === 1 && totalHoles === 0;
+        const chGeom = new THREE.ExtrudeGeometry(channelShapes, {
+          depth: chHeight,
+          bevelEnabled: enableBevel,
+          bevelThickness: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
+          bevelSize: enableBevel ? Math.min(0.012, chHeight * 0.08) : 0,
+          bevelSegments: enableBevel ? 2 : 0,
+        });
+        chGeom.rotateX(-Math.PI / 2);
+        geometries.push(chGeom);
+
+        const chMat = new THREE.MeshPhysicalMaterial({
+          color: 0x0ea5e9,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.42,
+          roughness: 0.12,
+          metalness: 0.05,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.08,
+          transparent: true,
+          opacity: wireframe ? 0.3 : 0.9,
+          wireframe,
+        });
+        materials.push(chMat);
+
+        const chMesh = new THREE.Mesh(chGeom, chMat);
+        chMesh.position.y = glassBaseH;
+        chipGroup.add(chMesh);
+
+        const edgeAngle = totalHoles > 20 ? 32 : 18;
+        const chEdgesGeom = new THREE.EdgesGeometry(chGeom, edgeAngle);
+        geometries.push(chEdgesGeom);
+        const chEdgesMat = new THREE.LineBasicMaterial({
+          color: 0x7dd3fc,
+          transparent: true,
+          opacity: totalHoles > 40 ? 0.55 : 0.78,
+        });
+        materials.push(chEdgesMat);
+        const chEdges = new THREE.LineSegments(chEdgesGeom, chEdgesMat);
+        chEdges.position.y = glassBaseH;
+        chipGroup.add(chEdges);
+      }
 
       // 2. Transparent Glass Slide + PDMS Chip Block
       if (showPdms) {
