@@ -128,7 +128,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
       }
       return;
     }
-    let task = start.task || await open("initial");
+    let task = start.task || await open(start.resume ? "cad" : "main");
     let revisions=0, prior="", corrected=false, rework=false;
     for(let n=0;task;n++) {
       if (n>=10) throw Error("INVALID_MODEL_OUTPUT");

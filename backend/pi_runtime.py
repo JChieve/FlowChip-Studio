@@ -74,7 +74,7 @@ class Round:
         self._owner_cache = str(owner or "")
         return self._owner_cache or None
 
-    def start(self):
+    def restore(self):
         parent = self.state["parent"]
         saved = load_checkpoint(self.team.run_id) if self.checkpoints else None
         if saved:
@@ -82,7 +82,13 @@ class Round:
             self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"],
                               cad_vision_notes=saved.get("cad_vision_notes", ""))
             self.parent = None if saved["spec"]["intent"] == "new_design" else parent
-            return self.start_cad()
+        return bool(saved)
+
+    def start(self):
+        return self.start_cad() if self.restore() else self.main_task()
+
+    def main_task(self):
+        parent = self.state["parent"]
         if parent is not None and len(encode(parent)) > agent._PARENT_SUMMARY_THRESHOLD:
             parent = agent._summarize_parent_design(parent)
         return self.task("main", {

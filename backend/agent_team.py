@@ -113,8 +113,11 @@ class Team:
             counters = json.loads(prior[0])
             self.budget.calls = counters.get("steps", 0)
             self.budget.used = counters.get("used", 0)
-        self.remaining = max(0, self.budget.steps - self.budget.calls)
-        self.lock = Lock()
+
+    @property
+    def remaining(self):
+        with self.budget.lock:
+            return max(0, self.budget.steps - self.budget.calls)
 
     def auxiliary(self, role, operation, *, parents=(), **kwargs):
         """Run optional specialist work under the same quota, with traceable outcomes."""
@@ -165,11 +168,8 @@ class Team:
         return task, result
 
     def reserve(self):
-        with self.lock:
-            if not self.remaining:
-                return False
-            self.remaining -= 1
-            return True
+        # Advisory only. Budget.invoke atomically reserves both steps and tokens.
+        return self.remaining > 0
 
     @contextmanager
     def model(self, role):

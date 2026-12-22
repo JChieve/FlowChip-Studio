@@ -531,7 +531,7 @@ def process_job(job):
                             from backend.pi_bridge import postprocess
                             notes = postprocess(team, lambda: _is_cancelled(run_id, job_id), output,
                                                 user_msg, parameters, result["metrics"], sim_imgs,
-                                                cad_vision_notes, sim_v_cfg, base_cfg)
+                                                cad_vision_notes, sim_v_cfg)
                         else:
                             sv_tid, sv = team.auxiliary("comsol_vision", vision_supervisor.run_comsol_vision_supervision,
                                 user_request=user_msg,
@@ -669,7 +669,8 @@ def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id
         while proc.poll() is None:
             if _is_cancelled(run_id, job_id):
                 LOG.info("Terminating cancelled task %s=%s (pid=%s)", flag, resource_id, proc.pid)
-                proc.terminate()
+                from engineering.comsol.solver import _terminate_process_tree
+                _terminate_process_tree(proc)
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:

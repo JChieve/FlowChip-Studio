@@ -53,3 +53,39 @@ def test_round_and_job_trace(client, monkeypatch, engine):
         assert recorded == ["comsol_vision"]
         assert worker.Team(rid).budget.used == 25
         assert "validated" in conn.execute("SELECT output FROM jobs WHERE run_id=?", (rid,)).fetchone()[0]
+
+
+def test_recover_once_without_replaying_jobs(client):
+    create(client)
+    rid = send(client, f"/api/projects/{project(client)}/agent-runs", {"message": "fixture"})["id"]
+    assert worker._claim_next_run()["id"] == rid
+    approved = approve(client, send(client, f"/api/projects/{project(client)}/design-runs", DESIGN))
+    with db(write=True) as conn:
+        conn.execute("UPDATE jobs SET state='running' WHERE run_id=?", (approved["id"],))
+    worker.recover()
+    worker.recover()
+    for key in (rid, approved["id"]):
+        assert client.get("/api/runs/" + key).json()["error"] == "WORKER_INTERRUPTED"
+        with db() as conn:
+            assert conn.execute("SELECT count(*) FROM events WHERE run_id=? AND type='run.error'", (key,)).fetchone()[0] == 1
+    assert not worker.tick()
+
+
+def test_call_replay_and_argument_replacement_are_refused():
+    from types import SimpleNamespace
+    from backend.pi_bridge import Capabilities
+    writes = []
+    session = SimpleNamespace(team=SimpleNamespace(remaining=4), role="cad", task_id="t", output=None,
+                              state={}, pending={"name": "cad_workspace", "args": {"action": "save"}},
+                              request=lambda f, facts: writes.append(f["call_id"]) or {})
+    caps = Capabilities(session)
+    caps.tasks["t"] = session
+    frame = dict(type="tool.request", task_id="t", role="cad", name="cad_workspace",
+                 args={"action": "save"}, call_id="c")
+    caps.dispatch(frame)
+    with pytest.raises(RuntimeError, match="INVALID_MODEL_OUTPUT"):
+        caps.dispatch(frame)
+    session.pending = {"name": "cad_workspace", "args": {"action": "read"}}
+    with pytest.raises(RuntimeError, match="INVALID_MODEL_OUTPUT"):
+        caps.dispatch(dict(frame, call_id="d"))
+    assert writes == ["c"]

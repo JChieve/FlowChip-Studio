@@ -9,7 +9,7 @@ from contextvars import copy_context
 
 from backend import agent, llm, pi_review, principles, vision_supervisor
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage, AIMessage
-from backend.pi_runtime import Round, Team, command, setting, _clip_issue
+from backend.pi_runtime import Round, command, setting, _clip_issue
 from backend.storage import encode
 
 
@@ -17,7 +17,7 @@ def plan(session):
     return run(session, None)
 
 
-def postprocess(team, cancelled, output, message, parameters, metrics, images, notes, config, base):
+def postprocess(team, cancelled, output, message, parameters, metrics, images, notes, config):
     s = Round(team, cancelled, {"message": message})
     s.post = dict(user_request=message, design=parameters or {}, metrics=metrics,
                   image_paths=images, cad_vision_notes=notes, model_config=config)
@@ -87,8 +87,8 @@ class Capabilities:
             parents = list(root.parents)
             role = f["role"]
             s = root
-            if role == "initial":
-                task = s.start()
+            if role == "main":
+                task = s.main_task()
                 if s.state["message"].strip() == "继续草稿" and task["role"] != "cad":
                     s.progress("needs_input")
                     s.output = {"answer": "当前对话和父版本没有可恢复的 CAD 草稿，请重新发送设计要求。"}
@@ -260,7 +260,8 @@ def run(session, task, job=False):
 
         threading.Thread(target=reader, daemon=True).start()
         try:
-            send("run.start", task=bridge.register(session, task, []) if task else None, job=job,
+            resume = not task and not job and session.restore()
+            send("run.start", resume=resume, task=bridge.register(session, task, []) if task else None, job=job,
                  parallel=session.team.parallel, same=setting("MAX_SAME_ERROR_RETRIES", 2),
                  stalls=setting("MAX_NO_PROGRESS_STEPS", 3))
             last = 0

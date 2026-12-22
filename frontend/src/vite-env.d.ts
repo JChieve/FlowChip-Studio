@@ -18,6 +18,9 @@ export interface DesktopBackendStatus {
 
 export interface FlowChipDesktopBridge {
   isDesktop: true;
+  local?: (frame: Record<string, unknown>) => Promise<{
+    id: number; status: number; headers: Record<string,string>; chunk?: Uint8Array; done?: boolean; error?: string;
+  }>;
   platform: string;
   windowMinimize: () => Promise<void>;
   windowToggleMaximize: () => Promise<boolean>;
