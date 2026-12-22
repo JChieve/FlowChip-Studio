@@ -106,122 +106,138 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           const isInvalid =
             Boolean(selectedId && !validConfigIds.has(extractConfigId(selectedId))) || invalidSet.has(role);
 
+          const isVisionRole = role === 'cad_vision' || role === 'comsol_vision';
+          const res = roleTestResults[role];
+          const isUnsupportedVision =
+            Boolean(
+              res &&
+                !res.ok &&
+                isVisionRole &&
+                /content\[1\]|image|vision|multimodal|MODEL_BAD_REQUEST/i.test(
+                  `${res.error || ''} ${res.detail || ''}`
+                )
+            );
+
           return (
             <div key={role} className={`role-model-row ${isInvalid ? 'is-invalid' : ''}`}>
-              <div className="role-model-info">
-                <div className="role-model-title">
-                  <strong>{meta.label}</strong>
-                  {meta.teamOnly && (
-                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
-                      仅团队模式生效
-                    </span>
+              <div className="role-model-main">
+                <div className="role-model-info">
+                  <div className="role-model-title">
+                    <strong>{meta.label}</strong>
+                    {meta.teamOnly && (
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
+                        仅团队模式生效
+                      </span>
+                    )}
+                    {isInvalid && (
+                      <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
+                        连接已失效
+                      </span>
+                    )}
+                  </div>
+                  <div className="role-model-purpose">{meta.purpose}</div>
+                </div>
+
+                <div className="role-model-control">
+                  <select
+                    aria-label={`${meta.label} 模型连接`}
+                    className={`fc-select role-model-select ${isInvalid ? 'is-invalid' : ''}`}
+                    value={selectedId}
+                    onChange={(e) => {
+                      setRoleTestResults((prev) => {
+                        const next = { ...prev };
+                        delete next[role];
+                        return next;
+                      });
+                      onChangeRoleModel(role, e.target.value || null);
+                    }}
+                  >
+                    <option value="">继承本轮模型</option>
+                    {isInvalid && selectedId && (
+                      <option value={selectedId} disabled>
+                        已失效连接（请重新选择或恢复继承）
+                      </option>
+                    )}
+                    {modelConfigs.map((cfg) => {
+                      const extras = (cfg.available_models || []).filter((m) => m && m !== cfg.model);
+                      if (extras.length === 0) {
+                        return (
+                          <option key={cfg.id} value={cfg.id}>
+                            {cfg.name} ({cfg.model})
+                          </option>
+                        );
+                      }
+                      return (
+                        <optgroup key={cfg.id} label={cfg.name}>
+                          <option value={cfg.id}>
+                            {cfg.model}（默认）
+                          </option>
+                          {extras.slice(0, 80).map((mid) => (
+                            <option key={`${cfg.id}::${mid}`} value={`${cfg.id}::${mid}`}>
+                              {mid}
+                            </option>
+                          ))}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+
+                  {selectedId && !isInvalid && (
+                    <button
+                      type="button"
+                      disabled={testingRole === role}
+                      onClick={() => void handleTestRole(role, selectedId)}
+                      title={
+                        isVisionRole
+                          ? '发送测试图片验证该模型是否支持视觉输入且已授权'
+                          : '测试该角色所选模型的连通性与工具调用'
+                      }
+                      className="fc-btn fc-btn-secondary h-7 shrink-0 px-2 text-[11px]"
+                    >
+                      {testingRole === role ? (
+                        <Loader2 className="fc-spin h-3 w-3" />
+                      ) : (
+                        <Zap className="h-3 w-3" />
+                      )}
+                      <span>{testingRole === role ? '测试中…' : '测试'}</span>
+                    </button>
                   )}
+
                   {isInvalid && (
-                    <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
-                      连接已失效
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeRoleModel(role, null)}
+                      className="fc-btn fc-btn-secondary h-7 px-2 text-[11px]"
+                    >
+                      恢复继承
+                    </button>
                   )}
                 </div>
-                <div className="role-model-purpose">{meta.purpose}</div>
               </div>
 
-              <div className="role-model-control">
-                <select
-                  aria-label={`${meta.label} 模型连接`}
-                  className={`fc-select role-model-select ${isInvalid ? 'is-invalid' : ''}`}
-                  value={selectedId}
-                  onChange={(e) => {
-                    setRoleTestResults((prev) => {
-                      const next = { ...prev };
-                      delete next[role];
-                      return next;
-                    });
-                    onChangeRoleModel(role, e.target.value || null);
-                  }}
-                >
-                  <option value="">继承本轮模型</option>
-                  {isInvalid && selectedId && (
-                    <option value={selectedId} disabled>
-                      已失效连接（请重新选择或恢复继承）
-                    </option>
-                  )}
-                  {modelConfigs.map((cfg) => {
-                    const extras = (cfg.available_models || []).filter((m) => m && m !== cfg.model);
-                    if (extras.length === 0) {
-                      return (
-                        <option key={cfg.id} value={cfg.id}>
-                          {cfg.name} ({cfg.model})
-                        </option>
-                      );
-                    }
-                    return (
-                      <optgroup key={cfg.id} label={cfg.name}>
-                        <option value={cfg.id}>
-                          {cfg.model}（默认）
-                        </option>
-                        {extras.slice(0, 80).map((mid) => (
-                          <option key={`${cfg.id}::${mid}`} value={`${cfg.id}::${mid}`}>
-                            {mid}
-                          </option>
-                        ))}
-                      </optgroup>
-                    );
-                  })}
-                </select>
-
-                {selectedId && !isInvalid && (
-                  <button
-                    type="button"
-                    disabled={testingRole === role}
-                    onClick={() => void handleTestRole(role, selectedId)}
-                    title={
-                      role === 'cad_vision' || role === 'comsol_vision'
-                        ? '发送测试图片验证该模型是否支持视觉输入且已授权'
-                        : '测试该角色所选模型的连通性与工具调用'
-                    }
-                    className="fc-btn fc-btn-secondary h-7 shrink-0 px-2 text-[11px]"
-                  >
-                    {testingRole === role ? (
-                      <Loader2 className="fc-spin h-3 w-3" />
-                    ) : (
-                      <Zap className="h-3 w-3" />
-                    )}
-                    <span>{testingRole === role ? '测试中…' : '测试'}</span>
-                  </button>
-                )}
-
-                {isInvalid && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeRoleModel(role, null)}
-                    className="fc-btn fc-btn-secondary h-7 px-2 text-[11px]"
-                  >
-                    恢复继承
-                  </button>
-                )}
-              </div>
-              {roleTestResults[role] && (
+              {res && (
                 <div
-                  className="col-span-full mt-1.5 flex w-full items-center gap-1.5 rounded px-2 py-1 text-[11px]"
+                  className="flex w-full items-start gap-1.5 rounded px-2.5 py-1.5 text-[11.5px] leading-relaxed"
                   style={{
-                    background: roleTestResults[role]!.ok ? 'var(--success-soft)' : 'var(--danger-soft)',
-                    color: roleTestResults[role]!.ok ? 'var(--success)' : 'var(--danger)',
+                    background: res.ok ? 'var(--success-soft)' : 'var(--danger-soft)',
+                    color: res.ok ? 'var(--success)' : 'var(--danger)',
                   }}
                 >
-                  {roleTestResults[role]!.ok ? (
+                  {res.ok ? (
                     <>
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>
-                        {role === 'cad_vision' || role === 'comsol_vision' ? '视觉测试通过' : '连通测试通过'}
-                        （{roleTestResults[role]!.model} · {roleTestResults[role]!.latency_ms}ms）
+                        {isVisionRole ? '视觉测试通过' : '连通测试通过'}
+                        （{res.model} · {res.latency_ms}ms）
                       </span>
                     </>
                   ) : (
                     <>
-                      <XCircle className="h-3.5 w-3.5 shrink-0" />
-                      <span className="break-all">
-                        测试失败：{roleTestResults[role]!.error}
-                        {roleTestResults[role]!.detail ? ` — ${roleTestResults[role]!.detail}` : ''}
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">
+                        {isUnsupportedVision
+                          ? '该模型不支持图片/视觉输入，请更换支持视觉的多模态模型（如 Gemini、GPT-4o、Claude、Qwen-VL）。'
+                          : `测试失败：${res.error}${res.detail ? ` — ${res.detail}` : ''}`}
                       </span>
                     </>
                   )}

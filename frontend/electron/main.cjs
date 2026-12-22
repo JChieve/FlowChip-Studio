@@ -313,19 +313,38 @@ function buildLoadingHtml() {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
 <title>FlowChip Studio</title>
 <style>
-  html,body{margin:0;height:100%;background:#0e1014;color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none}
-  .box{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center}
-  .spin{width:26px;height:26px;border:2.5px solid rgba(255,255,255,0.14);border-top-color:#4c8dff;border-radius:50%;animation:s .8s linear infinite}
-  .title{font-size:15px;font-weight:600;letter-spacing:.2px}
-  .sub{font-size:12px;color:#a0a6b5}
+  html,body{margin:0;height:100%;background:radial-gradient(circle at 50% 42%,#161c28 0%,#0e1014 68%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none}
+  .box{display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
+  .logo{width:56px;height:56px;border-radius:14px;background:linear-gradient(135deg,#2563eb 0%,#38bdf8 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 12px 32px rgba(37,99,235,.35)}
+  .brand{display:flex;align-items:center;gap:8px}
+  .name{font-size:19px;font-weight:700;letter-spacing:.3px;color:#f8fafc}
+  .ver{font-size:11px;font-weight:600;color:#60a5fa;background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.28);padding:2px 7px;border-radius:999px}
+  .status{display:flex;align-items:center;gap:9px;margin-top:2px;font-size:12.5px;color:#94a3b8}
+  .spin{width:15px;height:15px;border:2px solid rgba(148,163,184,.22);border-top-color:#60a5fa;border-radius:50%;animation:s .8s linear infinite}
   @keyframes s{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body>
   <div class="box">
-    <div class="spin"></div>
-    <div class="title">正在启动 FlowChip Studio 本地引擎…</div>
-    <div class="sub">${escapeHtml(BACKEND_URL)}</div>
+    <div class="logo">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <path d="M8 12h8" />
+        <path d="M12 8v8" />
+        <circle cx="8" cy="12" r="1.5" fill="#ffffff" stroke="none" />
+        <circle cx="16" cy="12" r="1.5" fill="#ffffff" stroke="none" />
+        <circle cx="12" cy="8" r="1.5" fill="#ffffff" stroke="none" />
+        <circle cx="12" cy="16" r="1.5" fill="#ffffff" stroke="none" />
+      </svg>
+    </div>
+    <div class="brand">
+      <span class="name">FlowChip Studio</span>
+      <span class="ver">v2.2.0</span>
+    </div>
+    <div class="status">
+      <span class="spin"></span>
+      <span>正在初始化微流控 CAD 与 AI 协作引擎…</span>
+    </div>
   </div>
 </body>
 </html>`;
