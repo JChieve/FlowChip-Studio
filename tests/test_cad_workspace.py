@@ -43,6 +43,22 @@ def test_workspace_rolls_back():
         w.edit(dict(action="patch", search="chip", code="other"), {})
 
 
+def test_default_unlimited_output_still_caps_calls(monkeypatch):
+    monkeypatch.delenv("FLOWCHIP_MAX_TASK_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("FLOWCHIP_MAX_AGENT_STEPS", "10")
+    b = Budget()
+    def use(model):
+        assert model.max_tokens == 8192
+        return LLMResponse(usage_metadata={"output_tokens": 8192})
+
+    model = SimpleNamespace(max_tokens=8192)
+    for _ in range(10):
+        b.invoke(model, use)
+    assert b.limit == 0 and b.used == 81920 and b.held == 0
+    with pytest.raises(RuntimeError, match="AGENT_BUDGET"):
+        b.invoke(model, use)
+
+
 def test_task_budget(monkeypatch):
     monkeypatch.setenv("FLOWCHIP_MAX_TASK_OUTPUT_TOKENS", "9000")
     b = Budget()

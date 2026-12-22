@@ -487,7 +487,7 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
 function parseMetrics(raw: unknown): AgentMetrics | undefined {
   if (!raw || typeof raw !== 'object') return;
   const m = raw as AgentMetrics;
-  if (![m.steps, m.max_steps, m.used, m.budget, m.revision].every(n => Number.isSafeInteger(n) && n >= 0) || !m.budget) return;
+  if (![m.steps, m.max_steps, m.used, m.budget, m.revision].every(n => Number.isSafeInteger(n) && n >= 0)) return;
   return { steps: m.steps, max_steps: m.max_steps, used: m.used, budget: m.budget, revision: m.revision };
 }
 

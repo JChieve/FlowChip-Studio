@@ -10,6 +10,7 @@ from threading import Lock
 import yaml
 
 from backend import llm
+from backend.model_trace import model_end
 from backend.storage import db, encode, event, now, uid
 
 
@@ -69,7 +70,7 @@ def setting(name, default):
 
 class Budget:
     def __init__(self):
-        self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 65536)
+        self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 0)  # zero means metering only
         self.steps = setting("MAX_AGENT_STEPS", 20)
         self.used = self.held = self.calls = 0
         self.lock = Lock()
@@ -77,10 +78,11 @@ class Budget:
     def invoke(self, model, call):
         with self.lock:
             cap = getattr(model, "max_tokens", None)
-            available = self.limit - self.used - self.held
+            requested = cap if isinstance(cap, int) else 8192
+            available = self.limit - self.used - self.held if self.limit else requested
             if available <= 0 or self.calls >= self.steps:
                 raise RuntimeError("AGENT_BUDGET")
-            amount = min(cap if isinstance(cap, int) else 8192, available)
+            amount = min(requested, available)
             self.held += amount
             self.calls += 1
         charged = 0
@@ -127,7 +129,7 @@ class Team:
     def auxiliary(self, role, operation, *, parents=(), **kwargs):
         """Run optional specialist work under the same quota, with traceable outcomes."""
         task = self.start(role, [], parents)
-        if not self.remaining or self.budget.used >= self.budget.limit:
+        if not self.remaining or (self.budget.limit and self.budget.used >= self.budget.limit):
             self.progress(task, role, "completed", 0, note="调用预算不足，已跳过")
             return task, {"status": "skipped", "skipped": True, "reason": "budget"}
         self.progress(task, role, "running", 1)
@@ -144,9 +146,8 @@ class Team:
                     return result
                 finally:
                     self.trace(task, role, 1, "model_end", call_id=ident,
-                               outcome="completed" if result else "failed",
                                duration_ms=round((time.monotonic()-start)*1000),
-                               **llm.extract_token_usage(result))
+                               **model_end(result, bounded.max_tokens))
             reply = self.budget.invoke(model, call)
             meta = reply.response_metadata or {}
             if (meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"):

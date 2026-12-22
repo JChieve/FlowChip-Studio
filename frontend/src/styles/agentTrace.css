@@ -65,7 +65,7 @@
 .at-log { user-select:text; padding:0 16px; overflow-anchor:none; }
 .at-entry { display:grid; grid-template-columns:62px 14px 1fr; align-items:start; gap:9px; padding:10px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
 .at-entry time,.at-entry small { font:11.5px/1.7 var(--font-mono); color:var(--text-2); }
-.at-entry small { display:block; margin-top:3px; }
+.at-entry small { display:block; margin-top:3px; white-space:pre-wrap; }
 .at-entry svg { color:var(--signal); margin-top:3px; }
 .at-entry span { color:var(--text-2); font-size:12px; margin-right:6px; }
 .at-alert { color:var(--warning); }

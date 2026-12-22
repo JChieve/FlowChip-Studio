@@ -130,7 +130,8 @@ CAD 智能体通过 `cad_workspace` 工具分段创建和追加脚本，用唯�
 | Worker 环境变量 | 默认值 | 控制范围 |
 | --- | ---: | --- |
 | `FLOWCHIP_MAX_AGENT_STEPS` | 20 | 一轮 Pi 协作的模型调用数，含并行审查 |
-| `FLOWCHIP_MAX_TASK_OUTPUT_TOKENS` | 65536 | 一轮 Pi 协作的累计输出，单次请求还受连接设置限制 |
+| `FLOWCHIP_MAX_TASK_OUTPUT_TOKENS` | 0 | 默认只统计累计输出，不设累计上限。显式设置正整数可启用任务额度。单次输出和调用次数限制仍生效。 |
+| `FLOWCHIP_TRACE_OUTPUT_TAIL` | 0 | 截断时默认只记录遮盖后的末尾结构。设为 1 会在任务事件中保存最多 180 字符的可见输出片段，可能包含设计内容，仅建议在可信环境调试时开启。 |
 | `FLOWCHIP_MAX_SAME_ERROR_RETRIES` | 2 | 同一错误允许的额外尝试数 |
 | `FLOWCHIP_MAX_NO_PROGRESS_STEPS` | 3 | 连续无效输出和工具错误上限 |
 | `FLOWCHIP_CHECKPOINT_ENABLED` | 1 | 设为 0 停用持久化和恢复 |

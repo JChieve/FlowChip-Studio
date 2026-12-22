@@ -15,6 +15,7 @@ from contextvars import copy_context
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
 from backend import agent, llm, pi_review, principles, vision_supervisor
+from backend.model_trace import model_end
 from backend.storage import db, encode, uid
 from backend.agent_team import ROOT, Team, profile, setting
 from backend.cad_workspace import Workspace, cad_workspace, load_checkpoint
@@ -232,12 +233,9 @@ class Round:
             self.trace("model_end", call_id=call_id, outcome="failed",
                        duration_ms=round((time.monotonic() - started) * 1000))
             raise
-        meta = result.response_metadata or {}
-        reason = meta.get("finish_reason") or meta.get("stop_reason")
         self.trace("model_end", call_id=call_id,
-                   outcome="truncated" if reason in ("length", "max_tokens") else "completed",
                    duration_ms=round((time.monotonic() - started) * 1000),
-                   **llm.extract_token_usage(result))
+                   **model_end(result, getattr(model, "max_tokens", None)))
         return result
 
     def complete(self, feedback):

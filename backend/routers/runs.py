@@ -160,7 +160,7 @@ def register_run_routes(app: FastAPI) -> None:
             for item in conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id", (run_id,)):
                 payload = json.loads(item[0])
                 task = by_id.get(payload.get("task_id"))
-                if task and payload.get("budget"):
+                if task and "budget" in payload:
                     task["metrics"] = {key: payload.get(key, 0) for key in ("steps", "max_steps", "used", "budget", "revision")}
                     if payload.get("note"):
                         task["note"] = payload["note"]

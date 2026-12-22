@@ -98,7 +98,7 @@ LLM_ERROR_MESSAGES = {
     "MODEL_BAD_REQUEST": "上游模型拒绝了本次请求格式（`MODEL_BAD_REQUEST`），请检查当前模型是否支持工具调用（Function Calling）及输出额度限制。",
     "MODEL_UPSTREAM_ERROR": "模型服务商端临时异常（`MODEL_UPSTREAM_ERROR`），请稍后重试或切换备用模型。",
     "MODEL_CONNECTION_ERROR": "无法连接到模型接口（`MODEL_CONNECTION_ERROR`），请检查服务器网络或代理连通性。",
-    "MODEL_MAX_TOKENS": "模型输出达到 `max_tokens` 上限，未能生成完整参数。请在「设置 → 模型连接」调高对应模型的单次最大输出量，或要求用参数化脚本生成重复结构。",
+    "MODEL_MAX_TOKENS": "模型单次输出达到上限，响应被截断。请在「Agent 执行流程」中查看截断记录，可尝试分段生成或局部修改。",
     "MODEL_REQUEST_FAILED": "调用模型接口失败（`MODEL_REQUEST_FAILED`），请稍后重试或检查模型配置。",
     "INTERNAL_ERROR": "后端处理时发生内部异常（`INTERNAL_ERROR`），请联系维护者查看 worker 日志。",
 }

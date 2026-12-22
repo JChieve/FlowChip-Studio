@@ -99,7 +99,7 @@ export function AgentTraceDialog({ runId, onClose }: { runId: string; onClose: (
         <span>任务节点 <b>{trace.nodes.size}</b></span>
         <span>模型调用 <b>{trace.steps}</b></span>
         <span>工具调用 <b>{trace.tools}</b></span>
-        {trace.budget > 0 && <span>输出额度 <b>{trace.used.toLocaleString()} / {trace.budget.toLocaleString()}</b> Tokens</span>}
+        {(trace.budget > 0 || trace.used > 0) && <span title="累计所有 Agent 的输出，单次请求另受模型连接设置限制">任务累计输出 <b>{trace.used.toLocaleString()}{trace.budget > 0 ? ' / ' + trace.budget.toLocaleString() : ''}</b> Tokens{trace.budget === 0 && '（不限累计）'}</span>}
       </div>
       {connectionError && <div className="at-alert" role="alert">事件连接中断
         <button type="button" onClick={() => setReload(n => n+1)}>重新连接</button></div>}

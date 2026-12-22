@@ -236,6 +236,14 @@ def _normalize_messages(messages: str | Sequence[Any]) -> list[LLMMessage]:
     return normalized
 
 
+def _reasoning_usage(usage):
+    details = getattr(usage, "completion_tokens_details", None) or getattr(usage, "output_tokens_details", None)
+    n = details.get("reasoning_tokens") if isinstance(details, dict) else getattr(details, "reasoning_tokens", None)
+    if n is None:
+        n = getattr(usage, "reasoning_tokens", None)
+    return {"reasoning_tokens": n} if isinstance(n, int) else {}
+
+
 class NativeChatModel:
     """Lightweight native chat client supporting OpenAI-compatible and Anthropic protocols."""
 
@@ -415,6 +423,7 @@ class NativeChatModel:
             details = getattr(usage_obj, "prompt_tokens_details", None)
             cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
             usage_meta = {
+                **_reasoning_usage(usage_obj),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
                 "total_tokens": tot_tok,
@@ -457,6 +466,7 @@ class NativeChatModel:
                 details = getattr(usage_obj, "prompt_tokens_details", None)
                 cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
                 usage_meta = {
+                    **_reasoning_usage(usage_obj),
                     "input_tokens": in_tok,
                     "output_tokens": out_tok,
                     "total_tokens": tot_tok,
@@ -616,6 +626,7 @@ class NativeChatModel:
             out_tok = int(getattr(usage_obj, "output_tokens", 0) or 0)
             cached = int(getattr(usage_obj, "cache_read_input_tokens", 0) or 0)
             usage_meta = {
+                **_reasoning_usage(usage_obj),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
                 "total_tokens": in_tok + out_tok,

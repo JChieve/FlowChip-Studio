@@ -373,10 +373,10 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             <div className="px-2 py-1 text-[11px] text-[var(--text-2)] tabular-nums">
               <div className="flex flex-wrap justify-between gap-1">
                 <span>模型调用 {usage.steps} / {usage.max_steps}</span>
-                <span>输出额度 {usage.used.toLocaleString()} / {usage.budget.toLocaleString()} Tokens</span>
+                <span title="累计所有 Agent 的输出，单次请求另受模型连接设置限制">任务累计输出 {usage.used.toLocaleString()}{usage.budget > 0 ? ' / ' + usage.budget.toLocaleString() : ''} Tokens{usage.budget === 0 && '（不限累计）'}</span>
               </div>
-              <progress aria-label="本轮输出额度使用量" className="w-full h-1 accent-[var(--accent)]"
-                value={usage.used} max={usage.budget} />
+              {usage.budget > 0 && <progress aria-label="本轮输出额度使用量" className="w-full h-1 accent-[var(--accent)]"
+                value={usage.used} max={usage.budget} />}
             </div>
           )}
           {board.tasks.length > 0 && (

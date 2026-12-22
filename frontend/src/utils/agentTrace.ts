@@ -53,6 +53,25 @@ export function duration(ms: number) {
   return Math.floor(ms / 60000) + ' 分 ' + Math.floor(ms / 1000 % 60) + ' 秒';
 }
 
+function modelDetail(d: Record<string, unknown>) {
+  const rows = ['输入 ' + d.input_tokens + ' · 输出 ' + d.output_tokens + ' Tokens · ' + duration(Number(d.duration_ms))];
+  if (d.outcome === 'truncated' && d.finish_reason) {
+    rows.push('结束原因 ' + d.finish_reason + ' · 本次上限 ' + d.limit + ' · 推理 Tokens ' + (d.reasoning_tokens ?? '未提供'));
+    rows.push('正文 ' + d.text_chars + ' 字符 · 工具参数约 ' + d.argument_chars + ' 字符 · 重复片段占比 ' +
+      (d.repeat_pct == null ? '样本不足' : d.repeat_pct + '%'));
+    if (Array.isArray(d.tool_summary)) {
+      if (!d.tool_count) rows.push('未收到工具调用');
+      if (Number(d.tool_count) > 5) rows.push('仅列出最后 5 个工具调用');
+      for (const t of d.tool_summary) {
+        rows.push(t.name + (t.invalid ? ' · 参数未解析 · ' : ' · 参数已解析 · 约 ') + t.chars + ' 字符');
+      }
+    }
+    const source = d.tail_source === 'invalid_args' ? '未解析参数' : d.tail_source === 'text' ? '正文' : '重建参数';
+    if (d.tail) rows.push(source + '末尾' + (d.tail_masked ? '（已遮盖）' : '') + ' ' + d.tail);
+  }
+  return rows.join('\n');
+}
+
 export function buildTrace(events: TraceEvent[]) {
   const nodes = new Map<string, TraceNode>();
   const rows: TraceRow[] = [];
@@ -123,7 +142,7 @@ export function buildTrace(events: TraceEvent[]) {
       if (n.state !== 'running') n.ended = time;
       log(n.activity, tool + (d.error ? ' · ' + text(d.error) : ''), state, true);
     } else if (type === 'agent.progress') {
-      if (d.budget) {
+      if (typeof d.budget === 'number') {
         steps = Math.max(steps, Number(d.steps));
         used = Number(d.used);
         budget = Number(d.budget);
@@ -153,7 +172,7 @@ export function buildTrace(events: TraceEvent[]) {
       const result = text(d.outcome);
       n.output += Number(d.output_tokens) || 0;
       n.activity = result === 'completed' ? '收到模型响应' : '模型' + statuses[result];
-      log(n.activity, '输入 ' + d.input_tokens + ' · 输出 ' + d.output_tokens + ' Tokens · ' + duration(Number(d.duration_ms)), result);
+      log(n.activity, modelDetail(d), result);
     } else if (phase === 'tool_start' || phase === 'tool_end') {
       const action = text(d.action);
       const start = phase === 'tool_start';
