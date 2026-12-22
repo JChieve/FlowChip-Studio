@@ -93,7 +93,7 @@ async function run(task: Task): Promise<Task | undefined> {
 
 try {
   const start = await read();
-  if (start.type !== "run.start" || !["main", "analysis", "review", "audit"].includes(start.task.role)) throw new Error("invalid start");
+  if (start.type !== "run.start" || !["main", "cad", "analysis", "review", "audit"].includes(start.task.role)) throw new Error("invalid start");
   runId = start.run_id;
   // Flatten handoffs so a failed child cannot be retried as a parent tool.
   // Longest route: main → CAD → simulation → review → CAD → simulation → review.

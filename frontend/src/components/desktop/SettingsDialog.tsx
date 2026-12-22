@@ -134,6 +134,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [name, setName] = useState('DeepSeek');
   const [provider, setProvider] = useState('deepseek');
   const [model, setModel] = useState('deepseek-chat');
+  const [maxTokens, setMaxTokens] = useState('8192');
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -174,6 +175,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setName(editingConfig.name);
     setProvider(editingConfig.provider);
     setModel(editingConfig.model);
+    setMaxTokens(String(editingConfig.max_tokens ?? 8192));
     setBaseUrl(editingConfig.base_url || '');
     setApiKey('');
     setDraftModels(editingConfig.available_models || []);
@@ -236,6 +238,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setName('DeepSeek');
     setBaseUrl('https://api.deepseek.com');
     setModel('deepseek-chat');
+    setMaxTokens('8192');
     setApiKey('');
     setDraftModels([]);
     setFormError(null);
@@ -289,13 +292,18 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setFormError('请填写 API Key（Ollama 本地服务可留空）');
       return;
     }
+    const limit = Number(maxTokens);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 131072) {
+      setFormError('最大输出量必须是 1 到 131072 之间的整数');
+      return;
+    }
     const payload: ModelConfigInput = {
       name: name.trim(),
       provider,
       model: model.trim(),
       base_url: baseUrl.trim(),
       api_key: apiKey.trim() || null,
-      max_tokens: 4096,
+      max_tokens: limit,
       timeout: 60,
       max_retries: 1,
     };
@@ -725,6 +733,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     );
                   })()}
                 </div>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  单次最大输出量（max_tokens）
+                  <input
+                    type="number" min={1} max={131072} step={1} required
+                    className="fc-input mono w-full"
+                    value={maxTokens}
+                    onChange={(e) => setMaxTokens(e.target.value)}
+                  />
+                  <span className="text-[11px] text-[var(--text-2)]">
+                    默认 8192，范围 1–131072。实际输出受模型上限和剩余上下文限制。
+                  </span>
+                </label>
 
                 {formError && (
                   <div className="rounded-md border border-[var(--danger)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11.5px]">

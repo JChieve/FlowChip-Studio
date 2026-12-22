@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -14,15 +15,16 @@ from contextvars import copy_context
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
 
 from backend import agent, llm, pi_review
-from backend.storage import encode
-from backend.agent_team import ROOT, Team, profile
+from backend.storage import encode, uid
+from backend.agent_team import ROOT, Team, profile, setting
+from backend.cad_workspace import Workspace, cad_workspace, load_checkpoint
 
 LOG = logging.getLogger("flowchip.pi")
 
 
 ENTRY = ROOT / ("dist/main.mjs" if getattr(sys, "frozen", False) else "runtime/main.ts")
 STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review": "review", "audit": "audit", "analysis": "analysis"}
-LIMITS = {"main": 4, "cad": 5, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
+LIMITS = {"main": 4, "cad": 12, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
 
 
 def _clip_issue(text: str, limit: int = 2400) -> str:
@@ -47,17 +49,50 @@ class Round:
         self.cancelled = cancelled
         self.state = dict(state or {})
         self.output = self.candidate = self.simulation = self.rework = None
+        self.workspace = Workspace(team.run_id)
+        self.parents = []
+        self.active_tool = None
+        self.checkpoints = os.getenv("FLOWCHIP_CHECKPOINT_ENABLED", "1") != "0"
 
     def start(self):
         parent = self.state["parent"]
+        saved = load_checkpoint(self.team.run_id) if self.checkpoints else None
+        if saved:
+            self.workspace = Workspace(self.team.run_id, saved)
+            self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"])
+            self.parent = None if saved["spec"]["intent"] == "new_design" else parent
+            return self.start_cad()
         if parent is not None and len(encode(parent)) > agent._PARENT_SUMMARY_THRESHOLD:
             parent = agent._summarize_parent_design(parent)
         return self.task("main", {
             "history": self.state["history"], "confirmed_parent": parent, "request": self.state["message"],
         }, [agent.submit_design_spec, agent.ask_clarification])
 
-    def progress(self, stage):
-        self.team.progress(self.task_id, self.role, stage, self.attempt)
+    def progress(self, stage, note=""):
+        if stage != "running":
+            self.end_tool("rejected" if stage == "retry" else stage)
+        self.team.progress(self.task_id, self.role, stage, self.attempt, note=note,
+                           revision=self.workspace.revision if self.role == "cad" else 0)
+
+    def trace(self, phase, **details):
+        self.team.trace(self.task_id, self.role, self.attempt, phase, **details)
+
+    def end_tool(self, outcome):
+        if self.active_tool is None:
+            return
+        started, details = self.active_tool
+        self.active_tool = None
+        self.trace("tool_end", **details, outcome=outcome,
+                   duration_ms=round((time.monotonic() - started) * 1000))
+
+    def stalled(self, key):
+        self.stalls.append(key)
+        return (self.stalls.count(key) > setting("MAX_SAME_ERROR_RETRIES", 2)
+                or len(self.stalls) >= setting("MAX_NO_PROGRESS_STEPS", 3))
+
+    def checkpoint(self):
+        if self.checkpoints:
+            self.workspace.persist(self.state)
 
     def task(self, role, payload, tools):
         if not self.team.remaining:
@@ -69,7 +104,10 @@ class Round:
             "dim_rule": agent.simulation_dimension_rules(),
         })
         self.attempt = 0
-        self.task_id = self.team.start(role, skills)
+        self.stalls = []
+        self.read_pages = set()
+        self.task_id = self.team.start(role, skills, self.parents)
+        self.parents = [self.task_id]
         with self.team.model(role):
             model = agent.model()
             self.model = model.bind_tools(list(self.tools.values())) if self.tools else model
@@ -89,15 +127,68 @@ class Round:
                 or frame["name"] != call["name"] or frame["callId"] != call["id"]):
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         # Execute the original provider arguments, never a replacement from the pipe.
+        args = call["args"]
+        details = {"tool": call["name"], "call_id": uid()}
+        if isinstance(args, dict):
+            action = args.get("action")
+            if call["name"] == "cad_workspace" and action in (
+                "create", "read", "append", "patch", "validate", "inspect", "save", "restore", "finalize"
+            ):
+                details["action"] = action
+            if call["name"] == "submit_review" and args.get("target") in ("pass", "cad", "simulation", "user"):
+                details["action"] = args["target"]
+        self.trace("tool_start", **details)
+        self.active_tool = (time.monotonic(), details)
         try:
+            return self.run_tool(call)
+        except Exception:
+            self.end_tool("failed")
+            raise
+        finally:
+            self.end_tool("completed")
+
+    def run_tool(self, call):
+        try:
+            if call["name"] == "cad_workspace":
+                result = self.workspace.edit(call["args"], self.state["spec"])
+                action = call["args"]["action"]
+                if result is None and action != "finalize":
+                    self.workspace.validate(self.state["spec"])
+                    result = encode(self.workspace.summary)
+                if action != "finalize":
+                    if result is False:
+                        raise ValueError("草稿未变化，请定位并修改问题代码")
+                    if result is True:
+                        self.read_pages.clear()
+                        self.stalls.clear()
+                    else:
+                        page = (action, call["args"].get("offset", 0) if action == "read" else 0)
+                        if page in self.read_pages:
+                            raise ValueError("重复读取相同结果，请修改草稿或 finalize")
+                        self.read_pages.add(page)
+                    self.checkpoint()
+                    note = {"read": "读取草稿", "restore": "已恢复通过校验的版本",
+                            "patch": "已局部修改", "create": "已创建草稿", "append": "已添加组件"}.get(action, "几何校验通过")
+                    self.progress("draft", note)
+                    if self.attempt == self.limit:
+                        self.output = {"answer": "已达到本轮 CAD 步数上限。" + ("发送「继续草稿」可继续。" if self.checkpoints else "")}
+                        self.progress("needs_input")
+                        return {"finished": True, "message": note}
+                    return {"finished": False, "message": str(result) if result is not True else note + "，继续编辑或 finalize"}
             delegate = self.execute(call["name"], call["args"])
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
+            self.end_tool("rejected")
             hint = agent._format_constraint_hint(exc)[:1500]
-            if self.attempt == self.limit:
+            if self.role == "cad" and self.workspace.current:
+                self.workspace.issue = hint[:500]
+                self.checkpoint()
+                hint = "草稿已保留。用 cad_workspace 的 patch 操作精确替换错误片段，再 finalize。\n" + hint
+            if self.attempt == self.limit or self.stalled(hint):
                 self.progress("needs_input")
-                self.output = {"answer": agent._constraint_reply(hint)}
+                self.output = {"answer": agent._constraint_reply(hint) + (
+                    "\n可在当前对话发送「继续草稿」。" if self.checkpoints and self.workspace.current else "")}
                 return {"finished": True, "message": hint}
-            self.progress("retry")
+            self.progress("retry", "几何检查未通过，正在局部修正" if self.role == "cad" else "正在修正参数")
             return {"finished": False, "message": hint}
         return {"finished": True, "message": "已校验", "delegate": delegate}
 
@@ -107,10 +198,13 @@ class Round:
             self.messages.append(ToolMessage(content=text[:1500] or "请修正工具参数",
                                              tool_call_id=self.pending["id"]))
         force_tool = False
+        cad_truncations = 0
         while True:
             self.attempt += 1
-            if self.attempt > self.limit or not self.team.reserve() or self.cancelled():
+            if self.attempt > self.limit or self.cancelled():
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
+            if not self.team.reserve():
+                raise RuntimeError("AGENT_BUDGET")
             self.progress("running")
             with self.team.model(self.role):
                 invoke_model = self.model
@@ -119,17 +213,35 @@ class Round:
                         invoke_model = self.model.bind_tools(list(self.tools.values()), tool_choice="required")
                     except Exception:
                         invoke_model = self.model
+                def call(model):
+                    call_id = uid()
+                    self.trace("model_start", call_id=call_id, limit=getattr(model, "max_tokens", None))
+                    started = time.monotonic()
+                    try:
+                        result = agent._invoke_llm(model, self.messages, STAGES[self.role])
+                    except Exception:
+                        self.trace("model_end", call_id=call_id, outcome="failed",
+                                   duration_ms=round((time.monotonic() - started) * 1000))
+                        raise
+                    meta = result.response_metadata or {}
+                    reason = meta.get("finish_reason") or meta.get("stop_reason")
+                    self.trace("model_end", call_id=call_id,
+                               outcome="truncated" if reason in ("length", "max_tokens") else "completed",
+                               duration_ms=round((time.monotonic() - started) * 1000),
+                               **llm.extract_token_usage(result))
+                    return result
                 try:
-                    reply = agent._invoke_llm(invoke_model, self.messages, STAGES[self.role])
+                    reply = self.team.budget.invoke(invoke_model, call)
                 except Exception as req_exc:
                     status = getattr(req_exc, "status_code", None)
                     if status is None and getattr(req_exc, "response", None) is not None:
                         status = getattr(req_exc.response, "status_code", None)
                     if force_tool and status in {400, 422}:
                         force_tool = False
-                        reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
+                        reply = self.team.budget.invoke(self.model, call)
                     else:
                         raise
+            self.progress("running")
             meta = reply.response_metadata or {}
             truncated = (meta.get("finish_reason") or meta.get("stop_reason")) in {"length", "max_tokens"}
             # Filter to authorized tool calls; if a model emitted multiple calls, keep the first authorized one
@@ -140,7 +252,7 @@ class Round:
             if not valid_calls and not reply.invalid_tool_calls and self.role == "cad" and "propose_cad_script" in self.tools:
                 m_py = re.search(r"```python\s*\n(.*?)```", reply.text or "", re.DOTALL)
                 if m_py and any(tok in m_py.group(1) for tok in ("def build", "cb.", "chip.", "mark_inlet")):
-                    spec_h = (self.state.get("spec") or {}).get("channel_height") or 50.0
+                    spec_h = (self.state.get("spec") or {}).get("channel_height_um") or 50.0
                     valid_calls = [{
                         "id": f"call_extracted_{self.attempt}",
                         "name": "propose_cad_script",
@@ -177,17 +289,28 @@ class Round:
                 break
             reason = (
                 "truncated" if truncated
-                else f"invalid_tool_calls={reply.invalid_tool_calls[:1]}" if reply.invalid_tool_calls
+                else "invalid_tool_calls" if reply.invalid_tool_calls
                 else "empty_reply" if empty_main
                 else "missing_tool_call"
             )
+            if truncated and self.role == "cad":
+                cad_truncations += 1
+                if cad_truncations >= 2:
+                    self.progress("failed", "连续两次达到输出上限，已停止重试")
+                    LOG.warning("CAD stopped after two truncated outputs, max_tokens=%s",
+                                getattr(self.model, "max_tokens", None))
+                    raise RuntimeError("MODEL_MAX_TOKENS")
             LOG.warning("Pi role=%s attempt=%d/%d rejected (%s)", self.role, self.attempt, self.limit, reason)
-            if self.attempt >= self.limit:
+            if self.attempt >= self.limit or self.stalled(reason):
                 raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
-            self.progress("retry")
+            self.progress("retry", "输出截断，改用分段编辑" if truncated and self.role == "cad" else "正在修正输出")
             if reason == "missing_tool_call":
                 force_tool = True
-            if reply.invalid_tool_calls:
+            if truncated and self.role == "cad":
+                hint_msg = "上轮输出达到长度上限。只提交一次完整工具调用，省略推导、坐标表和逐项说明。保留全部设计约束。"
+                if "propose_cad_script" in self.tools and "patch_blocks" not in self.tools:
+                    hint_msg += "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。"
+            elif reply.invalid_tool_calls:
                 hint_msg = "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。"
             elif not valid_calls and self.role == "cad":
                 hint_msg = "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。"
@@ -261,7 +384,14 @@ class Round:
         elif name == "propose_design":
             design = agent.validate_cad_proposal(args, self.state["spec"], self.parent)
         elif name == "propose_cad_script":
-            design = agent.validate_cad_script_proposal(args, self.state["spec"])
+            raw = args.get("script", args)
+            self.workspace.replace(json.loads(raw) if isinstance(raw, str) else raw)
+            self.checkpoint()
+            design = self.workspace.validate(self.state["spec"])
+            self.checkpoint()
+        elif name == "cad_workspace":
+            design = self.workspace.validate(self.state["spec"])
+            self.checkpoint()
         else:
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         draft = design.model_dump(mode="json")
@@ -277,13 +407,29 @@ class Round:
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})
 
     def start_cad(self):
-        tools = [agent.propose_design, agent.propose_cad_script]
+        tools = [agent.propose_design, agent.propose_cad_script, cad_workspace]
         if self.parent and self.parent.get("chip_type") == "blocks":
             tools.append(agent.patch_blocks)
         payload = {"design_spec": self.state["spec"], "drawing_steps": self.state["spec_steps"],
                    "confirmed_parent": self.parent}
+        if not self.workspace.current and self.parent and self.parent.get("chip_type") == "script":
+            geom = self.parent["geometry"]
+            metadata = {k: geom[k] for k in agent.CadScriptInput.model_fields if k in geom}
+            metadata["script_summary"] = (metadata.get("script_summary") or "已有脚本")[:400]
+            self.workspace.replace(metadata)
+        if self.workspace.current:
+            # Keep one copy of the source in the workspace. Fetch longer scripts by page.
+            payload["draft"] = {"revision": self.workspace.revision, "issue": self.workspace.issue,
+                                "script": self.workspace.current | {"script_code": self.workspace.current["script_code"][:1800]},
+                                "source_length": len(self.workspace.current["script_code"])}
+            if self.parent and self.parent.get("chip_type") == "script":
+                payload["confirmed_parent"] = agent._summarize_parent_design(self.parent)
+        if "message" in self.state:
+            self.checkpoint()
         if self.rework:
-            payload.update(review_issue=self.rework, previous_draft=self.state.pop("draft_design"))
+            prior = self.state.pop("draft_design")
+            payload.update(review_issue=self.rework, previous_draft=(
+                agent._summarize_parent_design(prior) if prior.get("chip_type") == "script" else prior))
             self.state.pop("cad_summary", None)
         # Any geometry rewrite invalidates the previous ports and configuration.
         self.simulation = None
@@ -323,14 +469,17 @@ class Round:
 
         def evaluate(role):
             child = Round(self.team, self.cancelled)
+            child.parents = [self.task_id]
             task = child.task(role, payload, [pi_review.submit_review])
-            return drive(child, task)
+            return child.task_id, drive(child, task)
 
         # Both readers see the same immutable snapshot, never each other's drafts.
         roles = ("review", "audit")
         with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = [pool.submit(copy_context().run, evaluate, role) for role in roles]
-            verdicts = [job.result() for job in jobs]
+            results = [job.result() for job in jobs]
+            self.parents = [task_id for task_id, _ in results]
+            verdicts = [verdict for _, verdict in results]
         if self.cancelled():
             return
         problems = {}
@@ -375,7 +524,11 @@ class Round:
 
 def invoke(state, run_id, cancelled):
     session = Round(Team(run_id), cancelled, state)
-    return drive(session, session.start())
+    first = session.start()
+    if state["message"].strip() == "继续草稿" and first["role"] != "cad":
+        session.progress("needs_input")
+        return {"answer": "当前对话和父版本没有可恢复的 CAD 草稿，请重新发送设计要求。"}
+    return drive(session, first)
 
 
 def analyze(parameters, metrics, run_id, cancelled):

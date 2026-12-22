@@ -26,6 +26,8 @@ class LLMMessage:
     tool_call_id: str | None = None
     name: str | None = None
     images_b64: list[str] = field(default_factory=list)  # Optional base64 PNGs for VLM visual critic
+    response_metadata: dict[str, Any] = field(default_factory=dict)
+    invalid_tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -246,7 +248,7 @@ class NativeChatModel:
         base_url: str | None = None,
         timeout: float = 180.0,
         max_retries: int = 1,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         temperature: float | None = None,
         default_headers: dict[str, str] | None = None,
         http_client: httpx.Client | None = None,

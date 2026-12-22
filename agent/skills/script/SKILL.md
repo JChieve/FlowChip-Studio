@@ -5,6 +5,13 @@ keywords: [tesla, 特斯拉, 曲线, 贝塞尔, 放射, 液滴捕获, trap, voro
 
 ### Code-as-CAD Skill (`propose_cad_script` + `MicrofluidicsKernel`)
 
+For a central inlet, symmetric binary trees and an annular collector with a single outlet,
+call the preloaded function inside build, using the requested dimensions in µm:
+`radial_bifurcation_tree(chip, size=40000, directions=4, levels=4, root_width=800, inlet_diameter=2000, collector_width=800, wall=100, exponent=3)`.
+It builds all channels and both ports. Do not duplicate them. Here size is square footprint,
+levels counts splits per sector, and widths scale by 2**(-1/exponent) per split.
+Use only for matching topology. The cubic law is a width heuristic for fixed-height rectangular channels.
+
 For complex, multi-chamber, closely-spaced, or boolean microfluidic geometries (3-lane organ-on-a-chip, DLD micropillar arrays, porous media, Tesla valves, spirals, curves, droplet traps), call `propose_cad_script` with `script_code` defining `def build(chip: ChipBuilder):`.
 
 #### Exact `ChipBuilder` API Signatures (all units in μm)

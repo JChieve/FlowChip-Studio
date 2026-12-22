@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from engineering.cad import components as cad_components
+from engineering.cad.radial import radial_bifurcation_tree
 from engineering.cad.kernel import Anchor, ChipBuilder, ShapeRef
 
 _ALLOWED_IMPORTS = {
@@ -137,6 +138,7 @@ def execute_cad_script(
         "ShapeRef": ShapeRef,
         "serpentine": cad_components.serpentine,
         "bifurcation_tree": cad_components.bifurcation_tree,
+        "radial_bifurcation_tree": radial_bifurcation_tree,
         "gradient_tree": cad_components.gradient_tree,
         "pillar_array": cad_components.pillar_array,
         "spiral": cad_components.spiral,

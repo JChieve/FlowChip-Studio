@@ -300,6 +300,8 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
   }
 
   if (!board || !summary) return null;
+  const usage = board.tasks.map(t => t.metrics).filter(m => !!m)
+    .sort((a, b) => b.steps - a.steps || b.used - a.used)[0];
 
   const togglePanel = (panel: DetailPanel) => {
     setActivePanel((prev) => (prev === panel ? 'none' : panel));
@@ -367,6 +369,16 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             </div>
           )}
 
+          {usage && (
+            <div className="px-2 py-1 text-[11px] text-[var(--text-2)] tabular-nums">
+              <div className="flex flex-wrap justify-between gap-1">
+                <span>模型调用 {usage.steps} / {usage.max_steps}</span>
+                <span>输出额度 {usage.used.toLocaleString()} / {usage.budget.toLocaleString()} Tokens</span>
+              </div>
+              <progress aria-label="本轮输出额度使用量" className="w-full h-1 accent-[var(--accent)]"
+                value={usage.used} max={usage.budget} />
+            </div>
+          )}
           {board.tasks.length > 0 && (
             <ul className="agent-task-list" aria-label="协作任务列表">
               {board.tasks.map((task) => {
@@ -375,7 +387,10 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                   <li key={task.id} className={`agent-task-row state-${task.state}`}>
                     <span className="agent-task-role">
                       <span className="agent-task-role-icon">{renderRoleIcon(task.role)}</span>
-                      <span className="agent-task-role-name">{getAgentRoleLabel(task.role)}</span>
+                      <span className="agent-task-role-name">{getAgentRoleLabel(task.role)}
+                        {!!task.metrics?.revision && <small> · v{task.metrics.revision}</small>}
+                        {task.note && <small className="block text-[var(--text-2)] whitespace-normal">{task.note}</small>}
+                      </span>
                     </span>
 
                     <span className="agent-task-status">

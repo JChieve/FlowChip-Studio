@@ -115,11 +115,36 @@ api.flowchip.example {
   "api_key": "替换为实际密钥",
   "timeout": 45,
   "max_retries": 1,
-  "max_tokens": 2000
+  "max_tokens": 8192
 }
 ```
 
-可选字段 `base_url` 覆盖供应商地址，`temperature` 默认省略以兼容模型自身限制。`timeout` 范围为 1–300 秒，`max_retries` 为 0–3，`max_tokens` 为 1–131072，实际可用范围还取决于模型。Ollama 可省略密钥。PUT 需要完整提交其余配置字段，省略 `api_key` 时保留已有密钥，修改供应商或地址时需要重新提供密钥。
+可选字段 `base_url` 覆盖供应商地址，`temperature` 默认省略以兼容模型自身限制。`timeout` 范围为 1–600 秒，`max_retries` 为 0–3，`max_tokens` 为 1–131072，默认 8192，实际可用范围还取决于模型。Ollama 可省略密钥。PUT 需要完整提交其余配置字段，省略 `api_key` 时保留已有密钥，修改供应商或地址时需要重新提供密钥。
+
+### CAD 草稿与调用预算
+
+CAD 智能体通过 `cad_workspace` 工具分段创建和追加脚本，用唯一匹配的原文局部替换。可分页读取代码、检查几何、回退到最后一个校验成功的版本。最终提交再次经过沙箱、几何检查、审查和用户确认。连续两次截断后停止，截断的工具参数不会执行。
+
+草稿存入本地 SQLite 的 `runs.checkpoint_state`。进入 CAD 阶段后先保存规格，之后保存当前脚本和最近通过校验的脚本。若失败、取消或需要输入，在原对话点击「继续草稿」或发送同名消息。仅恢复同一项目、对话和父版本上一轮的 CAD 进度。新一轮重新计算预算和审查，不会恢复尚未完整接收的工具调用。未开启检查点时无法恢复。
+
+| Worker 环境变量 | 默认值 | 控制范围 |
+| --- | ---: | --- |
+| `FLOWCHIP_MAX_AGENT_STEPS` | 20 | 一轮 Pi 协作的模型调用数，含并行审查 |
+| `FLOWCHIP_MAX_TASK_OUTPUT_TOKENS` | 65536 | 一轮 Pi 协作的累计输出，单次请求还受连接设置限制 |
+| `FLOWCHIP_MAX_SAME_ERROR_RETRIES` | 2 | 同一错误允许的额外尝试数 |
+| `FLOWCHIP_MAX_NO_PROGRESS_STEPS` | 3 | 连续无效输出和工具错误上限 |
+| `FLOWCHIP_CHECKPOINT_ENABLED` | 1 | 设为 0 停用持久化和恢复 |
+
+额度按提供商返回的输出用量扣除，缺失时按本次请求上限扣除。标题、独立的仿真结果分析、SDK 内部网络重试不属于本轮 Pi 规划预算。协作卡片显示累计额度、调用次数和当前草稿修订号。
+
+中央供液、四向四级分叉、环形集流和单出口的示例脚本如下。所有长度使用 μm，通道高度由脚本外层的 `channel_height` 指定。默认参数生成 64 条末端流道。尺寸表示可用方形区域，DXF 导出流体轮廓。组件检查非相邻流道间距并尝试不同的首级分叉半径。固定高度矩形通道的三次方宽度分配仅是设计近似，仍需单独验证流量均匀性和可制造性。
+
+```python
+def build(chip):
+    radial_bifurcation_tree(chip, size=40000, directions=4, levels=4,
+                            root_width=800, inlet_diameter=2000,
+                            collector_width=800, wall=100, exponent=3)
+```
 
 创建 Agent 任务时可传 `model_config_id` 指定连接，否则使用用户默认连接，再回退到环境变量配置。参数示例：
 

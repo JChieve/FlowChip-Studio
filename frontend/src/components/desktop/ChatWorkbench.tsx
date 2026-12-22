@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Loader2,
+  Workflow,
   ShieldCheck,
   Sliders,
   Sparkles,
@@ -28,6 +29,7 @@ import type { AgentBoardEntry } from '../../hooks/useAgentBoard';
 import { ClarificationCard, parseClarification } from '../../ClarificationCard';
 import { AgentModePicker } from '../AgentModePicker';
 import { AgentRunCard } from '../AgentRunCard';
+import { AgentTraceDialog } from '../AgentTraceDialog';
 import { MarkdownMessage } from '../MarkdownMessage';
 import { ModelPicker } from './ModelPicker';
 import { designToParamRows } from '../../utils/designHelpers';
@@ -290,6 +292,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     return parseClarification(raw);
   }, [liveRun]);
 
+  const [traceRun, setTraceRun] = useState<string | null>(null);
+  useEffect(() => setTraceRun(null), [projectId]);
   const handleSubmit = () => {
     const clean = draftText.trim();
     if (!clean || isRunning) return;
@@ -309,6 +313,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+      {traceRun && <AgentTraceDialog key={traceRun} runId={traceRun} onClose={() => setTraceRun(null)} />}
+      {supportsMultiAgent && liveRun && (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2 text-xs">
+          <span className="truncate text-[var(--text-2)]">{isRunning && liveRun.agentProgress || '当前任务'}</span>
+          <button type="button" className="fc-btn fc-btn-secondary shrink-0 h-7 px-2.5 text-xs"
+            onClick={() => setTraceRun(liveRun.id)}>
+            <Workflow size={14} /> Agent 执行流程
+          </button>
+        </div>
+      )}
       {/* Message Stream */}
       <div ref={scrollRef} onScroll={handleScroll} className="fc-scroll flex-1 px-4 py-4">
         {isEmpty ? (
@@ -475,6 +489,12 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   {(showHistoryCard || cleanAnswer || fallbackStatusText) && (
                     <div className="flex flex-col gap-1.5 pl-1">
                       {showHistoryCard && (
+                        <button type="button" className="fc-btn fc-btn-ghost self-start text-xs"
+                          onClick={() => setTraceRun(run.id)}>
+                          <Workflow size={14} /> 查看执行流程
+                        </button>
+                      )}
+                      {showHistoryCard && (
                         <AgentRunCard
                           runId={run.id}
                           board={boardEntry?.board ?? null}
@@ -555,6 +575,14 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
                   {parsedLiveReply.cleanText && (
                     <MarkdownMessage content={parsedLiveReply.cleanText} className="md-prose" />
+                  )}
+
+                  {liveRun.can_resume_cad && (
+                    <button type="button" className="fc-btn fc-btn-secondary self-start text-xs"
+                      disabled={isRunning || actionBusy}
+                      onClick={() => void onSendPrompt('继续草稿')}>
+                      继续草稿
+                    </button>
                   )}
 
                   {parsedLiveReply.questions && (

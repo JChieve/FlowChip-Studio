@@ -17,6 +17,14 @@ def create(client, **fields):
     return response.json()
 
 
+def test_output_limit(monkeypatch):
+    monkeypatch.delenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", raising=False)
+    config = llm.ModelConfig(**CONFIG).private_dict()
+    assert config["max_tokens"] == 8192
+    for limit in (512, 4096, 8192, 131072):
+        assert llm.create_model(config | {"max_tokens": limit}).max_tokens == limit
+
+
 def test_config_crud_isolation_and_encryption(client):
     first = create(client)
     second = create(client, name="Other")
@@ -93,6 +101,7 @@ def test_openai_protocol_calls(provider):
                           http_client=model.http_client).chat.completions
     assert model.bind_tools([llm_probe]).invoke("hello").text == "ok"
     assert calls[0]["model"] == "test-model"
+    assert calls[0]["max_tokens"] == 8192
     assert calls[0]["tools"][0]["function"]["name"] == "llm_probe"
     assert "temperature" not in calls[0]
 

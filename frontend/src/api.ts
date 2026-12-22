@@ -2,6 +2,7 @@ import {
   AgentBoard,
   AgentMessage,
   AgentMessageEvent,
+  AgentMetrics,
   AgentMode,
   AgentModels,
   AgentProgressEvent,
@@ -373,6 +374,8 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
       id: typeof item.id === 'string' ? item.id : '',
       run_id: typeof item.run_id === 'string' ? item.run_id : '',
       role: typeof item.role === 'string' && item.role ? item.role : 'unknown',
+      metrics: parseMetrics(item.metrics),
+      note: typeof item.note === 'string' ? item.note : undefined,
       state: normalizeTaskState(item.state),
       attempt:
         typeof item.attempt === 'number' && Number.isFinite(item.attempt)
@@ -406,6 +409,13 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
   messages.sort((a, b) => a.id - b.id);
 
   return { mode, tasks, messages };
+}
+
+function parseMetrics(raw: unknown): AgentMetrics | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const m = raw as AgentMetrics;
+  if (![m.steps, m.max_steps, m.used, m.budget, m.revision].every(n => Number.isSafeInteger(n) && n >= 0) || !m.budget) return;
+  return { steps: m.steps, max_steps: m.max_steps, used: m.used, budget: m.budget, revision: m.revision };
 }
 
 export async function fetchRunAgents(runId: string, signal?: AbortSignal): Promise<AgentBoard> {
@@ -484,6 +494,7 @@ export async function fetchArtifactJson<T>(artifactId: string): Promise<T> {
 }
 
 export interface RunSSEHandlers {
+  onTrace?: (id: number, type: string, payload: Record<string, unknown>) => void;
   onAgentProgress?: (text: string, eventId: number) => void;
   onAgentProgressEvent?: (data: AgentProgressEvent, eventId: number) => void;
   onAgentMessageEvent?: (data: AgentMessageEvent, eventId: number) => void;
@@ -558,6 +569,9 @@ export function subscribeRunEvents(
       return;
     }
 
+    if (['agent.trace', 'agent.progress', 'tool.progress', 'run.status', 'run.error'].includes(eventType)) {
+      handlers.onTrace?.(id, eventType, payload);
+    }
     switch (eventType) {
       case 'run.status': {
         const status = payload.status as RunSnapshot['status'];
@@ -595,7 +609,8 @@ export function subscribeRunEvents(
         const attempt = Number.isInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
 
         if (taskId) {
-          handlers.onAgentProgressEvent?.({ task_id: taskId, agent, stage, attempt }, id);
+          handlers.onAgentProgressEvent?.({ task_id: taskId, agent, stage, attempt,
+            metrics: parseMetrics(payload), note: typeof payload.note === 'string' ? payload.note : undefined }, id);
         }
 
         const [roleLabel, runningCopy] = roles[agent] ?? ['协作角色', '处理中'];
@@ -618,7 +633,7 @@ export function subscribeRunEvents(
             : stage === 'running'
             ? runningCopy
             : '处理中';
-        handlers.onAgentProgress?.(`${roleLabel} · ${activity}${suffix}`, id);
+        handlers.onAgentProgress?.(`${roleLabel} · ${payload.note || activity}${suffix}`, id);
         break;
       }
       case 'agent.message': {
@@ -694,7 +709,8 @@ export function subscribeRunEvents(
     while (!aborted && !terminalReached) {
       controller = new AbortController();
       try {
-        const res = await fetch(`${getApiBase()}/api/runs/${runId}/events?after=${cursor}`, {
+        const traceQuery = handlers.onTrace ? '&trace_only=true' : '';
+        const res = await fetch(`${getApiBase()}/api/runs/${runId}/events?after=${cursor}${traceQuery}`, {
           method: 'GET',
           headers: buildHeaders({
             Accept: 'text/event-stream',

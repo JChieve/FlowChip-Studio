@@ -209,7 +209,7 @@ export function applyAgentProgressEvent(
     if (
       existing.state === nextState &&
       existing.stage === event.stage &&
-      existing.attempt === updatedAttempt
+      existing.attempt === updatedAttempt && !event.metrics && !event.note
     ) {
       return board;
     }
@@ -217,6 +217,8 @@ export function applyAgentProgressEvent(
     const nextTasks = board.tasks.slice();
     nextTasks[existingIdx] = {
       ...existing,
+      metrics: event.metrics ?? existing.metrics,
+      note: event.note || existing.note,
       role: existing.role || event.agent,
       state: nextState,
       stage: nextState === 'running' ? event.stage : undefined,
@@ -226,6 +228,8 @@ export function applyAgentProgressEvent(
   }
 
   const newTask: AgentTask = {
+    metrics: event.metrics,
+    note: event.note,
     id: event.task_id,
     run_id: runId || board.tasks[0]?.run_id || '',
     role: event.agent || 'unknown',

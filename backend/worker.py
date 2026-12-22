@@ -282,14 +282,21 @@ def process_round(row):
     except Exception as exc:
         LOG.exception("Agent round %s crashed before error_code mapping", run_id)
         code = str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
-            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT", "PI_RUNTIME_UNAVAILABLE", "MODEL_MAX_TOKENS"
+            "MODEL_NOT_CONFIGURED", "INVALID_MODEL_OUTPUT", "PI_RUNTIME_UNAVAILABLE", "MODEL_MAX_TOKENS", "AGENT_BUDGET"
         } else llm.error_code(exc)
         LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
-        explanation = _explain_outer_round_error(run_id, row["message"], code)
+        if code == "AGENT_BUDGET":
+            explanation = "本轮智能体已用完调用次数或输出额度，已停止请求。"
+        elif code == "MODEL_MAX_TOKENS":
+            explanation = agent.LLM_ERROR_MESSAGES[code]
+        else:
+            explanation = _explain_outer_round_error(run_id, row["message"], code)
         with db(write=True) as conn:
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
                 return
+            if conn.execute("SELECT checkpoint_state FROM runs WHERE id=?", (run_id,)).fetchone()[0]:
+                explanation = (explanation or "") + "\n已保存 CAD 进度。在当前对话发送「继续草稿」可从检查点恢复。"
             if explanation:
                 event(conn, run_id, "assistant.message", text=explanation)
             set_run(conn, run_id, "failed", answer=explanation, error=code)

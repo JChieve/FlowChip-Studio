@@ -3,7 +3,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import api as backend_api
+from backend import auth as backend_api
 from backend.api import app
 
 

@@ -42,7 +42,7 @@ class ModelConfig(Strict):
     api_key: SecretStr | None = None
     available_models: list[str] = Field(default_factory=list, max_length=500)
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
-    max_tokens: int = Field(default=4096, ge=1, le=131072)
+    max_tokens: int = Field(default=8192, ge=1, le=131072)
     timeout: float = Field(default=180, ge=1, le=600, allow_inf_nan=False)
     max_retries: int = Field(default=1, ge=0, le=3)
 
@@ -297,9 +297,9 @@ def create_model(config=None, *, tier: str = "main"):
         if fast_override:
             model_name = fast_override
     min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
-    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "4096")
+    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "1")
     timeout = max(float(config.get("timeout") or 0), min_timeout)
-    max_tokens = max(int(config.get("max_tokens") or 0), min_max_tokens)
+    max_tokens = max(int(config.get("max_tokens") or 8192), min_max_tokens)
     headers = provider_headers(config)
     return NativeChatModel(
         protocol=provider_info[1],

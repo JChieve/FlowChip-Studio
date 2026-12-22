@@ -183,6 +183,8 @@ def register_routes(app, owner):
             detail = _safe_error_detail(exc, config.get("api_key", ""))
             LOG.warning("Model test failed provider=%s model=%s code=%s detail=%s",
                         config.get("provider"), config.get("model"), code, detail)
+            if code == "INTERNAL_ERROR":
+                return {"ok": False, "error": code}
             return {"ok": False, "error": code, "detail": detail}
 
     @app.post("/api/model-configs/discover")
