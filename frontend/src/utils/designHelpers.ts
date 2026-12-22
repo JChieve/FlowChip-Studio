@@ -270,8 +270,16 @@ export function designToParamRows(design: Design): ParamRow[] {
     const kp = g.key_params;
     if (kp && typeof kp === 'object' && Object.keys(kp).length > 0) {
       for (const [label, val] of Object.entries(kp).slice(0, 12)) {
-        if (label.trim() && val !== undefined && val !== null && String(val).trim()) {
-          rows.push({ label: label.trim(), value: String(val).trim(), source: 'AI 提取' });
+        const cleanLabel = label.trim();
+        if (
+          cleanLabel &&
+          cleanLabel !== '通道高度' &&
+          cleanLabel !== '芯片拓扑' &&
+          val !== undefined &&
+          val !== null &&
+          String(val).trim()
+        ) {
+          rows.push({ label: cleanLabel, value: String(val).trim(), source: 'AI 提取' });
         }
       }
     } else if (g.script_summary) {

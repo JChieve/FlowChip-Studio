@@ -280,7 +280,9 @@ export async function fetchProjectRuns(projectId: string, limit = 50, offset = 0
 const VALID_AGENT_ROLES = new Set<string>([
   'main',
   'cad',
+  'cad_vision',
   'simulation',
+  'comsol_vision',
   'review',
   'audit',
   'analysis',
@@ -312,8 +314,16 @@ export function sanitizeAgentModels(
     if (!allowed.has(role)) continue;
     if (typeof rawId !== 'string') continue;
     const trimmed = rawId.trim();
-    if (!trimmed || trimmed.includes('::')) continue;
-    clean[role as AgentRole] = trimmed;
+    if (!trimmed) continue;
+    if (trimmed.includes('::')) {
+      const idx = trimmed.indexOf('::');
+      const cid = trimmed.slice(0, idx).trim();
+      const mname = trimmed.slice(idx + 2).trim();
+      if (!cid || !mname) continue;
+      clean[role as AgentRole] = `${cid}::${mname}`;
+    } else {
+      clean[role as AgentRole] = trimmed;
+    }
   }
   return clean;
 }

@@ -685,7 +685,7 @@ class RunInput(Strict):
     parent_version_id: ID | None = None
     model_config_id: ID | None = None
     agent_mode: Literal["subagents", "team"] = "subagents"
-    agent_models: dict[AgentRole, ID] = Field(default_factory=dict)
+    agent_models: dict[AgentRole, str] = Field(default_factory=dict)
     model: str | None = Field(default=None, min_length=1, max_length=200)
 
 

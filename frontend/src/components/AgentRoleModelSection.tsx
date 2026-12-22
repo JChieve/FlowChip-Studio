@@ -30,10 +30,11 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
   if (orderedRoles.length === 0) return null;
 
   const validConfigIds = new Set(modelConfigs.map((c) => c.id));
+  const extractConfigId = (sel: string) => (sel.includes('::') ? sel.slice(0, sel.indexOf('::')) : sel);
   const invalidSet = new Set<AgentRole>(invalidRoles);
   for (const role of orderedRoles) {
     const selectedId = agentModels[role];
-    if (selectedId && !validConfigIds.has(selectedId)) {
+    if (selectedId && !validConfigIds.has(extractConfigId(selectedId))) {
       invalidSet.add(role);
     }
   }
@@ -79,7 +80,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           const meta = AGENT_ROLE_META[role];
           const selectedId = agentModels[role] || '';
           const isInvalid =
-            Boolean(selectedId && !validConfigIds.has(selectedId)) || invalidSet.has(role);
+            Boolean(selectedId && !validConfigIds.has(extractConfigId(selectedId))) || invalidSet.has(role);
 
           return (
             <div key={role} className={`role-model-row ${isInvalid ? 'is-invalid' : ''}`}>
@@ -113,11 +114,28 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       已失效连接（请重新选择或恢复继承）
                     </option>
                   )}
-                  {modelConfigs.map((cfg) => (
-                    <option key={cfg.id} value={cfg.id}>
-                      {cfg.name} ({cfg.model})
-                    </option>
-                  ))}
+                  {modelConfigs.map((cfg) => {
+                    const extras = (cfg.available_models || []).filter((m) => m && m !== cfg.model);
+                    if (extras.length === 0) {
+                      return (
+                        <option key={cfg.id} value={cfg.id}>
+                          {cfg.name} ({cfg.model})
+                        </option>
+                      );
+                    }
+                    return (
+                      <optgroup key={cfg.id} label={cfg.name}>
+                        <option value={cfg.id}>
+                          {cfg.model}（默认）
+                        </option>
+                        {extras.slice(0, 80).map((mid) => (
+                          <option key={`${cfg.id}::${mid}`} value={`${cfg.id}::${mid}`}>
+                            {mid}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
                 </select>
 
                 {isInvalid && (

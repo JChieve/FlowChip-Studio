@@ -532,7 +532,8 @@ export function findInvalidAgentModelRoles(
 ): AgentRole[] {
   const invalid: AgentRole[] = [];
   for (const role of AGENT_ROLE_ORDER) {
-    const cid = agentModels[role];
+    const raw = agentModels[role];
+    const cid = raw && raw.includes('::') ? raw.slice(0, raw.indexOf('::')) : raw;
     if (cid && !validConfigIds.has(cid)) {
       invalid.push(role);
     }

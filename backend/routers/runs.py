@@ -82,10 +82,18 @@ def register_run_routes(app: FastAPI) -> None:
                 return snapshot(conn, scoped(conn, "runs", old, identity))
             try:
                 model_config = llm.selected_config(conn, identity, body.model_config_id)
-                agent_models = {
-                    role: llm.selected_config(conn, identity, config_id)
-                    for role, config_id in body.agent_models.items()
-                }
+                agent_models = {}
+                for role, raw_sel in body.agent_models.items():
+                    if "::" in raw_sel:
+                        cid, model_override = raw_sel.split("::", 1)
+                        cfg = llm.selected_config(conn, identity, cid.strip())
+                        if cfg is None:
+                            raise LookupError("MODEL_CONFIG_NOT_FOUND")
+                        if model_override.strip():
+                            cfg = cfg | {"model": model_override.strip()[:200]}
+                        agent_models[role] = cfg
+                    else:
+                        agent_models[role] = llm.selected_config(conn, identity, raw_sel)
             except LookupError:
                 raise HTTPException(404, "MODEL_CONFIG_NOT_FOUND") from None
             if model_config is None:

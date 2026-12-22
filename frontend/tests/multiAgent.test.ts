@@ -70,14 +70,20 @@ test('buildStartAgentRunBody serializes team mode and nested agent_models', () =
   assert.equal(body.model, 'gpt-4o');
 });
 
-test('buildStartAgentRunBody omits empty agent_models and strips composite values or unknown roles', () => {
+test('buildStartAgentRunBody omits empty agent_models and preserves valid composite values while stripping malformed or unknown roles', () => {
   const cleaned = sanitizeAgentModels({
     main: 'cfg123::gpt-4o',
+    cad_vision: 'cfg123::gemini-2.5-flash',
     cad: '   ',
+    review: 'cfg123::',
     audit: '22222222222222222222222222222222',
     ...({ other: '33333333333333333333333333333333' } as Record<string, string>),
   });
-  assert.deepEqual(cleaned, { audit: '22222222222222222222222222222222' });
+  assert.deepEqual(cleaned, {
+    main: 'cfg123::gpt-4o',
+    cad_vision: 'cfg123::gemini-2.5-flash',
+    audit: '22222222222222222222222222222222',
+  });
 
   const emptyBody = buildStartAgentRunBody(
     {
