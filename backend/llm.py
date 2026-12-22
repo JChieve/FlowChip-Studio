@@ -297,7 +297,7 @@ def create_model(config=None, *, tier: str = "main"):
         if fast_override:
             model_name = fast_override
     min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
-    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "4096")
+    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "8192")
     timeout = max(float(config.get("timeout") or 0), min_timeout)
     max_tokens = max(int(config.get("max_tokens") or 0), min_max_tokens)
     headers = provider_headers(config)

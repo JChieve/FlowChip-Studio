@@ -320,7 +320,7 @@ class Round:
                         self.state["last_cad_vision_issue"] = cv["issue"]
                         self.team.progress(cv_task_id, "cad_vision", "rework", vision_revs + 1)
                         self.team.tell("cad_vision", "cad", cv["issue"])
-                        return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}")
+                        return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}", force=True)
                     if cv["status"] == "revise_main" and cv.get("issue"):
                         self.team.progress(cv_task_id, "cad_vision", "needs_input", vision_revs + 1)
                         self.team.tell("cad_vision", "main", cv["issue"])
@@ -403,6 +403,15 @@ class Round:
         self.bound_geometry = pi_review.geometry_hash(payload["base_design"])
         if issue:
             payload["review_issue"] = issue
+        if self.state.get("cad_vision_notes"):
+            payload["cad_vision_coaching"] = self.state["cad_vision_notes"]
+        owner = self._run_owner()
+        sim_query = f"{self.state.get('message', '')} 层流 仿真 端口 边界 网格"
+        sim_principles = principles.format_principles_for_prompt(
+            principles.retrieve_relevant_principles(owner, sim_query, limit=4)
+        )
+        if sim_principles:
+            payload["learned_principles"] = sim_principles
         self.simulation = payload
         return self.task("simulation", payload,
                          [agent.configure_simulation, agent.ask_clarification])
@@ -449,10 +458,10 @@ class Round:
         return self.revise(target, _clip_issue("；".join(dict.fromkeys(
             issue for group in problems.values() for issue in group))))
 
-    def revise(self, target, issue):
+    def revise(self, target, issue, *, force: bool = False):
         spec = self.state["spec"]
         self.candidate = None
-        if (self.rework or target == "user"
+        if (((self.rework and not force) or target == "user")
                 or (target == "cad" and spec["intent"] == "simulate_current")
                 or (target == "simulation" and not spec["request_simulation"])):
             self.progress("needs_input")

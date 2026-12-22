@@ -392,7 +392,6 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
                 </div>
               );
             })()}
-            <ScriptCodeInspector design={design} />
           </div>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -503,6 +502,9 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
           </div>
         )}
       </section>
+
+      {/* Collapsible Underlying Modeling Script (for advanced users) */}
+      {design.chip_type === 'script' && <ScriptCodeInspector design={design} />}
 
       {/* Action Footer */}
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">

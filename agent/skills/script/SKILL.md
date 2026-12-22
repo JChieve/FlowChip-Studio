@@ -14,17 +14,19 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
   - **NOTE**: `width` is along X (length), `height` is along Y (transverse span)!
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`
 - `chip.circle(diameter, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` when creating an obstacle to pass to `chip.subtract(...)`!)
+- `chip.pillar(diameter, center=(cx, cy)) -> ShapeRef` — creates a circular solid micropillar and **automatically subtracts it** from the fluid domain!
 - `chip.channel(p1, p2, width, add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`)
 - `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(pts, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
 
-#### Built-in Parametric Components (PREFER calling these via `chip.add(...)`!)
+#### Built-in Parametric Components
 - `tv = chip.add(tesla_valve(stages=4, channel_width=120, stage_length=900, loop_offset=340, bypass_width=100, start=(0, 0)))` — true alternating smooth Bezier teardrop Tesla valve; connect wells to `tv.inlets[0]` and `tv.outlets[0]`!
 - `sp = chip.add(serpentine(width=100, amplitude=400, pitch=400, cycles=4, start=(0, 0)))` — connect to `sp.inlets[0]` / `sp.outlets[0]`
 - `bt = chip.add(bifurcation_tree(levels=2, channel_width=100, branch_length=800, leaf_pitch=600, start=(0, 0)))` — `bt.inlets[0]`, `bt.outlets` (list of `2**levels` anchors)
 - `gt = chip.add(gradient_tree(inlets=2, stages=4, channel_width=80, stage_length=1200, pitch_y=600, start=(0, 0)))` — `gt.inlets`, `gt.outlets` (`inlets + stages` anchors)
 - `sr = chip.add(spiral(turns=3.0, channel_width=180, inner_radius=800, spacing=360, center=(0, 0)))` — `sr.inlets[0]`, `sr.outlets[0]`
+- `chip.subtract(pillar_array(bounds=(xmin, ymin, xmax, ymax), diameter=60, pitch_x=160, pitch_y=160, stagger_x=80))` — **MUST use `chip.subtract(...)`, NEVER `chip.add(...)`** (pillars are solid obstacles cut out of the fluid chamber)!
 
 #### Verified Pattern Example (3-Lane Organ-on-a-Chip with Pillar Barriers)
 ```python

@@ -247,6 +247,16 @@ class ChipBuilder:
     ) -> ShapeRef:
         return self.circle(diameter=diameter, center=center, add=add)
 
+    def pillar(
+        self,
+        diameter: float,
+        center: Anchor | tuple[float, float] = (0.0, 0.0),
+    ) -> ShapeRef:
+        """Create a circular solid micropillar obstacle and immediately subtract it from the fluid domain."""
+        ref = self.circle(diameter=diameter, center=center, add=False)
+        self.subtract(ref)
+        return ref
+
     def polygon(self, points: Sequence[tuple[float, float]], *, add: bool = True) -> ShapeRef:
         poly = Polygon([(float(x), float(y)) for x, y in points])
         if not poly.is_valid:

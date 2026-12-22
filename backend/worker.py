@@ -532,17 +532,24 @@ def process_job(job):
                                 team.progress(sv_tid, "comsol_vision", "completed", 1)
                                 if sv.get("cross_notes"):
                                     team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
+                                if sv.get("cad_fix_prompt"):
+                                    team.tell("comsol_vision", "cad", sv["cad_fix_prompt"])
+                                if sv.get("sim_coaching"):
+                                    team.tell("comsol_vision", "simulation", sv["sim_coaching"])
                             except Exception:
                                 pass
-                            vision_block = f"\n\n### COMSOL 视觉监督诊断\n{sv['summary']}"
+                            vision_block = f"\n\n### 流场视觉诊断\n{sv['summary']}"
                             if sv.get("cad_fix_prompt"):
-                                vision_block += f"\n\n> **建议改图指令**：{sv['cad_fix_prompt']}"
+                                vision_block += f"\n\n> **建议改图指导**：{sv['cad_fix_prompt']}"
+                            if sv.get("sim_coaching"):
+                                vision_block += f"\n\n> **建议仿真指导**：{sv['sim_coaching']}"
                             notes = f"{notes.rstrip()}{vision_block}"
                             output["vision_diagnosis"] = sv
                             # Trigger 2: Async first-principles distillation from COMSOL visual diagnosis
-                            if sv.get("status") in {"revise_cad", "warn"} and (
-                                sv.get("cad_fix_prompt") or sv.get("cross_notes")
-                            ):
+                            coaching_combined = "；".join(
+                                x for x in (sv.get("cad_fix_prompt"), sv.get("sim_coaching"), sv.get("cross_notes")) if x
+                            )
+                            if sv.get("status") in {"revise_cad", "revise_sim", "warn"} and coaching_combined:
                                 try:
                                     with db() as conn:
                                         p_row = conn.execute(
@@ -555,7 +562,7 @@ def process_job(job):
                                             source="comsol_vision",
                                             context_summary=user_msg,
                                             error_detail=sv["summary"],
-                                            fix_summary=sv.get("cad_fix_prompt") or sv.get("cross_notes") or "",
+                                            fix_summary=coaching_combined,
                                             model_config=base_cfg,
                                         )
                                 except Exception:

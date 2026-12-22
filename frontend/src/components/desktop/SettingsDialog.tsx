@@ -297,7 +297,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       model: model.trim(),
       base_url: baseUrl.trim(),
       api_key: apiKey.trim() || null,
-      max_tokens: 4096,
+      max_tokens: 8192,
       timeout: 60,
       max_retries: 1,
     };

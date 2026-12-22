@@ -197,6 +197,7 @@ def run_comsol_vision_supervision(
             "status": "pass",
             "summary": "",
             "cad_fix_prompt": "",
+            "sim_coaching": "",
             "cross_notes": "",
         }
 
@@ -236,6 +237,7 @@ def run_comsol_vision_supervision(
             "status": status,
             "summary": str(parsed.get("summary") or "").strip()[:800],
             "cad_fix_prompt": str(parsed.get("cad_fix_prompt") or "").strip()[:400],
+            "sim_coaching": str(parsed.get("sim_coaching") or "").strip()[:400],
             "cross_notes": str(parsed.get("cross_notes") or "").strip()[:400],
         }
     except Exception as exc:
