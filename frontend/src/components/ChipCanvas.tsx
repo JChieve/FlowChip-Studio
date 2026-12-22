@@ -122,6 +122,11 @@ function normalizePreviewShapes(previewData?: PreviewData | null): PreviewShape[
         holes: Array.isArray(s.holes)
           ? s.holes.filter((h) => Array.isArray(h) && h.length >= 3)
           : [],
+        layer: s.layer,
+        z_bottom: s.z_bottom,
+        z_top: s.z_top,
+        kind: s.kind,
+        color: s.color,
       }));
   }
   if (Array.isArray(previewData.outlines) && previewData.outlines.length > 0) {
@@ -1057,58 +1062,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       <div className="canvas-info">
         {mode === 'preview' ? (
           <>
-            <span className="badge mono">
+            <span className="badge mono whitespace-nowrap">
               {versionLabel}
               {geometryId ? ` · ${geometryId.slice(0, 8)}` : ''}
             </span>
-            <span className="badge mono">H = {h} μm</span>
-            <span className="badge mono">{design.chip_type}</span>
-            {(() => {
-              const rawShapes = previewData?.shapes || [];
-              const layerMap = new Map<string, { color: string; kind: string }>();
-              for (const s of rawShapes) {
-                const ln = s.layer || 'main';
-                if (ln !== 'main' && !layerMap.has(ln)) {
-                  layerMap.set(ln, { color: s.color || '#3b82f6', kind: s.kind || 'fluid' });
-                }
-              }
-              if (layerMap.size === 0) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-1" style={{ marginLeft: 4 }}>
-                  {Array.from(layerMap.entries()).map(([lname, meta]) => {
-                    const isHidden = Boolean(hiddenLayers[lname]);
-                    return (
-                      <button
-                        key={lname}
-                        type="button"
-                        onClick={() => setHiddenLayers((prev) => ({ ...prev, [lname]: !prev[lname] }))}
-                        title={isHidden ? `点击显示图层 ${lname}` : `点击隐藏图层 ${lname}`}
-                        className="badge mono"
-                        style={{
-                          cursor: 'pointer',
-                          opacity: isHidden ? 0.42 : 1,
-                          borderColor: isHidden ? 'var(--border)' : meta.color,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: '50%',
-                            background: meta.color,
-                            display: 'inline-block',
-                          }}
-                        />
-                        <span>{lname}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+            <span className="badge mono whitespace-nowrap">H = {h} μm</span>
+            <span className="badge mono whitespace-nowrap">{design.chip_type}</span>
           </>
         ) : (
           <>
@@ -1203,6 +1162,73 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           )}
         </svg>
       )}
+
+      {mode === 'preview' && (() => {
+        const rawShapes = previewData?.shapes || [];
+        const layerMap = new Map<string, { color: string; kind: string }>();
+        for (const s of rawShapes) {
+          const ln = s.layer || 'main';
+          if (ln !== 'main' && !layerMap.has(ln)) {
+            layerMap.set(ln, { color: s.color || '#3b82f6', kind: s.kind || 'fluid' });
+          }
+        }
+        if (layerMap.size === 0) return null;
+        return (
+          <div
+            style={{
+              position: 'absolute',
+              left: 12,
+              bottom: 12,
+              zIndex: 6,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 6,
+              maxWidth: 'calc(100% - 24px)',
+              padding: '5px 8px',
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'color-mix(in srgb, var(--surface) 92%, transparent)',
+              backdropFilter: 'blur(6px)',
+            }}
+          >
+            <span style={{ fontSize: 11, color: 'var(--text-3)', fontWeight: 600 }}>图层</span>
+            {Array.from(layerMap.entries()).map(([lname, meta]) => {
+              const isHidden = Boolean(hiddenLayers[lname]);
+              return (
+                <button
+                  key={lname}
+                  type="button"
+                  onClick={() => setHiddenLayers((prev) => ({ ...prev, [lname]: !prev[lname] }))}
+                  title={isHidden ? `点击显示图层 ${lname}` : `点击隐藏图层 ${lname}`}
+                  className="badge mono whitespace-nowrap"
+                  style={{
+                    cursor: 'pointer',
+                    opacity: isHidden ? 0.4 : 1,
+                    borderColor: isHidden ? 'var(--border)' : meta.color,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 7px',
+                    fontSize: 11,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: meta.color,
+                      display: 'inline-block',
+                    }}
+                  />
+                  <span>{lname}</span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {mode === 'preview' && (
         <div className="canvas-toolbar">
