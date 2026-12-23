@@ -158,7 +158,12 @@ def pillar_array(
 ) -> ShapeRef:
     """Create a micropillar obstacle array (intended for `chip.subtract(pillars)`)."""
     minx, miny, maxx, maxy = bounds
-    r = float(diameter) / 2.0
+    diameter = float(diameter)
+    pitch_x = float(pitch_x)
+    pitch_y = float(pitch_y)
+    if diameter <= 0 or pitch_x <= 0 or pitch_y <= 0:
+        raise ValueError(f"pillar_array requires positive diameter ({diameter}), pitch_x ({pitch_x}), and pitch_y ({pitch_y})")
+    r = diameter / 2.0
     pillars = []
     col = 0
     x = minx + r
@@ -169,6 +174,8 @@ def pillar_array(
         while y <= maxy - r + 1e-6:
             px = x + (stagger_x if row % 2 == 1 else 0.0)
             if minx + r - 1e-6 <= px <= maxx - r + 1e-6:
+                if len(pillars) >= 20_000:
+                    raise ValueError("pillar_array exceeds maximum 20,000 pillars; increase pitch or shrink bounds")
                 if shape == "square":
                     pillars.append(Polygon([
                         (px - r, y - r), (px + r, y - r), (px + r, y + r), (px - r, y + r),
@@ -191,6 +198,12 @@ def spiral(
     spacing: float = 400.0,
     center: Anchor | tuple[float, float] = (0.0, 0.0),
 ) -> ShapeRef:
+    turns = float(turns)
+    inner_radius = float(inner_radius)
+    channel_width = float(channel_width)
+    spacing = float(spacing)
+    if turns <= 0 or channel_width <= 0 or spacing <= 0 or inner_radius < 0:
+        raise ValueError("spiral requires turns > 0, channel_width > 0, spacing > 0, and inner_radius >= 0")
     cx, cy = (center.x, center.y) if isinstance(center, Anchor) else (float(center[0]), float(center[1]))
     steps = max(48, int(turns * 64))
     pts = []
@@ -199,10 +212,14 @@ def spiral(
         r = inner_radius + (spacing / (2.0 * math.pi)) * t
         pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
     poly = LineString(pts).buffer(channel_width / 2.0, cap_style=1, join_style=1, quad_segs=12)
+    dx0, dy0 = pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]
+    n0 = math.hypot(dx0, dy0) or 1.0
+    dx1, dy1 = pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1]
+    n1 = math.hypot(dx1, dy1) or 1.0
     return ShapeRef(
         geom=poly,
-        inlets=[Anchor(pts[0][0], pts[0][1], 0.0, -1.0, channel_width)],
-        outlets=[Anchor(pts[-1][0], pts[-1][1], 0.0, 1.0, channel_width)],
+        inlets=[Anchor(pts[0][0], pts[0][1], dx0 / n0, dy0 / n0, channel_width)],
+        outlets=[Anchor(pts[-1][0], pts[-1][1], dx1 / n1, dy1 / n1, channel_width)],
     )
 
 

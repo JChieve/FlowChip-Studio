@@ -274,6 +274,8 @@ export const App: React.FC = () => {
 
   const activeProjectIdRef = useRef<string | null>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
+  const activeRunIdRef = useRef<string | null>(liveRun?.id ?? null);
+  activeRunIdRef.current = liveRun?.id ?? null;
   const liveRunStatusRef = useRef<RunStatus | undefined>(liveRun?.status);
   liveRunStatusRef.current = liveRun?.status;
   const sseCleanupRef = useRef<(() => void) | null>(null);
@@ -466,6 +468,7 @@ export const App: React.FC = () => {
       sseCleanupRef.current?.();
       sseCleanupRef.current = null;
       setSseNotice(null);
+      activeRunIdRef.current = snapshot.id;
       setLiveRun(snapshot);
       localStorage.setItem(ACTIVE_RUN_KEY, snapshot.id);
       if (snapshot.pending?.parameters) {
@@ -501,7 +504,7 @@ export const App: React.FC = () => {
           if (TERMINAL_RUNS.has(status)) {
             void fetchRunSnapshot(snapshot.id)
               .then((fresh) => {
-                if (fresh.project_id !== activeProjectIdRef.current) return;
+                if (fresh.project_id !== activeProjectIdRef.current || activeRunIdRef.current !== snapshot.id) return;
                 setLiveRun(fresh);
                 void syncJobAndProject(fresh.job_id, fresh.project_id);
               })
@@ -1056,9 +1059,14 @@ export const App: React.FC = () => {
 
   const handleCancelRun = useCallback(async () => {
     if (!liveRun || cancelling) return;
+    const targetRunId = liveRun.id;
+    const targetProjectId = liveRun.project_id;
     setCancelling(true);
     try {
-      const snap = await cancelRun(liveRun.id);
+      const snap = await cancelRun(targetRunId);
+      if (activeProjectIdRef.current !== targetProjectId || activeRunIdRef.current !== targetRunId) {
+        return;
+      }
       sseCleanupRef.current?.();
       setLiveRun(snap);
       setLiveTools((prev) =>

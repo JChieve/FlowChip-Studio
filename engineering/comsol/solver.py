@@ -404,13 +404,13 @@ def _shapes_from_dxf(dxf_path: Path) -> list[dict[str, Any]]:
     if not rings:
         raise ValueError("No closed LWPOLYLINE found in geometry.dxf")
 
-    has_explicit_hole_layer = any(r["layer"] == "HOLES" for r in rings)
+    has_explicit_hole_layer = any(r["layer"] == "HOLES" or r["layer"].endswith("_HOLES") for r in rings)
     exteriors: list[dict[str, Any]] = []
     holes: list[dict[str, Any]] = []
 
     if has_explicit_hole_layer:
         for r in rings:
-            if r["layer"] == "HOLES":
+            if r["layer"] == "HOLES" or r["layer"].endswith("_HOLES"):
                 holes.append(r)
             else:
                 exteriors.append({"exterior": r["pts"], "area": r["area"], "holes": []})
@@ -448,6 +448,8 @@ def _load_shapes(job_dir: Path) -> list[dict[str, Any]]:
             parsed: list[dict[str, Any]] = []
             for s in raw_shapes:
                 if not isinstance(s, dict):
+                    continue
+                if str(s.get("kind") or "fluid").lower() != "fluid":
                     continue
                 ext = _dedup_ring([(float(p[0]), float(p[1])) for p in (s.get("exterior") or [])])
                 if len(ext) < 3:
@@ -713,8 +715,6 @@ def _port_diameter_um(port: dict[str, Any]) -> float | None:
 
 def _needs_circular_port(port: dict[str, Any], chip_type: str) -> bool:
     if port.get("port_diameter_um") is not None or port.get("diameter_um") is not None:
-        return True
-    if chip_type == "blocks":
         return True
     nx, ny, _nz = [float(v) for v in port.get("normal", [0.0, 0.0, 1.0])]
     return math.hypot(nx, ny) < 1e-6

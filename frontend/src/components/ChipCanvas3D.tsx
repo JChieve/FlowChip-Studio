@@ -132,7 +132,8 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const roomEnv = new RoomEnvironment();
-    const envTex = pmrem.fromScene(roomEnv, 0.04).texture;
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    const envTex = envRT.texture;
     (roomEnv as unknown as { dispose?: () => void }).dispose?.();
     scene.environment = envTex;
 
@@ -579,9 +580,14 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
       controls.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
+      envRT.dispose();
       envTex.dispose();
       pmrem.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
+      container.innerHTML = '';
+      cameraRef.current = null;
+      controlsRef.current = null;
     };
   }, [previewData, hUm, isBlocks, zScale, showPdms, wireframe]);
 

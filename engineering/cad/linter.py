@@ -176,11 +176,11 @@ def lint_shapes(
                 str(p.get("name") or "").strip(),
                 float((p.get("center_um") or [0.0, 0.0])[0]),
                 float((p.get("center_um") or [0.0, 0.0])[1]),
-                float(p.get("diameter_um") or 0.0) / 2.0,
+                float(p.get("diameter_um") or p.get("port_diameter_um") or 0.0) / 2.0,
                 str(p.get("layer") or "main"),
             )
             for p in ports
-            if float(p.get("diameter_um") or 0.0) > 0.0
+            if float(p.get("diameter_um") or p.get("port_diameter_um") or 0.0) > 0.0
         ]
         for i in range(len(well_ports)):
             n1, x1, y1, r1, l1 = well_ports[i]

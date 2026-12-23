@@ -528,15 +528,19 @@ def register_compute_routes(app: FastAPI, owner_dep: Callable[..., str] | None =
                 )
                 with db(write=True) as conn:
                     conn.execute(
-                        "UPDATE compute_tasks SET status='failed', error=?, finished_at=? WHERE id=?",
-                        (f"Artifact validation failed: {exc}", now(), task_id),
+                        "UPDATE compute_tasks SET status='failed', error=?, finished_at=? "
+                        "WHERE id=? AND status='running' AND worker_node=?",
+                        (f"Artifact validation failed: {exc}", now(), task_id, scoped_id),
                     )
                 raise HTTPException(422, f"Invalid simulation artifacts: {exc}") from None
             with db(write=True) as conn:
-                conn.execute(
-                    "UPDATE compute_tasks SET status='succeeded', result=?, finished_at=? WHERE id=?",
-                    (encode(validated), now(), task_id),
+                cur = conn.execute(
+                    "UPDATE compute_tasks SET status='succeeded', result=?, finished_at=? "
+                    "WHERE id=? AND status='running' AND worker_node=?",
+                    (encode(validated), now(), task_id, scoped_id),
                 )
+                if cur.rowcount == 0:
+                    raise HTTPException(409, "TASK_NO_LONGER_RUNNING")
             LOG.info(
                 "Compute task succeeded: task_id=%s job_id=%s node=%s artifacts=%d",
                 task_id, row["job_id"], scoped_id, len(body.artifacts_b64),
@@ -557,8 +561,11 @@ def register_compute_routes(app: FastAPI, owner_dep: Callable[..., str] | None =
             task_id, row["job_id"], scoped_id, "solver.log" in body.artifacts_b64, err_msg,
         )
         with db(write=True) as conn:
-            conn.execute(
-                "UPDATE compute_tasks SET status='failed', error=?, finished_at=? WHERE id=?",
-                (err_msg, now(), task_id),
+            cur = conn.execute(
+                "UPDATE compute_tasks SET status='failed', error=?, finished_at=? "
+                "WHERE id=? AND status='running' AND worker_node=?",
+                (err_msg, now(), task_id, scoped_id),
             )
+            if cur.rowcount == 0:
+                raise HTTPException(409, "TASK_NO_LONGER_RUNNING")
         return {"ok": True, "status": "failed"}

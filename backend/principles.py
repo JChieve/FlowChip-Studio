@@ -20,7 +20,7 @@ from typing import Any
 
 from backend import agent_team, llm
 from backend.llm_client import LLMMessage
-from backend.storage import db, encode, now, uid
+from backend.storage import db, encode, now, root, uid
 
 LOG = logging.getLogger("flowchip.principles")
 
@@ -71,6 +71,7 @@ BUILTIN_PRINCIPLES: tuple[dict[str, Any], ...] = (
 )
 
 _SEED_LOCK = threading.Lock()
+_SEEDED_OWNERS: set[tuple[str, str]] = set()
 _CORRECTION_CUES = (
     "错了", "不对", "没连", "没接", "重叠", "粘连", "反了", "短路",
     "太近", "太宽", "太窄", "改为", "改成", "修正", "重新画", "不要用",
@@ -107,7 +108,23 @@ def ensure_builtin_principles(owner: str) -> None:
     """Seed foundational first principles once per owner (never re-adds deleted items)."""
     if not owner:
         return
+    cache_key = (str(root()), owner)
+    if cache_key in _SEEDED_OWNERS:
+        return
     with _SEED_LOCK:
+        if cache_key in _SEEDED_OWNERS:
+            return
+        try:
+            with db() as conn:
+                seeded = conn.execute(
+                    "SELECT 1 FROM engineering_principle_seeds WHERE owner=?",
+                    (owner,),
+                ).fetchone()
+                if seeded:
+                    _SEEDED_OWNERS.add(cache_key)
+                    return
+        except Exception:
+            pass
         with db(write=True) as conn:
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS engineering_principle_seeds (
@@ -120,6 +137,7 @@ def ensure_builtin_principles(owner: str) -> None:
                 (owner,),
             ).fetchone()
             if seeded:
+                _SEEDED_OWNERS.add(cache_key)
                 return
             ts = now()
             for item in BUILTIN_PRINCIPLES:
@@ -141,6 +159,7 @@ def ensure_builtin_principles(owner: str) -> None:
                 "INSERT OR IGNORE INTO engineering_principle_seeds(owner, seeded_at) VALUES(?,?)",
                 (owner, ts),
             )
+            _SEEDED_OWNERS.add(cache_key)
             LOG.info("Seeded %d builtin first principles for owner=%s", len(BUILTIN_PRINCIPLES), owner)
 
 

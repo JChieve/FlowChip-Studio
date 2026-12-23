@@ -172,18 +172,21 @@ MIGRATIONS = [
 
 def init() -> None:
     """Initialize SQLite WAL database and run all pending schema migrations idempotently."""
+    from filelock import FileLock
+
     root().mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        current = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        for version, fn in MIGRATIONS:
-            if current < version:
-                LOG.info("Applying SQLite schema migration v%d -> v%d", current, version)
-                fn(conn)
-                conn.execute(f"PRAGMA user_version = {version}")
-                conn.commit()
-                current = version
-    finally:
-        conn.close()
+    with FileLock(str(root() / "db-migrate.lock"), timeout=30):
+        conn = sqlite3.connect(root() / "flowchip.sqlite3", timeout=15)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            for version, fn in MIGRATIONS:
+                if current < version:
+                    LOG.info("Applying SQLite schema migration v%d -> v%d", current, version)
+                    fn(conn)
+                    conn.execute(f"PRAGMA user_version = {version}")
+                    conn.commit()
+                    current = version
+        finally:
+            conn.close()

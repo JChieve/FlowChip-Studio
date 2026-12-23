@@ -194,7 +194,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     if (!/^https?:\/\/[^/\s]+/i.test(cleanUrl)) return;
     if (provider !== 'ollama' && cleanKey.length < 8) return;
     let cancelled = false;
+    let started = false;
     const timer = window.setTimeout(() => {
+      started = true;
       setDiscovering(true);
       discoverModelsDraft({
         provider,
@@ -214,12 +216,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           // Silent on auto-discover; manual button still reports detailed errors
         })
         .finally(() => {
+          started = false;
           if (!cancelled) setDiscovering(false);
         });
     }, 650);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      if (started) setDiscovering(false);
     };
   }, [isOpen, activeTab, provider, baseUrl, apiKey, editingId]);
 

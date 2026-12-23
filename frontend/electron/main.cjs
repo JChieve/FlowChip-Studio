@@ -36,13 +36,28 @@ function trusted(url) {
   } catch { return false; }
 }
 
+function assertTrustedIpc(event) {
+  if (
+    event.sender !== mainWindow?.webContents ||
+    event.senderFrame !== event.sender.mainFrame ||
+    !trusted(event.senderFrame.url)
+  ) {
+    throw Error('Unauthorized desktop request');
+  }
+}
+
 // Keep the original storage origin, but resolve it exclusively against bundled files.
 function staticAssets() {
   const root = path.resolve(__dirname, '..', 'dist');
   protocol.handle('http', request => {
     const url = new URL(request.url);
     if (url.origin !== BACKEND_URL) return net.fetch(request, { bypassCustomProtocolHandlers: true });
-    const name = decodeURIComponent(url.pathname.slice(1)) || 'index.html';
+    let name;
+    try {
+      name = decodeURIComponent(url.pathname.slice(1)) || 'index.html';
+    } catch {
+      return new Response(null, { status: 400 });
+    }
     const file = path.resolve(root, name);
     if (request.method !== 'GET' || !file.startsWith(root + path.sep) ||
         !/^(index\.html|[\w./-]+\.(?:js|css|png|ico|svg|webp|woff2?|jpg|wasm|json))$/.test(name))
@@ -52,9 +67,8 @@ function staticAssets() {
 }
 
 ipcMain.handle('fc:local', (event, frame) => {
-  if (!IPC || !pipe || event.sender !== mainWindow?.webContents ||
-      event.senderFrame !== event.sender.mainFrame || !trusted(event.senderFrame.url))
-    throw Error('Unauthorized desktop request');
+  if (!IPC || !pipe) throw Error('Unauthorized desktop request');
+  assertTrustedIpc(event);
   return pipe.request(frame);
 });
 
@@ -335,7 +349,7 @@ async function ensureLocalBackend() {
   return backendBootPromise;
 }
 
-function stopOwnedBackend() {
+function stopOwnedBackend({ sync = false } = {}) {
   if (!backendProcess || backendProcess.killed) {
     backendProcess = null;
     return;
@@ -344,17 +358,28 @@ function stopOwnedBackend() {
   backendProcess = null;
   try {
     if (process.platform === 'win32' && proc.pid) {
-      const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      killer.on('error', () => {
-        try {
-          proc.kill();
-        } catch {
-          // ignore
+      if (sync) {
+        const res = require('child_process').spawnSync('taskkill', ['/pid', String(proc.pid), '/t', '/f'], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 5000,
+        });
+        if (res.error) {
+          try { proc.kill(); } catch { /* ignore */ }
         }
-      });
+      } else {
+        const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+        killer.on('error', () => {
+          try {
+            proc.kill();
+          } catch {
+            // ignore
+          }
+        });
+      }
     } else {
       proc.kill('SIGTERM');
     }
@@ -718,7 +743,8 @@ ipcMain.handle('fc:notify', (_ev, payload) => {
   }
 });
 
-ipcMain.handle('fc:save-file', async (_ev, payload) => {
+ipcMain.handle('fc:save-file', async (event, payload) => {
+  assertTrustedIpc(event);
   const win = getLiveWindow();
   if (!win) {
     return { ok: false, saved: false, canceled: false, error: 'Window unavailable' };
@@ -753,7 +779,8 @@ ipcMain.handle('fc:save-file', async (_ev, payload) => {
   }
 });
 
-ipcMain.handle('fc:open-external', async (_ev, url) => {
+ipcMain.handle('fc:open-external', async (event, url) => {
+  assertTrustedIpc(event);
   if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
     await shell.openExternal(url);
   }
@@ -809,7 +836,8 @@ function saveDataDirPref(nextDir) {
 
 ipcMain.handle('fc:get-data-dir', () => resolveDataDir());
 
-ipcMain.handle('fc:open-data-dir', async () => {
+ipcMain.handle('fc:open-data-dir', async (event) => {
+  assertTrustedIpc(event);
   const dir = resolveDataDir();
   try {
     fs.mkdirSync(dir, { recursive: true });
@@ -820,7 +848,8 @@ ipcMain.handle('fc:open-data-dir', async () => {
   }
 });
 
-ipcMain.handle('fc:choose-data-dir', async () => {
+ipcMain.handle('fc:choose-data-dir', async (event) => {
+  assertTrustedIpc(event);
   const win = getLiveWindow();
   if (!win) return { ok: false, canceled: false, error: 'Window unavailable' };
   const oldDir = resolveDataDir();
@@ -848,7 +877,7 @@ ipcMain.handle('fc:choose-data-dir', async () => {
       stopOwnedBackend();
       await stopped;
     }
-    // Preserve saved encrypted API keys & database when moving to an empty folder
+    // Preserve saved encrypted API keys, database, and job artifacts when moving to an empty folder
     for (const fname of ['llm.key', 'flowchip.sqlite3', 'flowchip.sqlite3-wal', 'flowchip.sqlite3-shm']) {
       const src = path.join(oldDir, fname);
       const dst = path.join(nextDir, fname);
@@ -857,6 +886,17 @@ ipcMain.handle('fc:choose-data-dir', async () => {
           fs.copyFileSync(src, dst);
         } catch {
           // ignore non-fatal copy error
+        }
+      }
+    }
+    for (const dname of ['jobs', 'flywheel']) {
+      const src = path.join(oldDir, dname);
+      const dst = path.join(nextDir, dname);
+      if (fs.existsSync(src)) {
+        try {
+          fs.cpSync(src, dst, { recursive: true, force: false, errorOnExist: false });
+        } catch {
+          // ignore non-fatal directory copy error
         }
       }
     }
@@ -888,12 +928,12 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
-  stopOwnedBackend();
+  stopOwnedBackend({ sync: true });
 });
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    stopOwnedBackend();
+    stopOwnedBackend({ sync: true });
     app.quit();
   }
 });

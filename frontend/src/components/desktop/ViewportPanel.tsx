@@ -1,4 +1,4 @@
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -118,6 +118,14 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
   const has3DFieldArt = artifacts.some((a) => a.name === 'sim_field_3d.json');
   const activeSimImg = simImageUrls[simField];
+
+  useEffect(() => {
+    if (!has3DFieldArt && simViewMode === '3d') {
+      setSimViewMode('2d');
+    } else if (has3DFieldArt && simViewMode === '3d' && !simField3D && !sim3DLoading) {
+      onLoadSimField3D();
+    }
+  }, [has3DFieldArt, simViewMode, simField3D, sim3DLoading, onLoadSimField3D]);
 
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-[var(--bg-sidebar)]">

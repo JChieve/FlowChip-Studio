@@ -790,10 +790,27 @@ def run_worker(mode="all"):
 
             max_workers = max(1, min(6, int(os.getenv("FLOWCHIP_MAX_CONCURRENT_RUNS", "3") or "3")))
             LOG.info("Worker started in mode=runs (max_concurrent_runs=%d)", max_workers)
-            active_futures = set()
+            active_futures = {}
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fc-run") as pool:
                 while True:
-                    active_futures = {f for f in active_futures if not f.done()}
+                    for fut in list(active_futures):
+                        if not fut.done():
+                            continue
+                        run_id = active_futures.pop(fut)
+                        try:
+                            exc = fut.exception()
+                        except Exception as check_exc:
+                            exc = check_exc
+                        if exc is not None:
+                            LOG.exception("Run supervisor future crashed for run %s", run_id, exc_info=exc)
+                            try:
+                                with db(write=True) as conn:
+                                    cur = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
+                                    if cur and cur["status"] == "parsing":
+                                        set_run(conn, run_id, "failed", error_code="INTERNAL_ERROR")
+                                        event(conn, run_id, "failed", f"运行调度异常: {type(exc).__name__}", error_code="INTERNAL_ERROR")
+                            except Exception:
+                                LOG.exception("Failed to mark crashed run %s as failed", run_id)
                     dispatched = False
                     while len(active_futures) < max_workers:
                         row = _claim_next_run()
@@ -801,7 +818,7 @@ def run_worker(mode="all"):
                             break
                         dispatched = True
                         fut = pool.submit(_run_cancellable_subprocess, "--exec-run", row["id"], row["id"])
-                        active_futures.add(fut)
+                        active_futures[fut] = row["id"]
                     if not dispatched:
                         time.sleep(.4)
         else:

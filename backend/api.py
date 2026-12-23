@@ -4,6 +4,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,11 +33,12 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="FlowChip Studio", version="2.0.0", lifespan=lifespan)
 install_fastapi_error_logging(app)
 
+_LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
 origins = [v.strip() for v in os.getenv("FLOWCHIP_CORS_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"]
 if is_local_mode():
     cors_kwargs = {
         "allow_origins": origins,
-        "allow_origin_regex": r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9.-]+\.qoder\.zone$",
+        "allow_origin_regex": _LOOPBACK_ORIGIN_RE.pattern,
         "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         "allow_headers": ["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
     }
@@ -47,7 +49,9 @@ if is_local_mode():
     @app.middleware("http")
     async def _private_network_access_header(request: Request, call_next):
         response = await call_next(request)
-        if request.headers.get("access-control-request-private-network", "").lower() == "true":
+        origin = request.headers.get("origin", "")
+        origin_allowed = bool(origin) and (origin in origins or bool(_LOOPBACK_ORIGIN_RE.match(origin)))
+        if origin_allowed and request.headers.get("access-control-request-private-network", "").lower() == "true":
             response.headers["Access-Control-Allow-Private-Network"] = "true"
         return response
 elif origins:

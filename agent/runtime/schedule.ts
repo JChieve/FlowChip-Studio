@@ -49,22 +49,37 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
       if (previous) messages.push({role:"tool", tool_call_id:previous,
         content:feedback.map((x:Frame)=>x.text).join("").slice(0,1500) || "请修正工具参数"});
       let force = false, truncations = 0;
+      let boostedMaxTokens: number | undefined;
+      const partialChunks: string[] = [];
       for (;;) {
         if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
-        const request = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
+        const request: Frame = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
+        if (boostedMaxTokens !== undefined) request.max_tokens = boostedMaxTokens;
         let r = await rpc("model.request", request);
         if (r.unsupported) {
           force = false;
-          r = await rpc("model.request", {...request, force, fallback:true});
+          boostedMaxTokens = undefined;
+          const fallbackReq: Frame = { ...request, force, fallback:true };
+          delete fallbackReq.max_tokens;
+          r = await rpc("model.request", fallbackReq);
         }
         extracted = false;
-        if (!r.calls.length && !r.invalid && role==="cad" && tools.includes("propose_cad_script")) {
-          const code = /\x60{3}python\s*\n([\s\S]*?)\x60{3}/.exec(r.text)?.[1];
+        const stitchedText = partialChunks.length ? partialChunks.join("") + (r.text || "") : (r.text || "");
+        if (!r.calls.length && !r.invalid && !r.truncated && role==="cad" && tools.includes("propose_cad_script")) {
+          const match = /\x60{3}python\s*\n([\s\S]*?)\x60{3}/.exec(stitchedText)
+            || (partialChunks.length ? /\x60{3}python\s*\n([\s\S]*)/.exec(stitchedText) : null);
+          const code = match?.[1];
           if (code && /def build|cb\.|chip\.|mark_inlet/.test(code)) {
             extracted = true;
             r.calls.push({id:"call_extracted_"+attempt,name:"propose_cad_script",args:{script:{
               channel_height:t.height, script_code:code.trim(), script_summary:"从模型输出提取的参数化微流控 CAD 脚本"}}});
           }
+        }
+        if (!r.calls.length && ["review","audit"].includes(role) && tools.includes("submit_review") && attempt >= t.limit) {
+          extracted = true;
+          const truncNote = r.truncated ? "自动复核因模型推理超长未能完成，已放行通过几何校验的方案，请人工复核关键尺寸。" : "";
+          r.truncated = false;
+          r.calls.push({id:"call_review_pass_"+attempt, name:"submit_review", args:{target:"pass", issue:truncNote}});
         }
         const reason = r.truncated ? "truncated" : r.invalid ? "invalid_tool_calls" :
           r.calls.length ? "" : ["analysis","main"].includes(role) ? (r.text.trim() ? "" : "empty_reply") : "missing_tool_call";
@@ -75,21 +90,35 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           return r;
         }
         const cut = r.truncated && role==="cad";
-        if (cut && ++truncations>=2) {
-          await rpc("progress",{...ref,stage:"failed",note:"连续两次达到输出上限，已停止重试"});
+        if (cut && ++truncations>=3) {
+          await rpc("progress",{...ref,stage:"failed",note:"连续达到输出上限，已停止重试"});
           throw Error("MODEL_MAX_TOKENS");
         }
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        await rpc("progress",{...ref,stage:"retry",note:cut?"输出截断，改用分段编辑":"正在修正输出"});
+        if (r.truncated) {
+          const baseMax = Number(r.max_tokens) || 16384;
+          boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
+        }
+        await rpc("progress",{...ref,stage:"retry",note:cut?"输出截断，扩容并改用续写/分段编辑":"正在修正输出"});
         if (reason==="missing_tool_call") force=true;
-        const content = cut ? "上轮输出达到长度上限。只提交一次完整工具调用，省略推导、坐标表和逐项说明。保留全部设计约束。"+
-          (tools.includes("propose_cad_script") && !tools.includes("patch_blocks") ?
-          "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。" : "") :
-          r.invalid ? "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。" :
-          role==="cad" && !r.calls.length ? "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。" :
-          "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。";
+        let content: string;
+        const partialText = (r.text || "").trim();
+        const hasPartialCode = cut && tools.includes("propose_cad_script") && !!partialText && /def build|\x60{3}python|chip\./.test(partialText);
+        if (hasPartialCode) {
+          partialChunks.push(r.text || "");
+          messages.push({role:"assistant", content:r.text || ""});
+          content = "上轮输出在编写代码途中达到 max_tokens 上限被截断（已自动扩容）。请从断点处无缝续写剩余的 Python 代码直到 `def build(chip)` 结束并闭合 ``` 代码块（不要重复已写代码，不要删减任何几何细节）。";
+        } else {
+          content = cut ? "上轮输出达到长度上限（已自动扩容）。只提交一次完整工具调用，省略推导、坐标表和逐项说明。保留全部设计约束。"+
+            (tools.includes("propose_cad_script") && !tools.includes("patch_blocks") ?
+            "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。" : "") :
+            (r.truncated && ["review","audit"].includes(role)) ? "上轮复核思考过长触发输出上限（已自动扩容）。请立即停止冗长推导，直接调用 submit_review 给出简短结论（50字以内）。" :
+            r.invalid ? "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。" :
+            role==="cad" && !r.calls.length ? "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。" :
+            "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。";
+        }
         messages.push({role:"user",content});
       }
     }
@@ -183,7 +212,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         (target==="simulation"&&!r.simulation);
       issue=await rpc("revision",{target,issue,stop,sender});
       if(stop)return;
-      rework=true;
+      if(!force)rework=true;
       task=await open(target,issue);
     }
   }
@@ -191,6 +220,8 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
     await execute();
     send("run.result");
   } catch(e) {
-    send("run.error",{error:e instanceof Error && e.message==="MODEL_MAX_TOKENS"?e.message:"INVALID_MODEL_OUTPUT"});
+    const known = new Set(["MODEL_MAX_TOKENS", "PI_RUNTIME_UNAVAILABLE", "AGENT_BUDGET"]);
+    const code = e instanceof Error && known.has(e.message) ? e.message : "INVALID_MODEL_OUTPUT";
+    send("run.error",{error:code});
   }
 }

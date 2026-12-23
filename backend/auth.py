@@ -58,13 +58,21 @@ def login_codes() -> dict[str, str]:
 
 
 def client_key(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
+    if os.getenv("FLOWCHIP_TRUST_PROXY", "").strip().lower() in {"1", "true", "yes"}:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
     return request.client.host if request.client else "unknown"
 
 
 def prune_failures(ckey: str, current: float) -> list[float]:
+    if len(_login_failures) > 1000:
+        for k in list(_login_failures):
+            kept = [ts for ts in _login_failures[k] if current - ts < LOGIN_WINDOW_SECONDS]
+            if kept:
+                _login_failures[k] = kept
+            else:
+                _login_failures.pop(k, None)
     recent = [ts for ts in _login_failures.get(ckey, []) if current - ts < LOGIN_WINDOW_SECONDS]
     if recent:
         _login_failures[ckey] = recent

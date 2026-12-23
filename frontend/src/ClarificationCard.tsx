@@ -18,8 +18,30 @@ export function parseClarification(text: string): {
   try {
     const parsed = JSON.parse(match[1]);
     if (Array.isArray(parsed?.questions) && parsed.questions.length > 0) {
-      const cleanText = text.replace(match[0], '').trim();
-      return { cleanText, questions: parsed.questions };
+      const validQuestions: ClarificationItem[] = parsed.questions
+        .filter(
+          (q: unknown): q is Record<string, unknown> =>
+            Boolean(q) &&
+            typeof q === 'object' &&
+            !Array.isArray(q) &&
+            typeof (q as Record<string, unknown>).id === 'string' &&
+            typeof (q as Record<string, unknown>).label === 'string' &&
+            Boolean((q as Record<string, unknown>).id) &&
+            Boolean((q as Record<string, unknown>).label)
+        )
+        .map((q: Record<string, unknown>) => ({
+          id: q.id as string,
+          label: q.label as string,
+          options: Array.isArray(q.options)
+            ? q.options.filter((opt): opt is string => typeof opt === 'string')
+            : undefined,
+          unit: typeof q.unit === 'string' ? q.unit : undefined,
+          placeholder: typeof q.placeholder === 'string' ? q.placeholder : undefined,
+        }));
+      if (validQuestions.length > 0) {
+        const cleanText = text.replace(match[0], '').trim();
+        return { cleanText, questions: validQuestions };
+      }
     }
   } catch {
     // fallback to plain text

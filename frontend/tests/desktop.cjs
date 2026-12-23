@@ -6,6 +6,7 @@ const net = require('node:net');
 const {connect} = require('../electron/pipe.cjs');
 const {randomUUID} = require('node:crypto');
 const root = path.resolve(__dirname,'../..');
+fs.mkdirSync(path.join(root,'.pytest_cache'),{recursive:true});
 const dir = fs.mkdtempSync(path.join(root,'.pytest_cache','desktop-'));
 const server = net.createServer(s=>s.destroy());
 const design = {chip_type:'T_junction',geometry:{unit:'um',continuous_channel_width:100,

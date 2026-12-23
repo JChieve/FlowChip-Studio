@@ -76,6 +76,7 @@ export const AgentModePicker: React.FC<AgentModePickerProps> = ({
     }
   }, [disabled, open]);
 
+  const modesKey = modes.join(',');
   useEffect(() => {
     if (open) {
       const idx = Math.max(0, modes.indexOf(selectedMode));
@@ -84,7 +85,8 @@ export const AgentModePicker: React.FC<AgentModePickerProps> = ({
         optionRefs.current[idx]?.focus();
       });
     }
-  }, [open, modes, selectedMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, modesKey, selectedMode]);
 
   if (modes.length === 0) return null;
 

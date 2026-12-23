@@ -180,8 +180,8 @@ async def _call_local_mcp(directory: Path, template_version: str, timeout: int) 
                     "include_artifacts": False,
                 },
             )
-            payload = _extract_mcp_payload(res)
-            return validate_solver_result(payload["result"], template_version)
+    payload = _extract_mcp_payload(res)
+    return validate_solver_result(payload["result"], template_version)
 
 
 async def _call_http_mcp(
@@ -215,10 +215,10 @@ async def _call_http_mcp(
                         "include_artifacts": True,
                     },
                 )
-                payload = _extract_mcp_payload(res)
-                artifacts_b64 = payload.get("artifacts_b64") or {}
-                write_artifacts_b64(directory, artifacts_b64)
-                return validate_solver_result(payload["result"], template_version)
+    payload = _extract_mcp_payload(res)
+    artifacts_b64 = payload.get("artifacts_b64") or {}
+    write_artifacts_b64(directory, artifacts_b64)
+    return validate_solver_result(payload["result"], template_version)
 
 
 def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeout: int) -> dict[str, Any]:
@@ -281,6 +281,12 @@ def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeou
     raise subprocess.TimeoutExpired(cmd="comsol_relay", timeout=timeout)
 
 
+def _unwrap_exc(exc: BaseException) -> BaseException:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return exc
+
+
 def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> dict[str, Any]:
     """Dispatch simulation to the configured COMSOL MCP or Remote Compute Relay backend."""
     mode = active_solver_mode()
@@ -292,9 +298,14 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
         token = os.getenv("FLOWCHIP_COMSOL_MCP_TOKEN", "").strip()
         try:
             return asyncio.run(_call_http_mcp(directory, template_version, url, token, timeout))
-        except TimeoutError as exc:
-            LOG.error("HTTP MCP timed out after %ss: job_id=%s url=%s", timeout, job_id, url)
-            raise subprocess.TimeoutExpired(cmd=url, timeout=timeout) from exc
+        except BaseException as exc:
+            leaf = _unwrap_exc(exc)
+            if isinstance(leaf, TimeoutError):
+                LOG.error("HTTP MCP timed out after %ss: job_id=%s url=%s", timeout, job_id, url)
+                raise subprocess.TimeoutExpired(cmd=url, timeout=timeout) from leaf
+            if leaf is not exc:
+                raise leaf from exc
+            raise
 
     if mode == "relay":
         return _solve_via_relay(job_id, directory, template_version, timeout)
@@ -302,9 +313,14 @@ def solve_with_comsol(job_id: str, directory: Path, template_version: str) -> di
     if mode == "mcp_local":
         try:
             return asyncio.run(_call_local_mcp(directory, template_version, timeout))
-        except TimeoutError as exc:
-            LOG.error("Local MCP timed out after %ss: job_id=%s", timeout, job_id)
-            raise subprocess.TimeoutExpired(cmd="comsol_mcp", timeout=timeout) from exc
+        except BaseException as exc:
+            leaf = _unwrap_exc(exc)
+            if isinstance(leaf, TimeoutError):
+                LOG.error("Local MCP timed out after %ss: job_id=%s", timeout, job_id)
+                raise subprocess.TimeoutExpired(cmd="engineering.comsol.mcp_server", timeout=timeout) from leaf
+            if leaf is not exc:
+                raise leaf from exc
+            raise
 
     LOG.error("Solver dispatch aborted: no COMSOL mode configured (job_id=%s)", job_id)
     raise RuntimeError("SOLVER_NOT_CONFIGURED")

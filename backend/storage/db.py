@@ -129,10 +129,11 @@ def load_last_simulation_summary(conn, project_id: str) -> dict[str, Any] | None
             sim_params = json.loads(row["parameters"]).get("simulation")
         except Exception:
             sim_params = None
+    result_dict = out.get("result") if isinstance(out.get("result"), dict) else {}
     return {
         "job_id": row["job_id"],
         "finished_at": row["finished_at"],
-        "metrics": out.get("metrics") or {},
+        "metrics": result_dict.get("metrics") or out.get("metrics") or {},
         "simulation_params": sim_params,
     }
 

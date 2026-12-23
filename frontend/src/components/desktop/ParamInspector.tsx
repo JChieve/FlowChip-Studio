@@ -209,6 +209,10 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
   const applyComplexJson = () => {
     try {
       const parsed = JSON.parse(jsonText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setJsonError('几何 JSON 必须是一个有效的非空对象');
+        return;
+      }
       onChange({ ...design, geometry: parsed });
       setJsonError(null);
     } catch (err) {

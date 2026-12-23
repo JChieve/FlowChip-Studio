@@ -2,6 +2,7 @@
 import logging
 import re
 import time
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import Depends, HTTPException
@@ -44,6 +45,9 @@ def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: fl
         clean_base = clean_base[:-3].rstrip("/")
     if not clean_base.startswith(("http://", "https://")):
         raise HTTPException(422, "INVALID_BASE_URL")
+    parsed_base = urlparse(clean_base)
+    if parsed_base.scheme not in {"http", "https"} or not parsed_base.hostname:
+        raise HTTPException(422, "INVALID_BASE_URL")
     headers = (
         {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
         if anthropic
@@ -54,10 +58,22 @@ def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: fl
         clean_base = clean_base.removesuffix("/openai/v1")
         path = "/v1/models"
     headers.update(llm.provider_headers({"provider": provider}))
+    url = clean_base + path
     with httpx.Client(timeout=min(float(timeout or 20.0), 30.0), follow_redirects=False) as client:
-        response = client.get(clean_base + path, headers=headers)
+        response = client.get(url, headers=headers)
+        for _ in range(3):
+            if not response.is_redirect or not response.headers.get("location"):
+                break
+            next_url = urljoin(str(response.url), response.headers["location"])
+            cur_u, nxt_u = urlparse(str(response.url)), urlparse(next_url)
+            if nxt_u.hostname != cur_u.hostname or nxt_u.scheme not in {"http", "https"}:
+                break
+            response = client.get(next_url, headers=headers)
         response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            raise HTTPException(502, "MODEL_LIST_UNAVAILABLE") from None
     raw_items = data.get("data") if isinstance(data, dict) else data
     if raw_items is None and isinstance(data, dict):
         raw_items = data.get("models", [])
@@ -229,9 +245,12 @@ def register_routes(app, owner):
         if not api_key and body.config_id:
             with db() as conn:
                 saved = llm.decrypt(owned(conn, body.config_id, identity)["config"])
-                api_key = saved.get("api_key", "")
-                if not base_url:
-                    base_url = saved.get("base_url", "")
+            saved_base = (saved.get("base_url") or "").strip().rstrip("/")
+            req_base = (base_url or saved_base).strip().rstrip("/")
+            if body.provider != saved.get("provider") or req_base != saved_base:
+                raise HTTPException(422, "API_KEY_REQUIRED_FOR_NEW_ENDPOINT")
+            api_key = saved.get("api_key", "")
+            base_url = saved.get("base_url", "")
         if not api_key and body.provider != "ollama":
             raise HTTPException(422, "API_KEY_REQUIRED")
         try:
@@ -242,6 +261,8 @@ def register_routes(app, owner):
             }
         except HTTPException:
             raise
+        except httpx.InvalidURL:
+            raise HTTPException(422, "INVALID_BASE_URL") from None
         except Exception as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             raise HTTPException(502, "MODEL_LIST_UNAVAILABLE" if status in {404, 405} else llm.error_code(exc)) from None
@@ -263,6 +284,10 @@ def register_routes(app, owner):
                 "models": [{"id": mid} for mid in model_ids],
                 "has_more": has_more,
             }
+        except HTTPException:
+            raise
+        except httpx.InvalidURL:
+            raise HTTPException(422, "INVALID_BASE_URL") from None
         except Exception as exc:
             # Some compatible services do not implement model discovery; IDs can be configured manually.
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None

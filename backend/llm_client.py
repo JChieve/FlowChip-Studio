@@ -339,6 +339,7 @@ class NativeChatModel:
     ) -> LLMResponse:
         from openai import OpenAI
 
+        owned_sdk_client: Any = None
         if self.client is not None:
             completions = self.client
         else:
@@ -352,7 +353,8 @@ class NativeChatModel:
                 kwargs["default_headers"] = self.default_headers
             if self.http_client is not None:
                 kwargs["http_client"] = self.http_client
-            completions = OpenAI(**kwargs).chat.completions
+            owned_sdk_client = OpenAI(**kwargs)
+            completions = owned_sdk_client.chat.completions
 
         payload_msgs: list[dict[str, Any]] = []
         for m in messages:
@@ -403,21 +405,31 @@ class NativeChatModel:
                     else {"type": "function", "function": {"name": self._tool_choice}}
                 )
 
-        # Always prefer SSE streaming for live SDK calls so long-running reasoning
-        # generations keep the HTTP connection alive and never hit Cloudflare/proxy 524 timeouts.
-        if self.client is None:
-            try:
-                return self._stream_openai(completions, req, on_text_delta)
-            except Exception as stream_exc:
-                status = getattr(stream_exc, "status_code", None)
-                if status is None and getattr(stream_exc, "response", None) is not None:
-                    status = getattr(stream_exc.response, "status_code", None)
-                if status not in {400, 422}:
-                    raise
-                # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
+        try:
+            # Always prefer SSE streaming for live SDK calls so long-running reasoning
+            # generations keep the HTTP connection alive and never hit Cloudflare/proxy 524 timeouts.
+            if self.client is None:
+                try:
+                    return self._stream_openai(completions, req, on_text_delta)
+                except Exception as stream_exc:
+                    status = getattr(stream_exc, "status_code", None)
+                    if status is None and getattr(stream_exc, "response", None) is not None:
+                        status = getattr(stream_exc.response, "status_code", None)
+                    if status not in {400, 422}:
+                        raise
+                    # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
 
-        resp = completions.create(**req)
-        choice = resp.choices[0]
+            resp = completions.create(**req)
+        finally:
+            if owned_sdk_client is not None and self.http_client is None:
+                try:
+                    owned_sdk_client.close()
+                except Exception:
+                    pass
+        choices = getattr(resp, "choices", None) or []
+        if not choices:
+            raise RuntimeError("INVALID_MODEL_OUTPUT")
+        choice = choices[0]
         msg = choice.message
         text = msg.content or ""
         parsed_calls: list[dict[str, Any]] = []
@@ -484,52 +496,60 @@ class NativeChatModel:
             status = getattr(exc, "status_code", None)
             if status is None and getattr(exc, "response", None) is not None:
                 status = getattr(exc.response, "status_code", None)
-            if status is not None and status not in {400, 422}:
+            if status not in {400, 422}:
                 raise
             # Fallback if provider does not support stream_options
             stream_req.pop("stream_options", None)
             stream_iter = completions.create(**stream_req)
 
-        for chunk in stream_iter:
-            usage_obj = getattr(chunk, "usage", None)
-            if usage_obj is not None:
-                in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
-                out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
-                tot_tok = int(getattr(usage_obj, "total_tokens", 0) or (in_tok + out_tok))
-                details = getattr(usage_obj, "prompt_tokens_details", None)
-                cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
-                usage_meta = {
-                    **_reasoning_usage(usage_obj),
-                    "input_tokens": in_tok,
-                    "output_tokens": out_tok,
-                    "total_tokens": tot_tok,
-                    "input_token_details": {"cache_read": cached},
-                }
-            choices = getattr(chunk, "choices", None) or []
-            if not choices:
-                continue
-            ch = choices[0]
-            if getattr(ch, "finish_reason", None):
-                finish_reason = ch.finish_reason
-            delta = getattr(ch, "delta", None)
-            if delta is None:
-                continue
-            piece = getattr(delta, "content", None)
-            if piece:
-                text_parts.append(piece)
-                if on_text_delta is not None:
-                    on_text_delta(piece)
-            for tc in getattr(delta, "tool_calls", None) or []:
-                idx = int(getattr(tc, "index", 0) or 0)
-                slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                if getattr(tc, "id", None):
-                    slot["id"] = tc.id
-                fn = getattr(tc, "function", None)
-                if fn is not None:
-                    if getattr(fn, "name", None):
-                        slot["name"] += fn.name
-                    if getattr(fn, "arguments", None):
-                        slot["arguments"] += fn.arguments
+        try:
+            for chunk in stream_iter:
+                usage_obj = getattr(chunk, "usage", None)
+                if usage_obj is not None:
+                    in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+                    out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+                    tot_tok = int(getattr(usage_obj, "total_tokens", 0) or (in_tok + out_tok))
+                    details = getattr(usage_obj, "prompt_tokens_details", None)
+                    cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+                    usage_meta = {
+                        **_reasoning_usage(usage_obj),
+                        "input_tokens": in_tok,
+                        "output_tokens": out_tok,
+                        "total_tokens": tot_tok,
+                        "input_token_details": {"cache_read": cached},
+                    }
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                ch = choices[0]
+                if getattr(ch, "finish_reason", None):
+                    finish_reason = ch.finish_reason
+                delta = getattr(ch, "delta", None)
+                if delta is None:
+                    continue
+                piece = getattr(delta, "content", None)
+                if piece:
+                    text_parts.append(piece)
+                    if on_text_delta is not None:
+                        on_text_delta(piece)
+                for tc in getattr(delta, "tool_calls", None) or []:
+                    idx = int(getattr(tc, "index", 0) or 0)
+                    slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    if getattr(tc, "id", None):
+                        slot["id"] = tc.id
+                    fn = getattr(tc, "function", None)
+                    if fn is not None:
+                        if getattr(fn, "name", None):
+                            slot["name"] += fn.name
+                        if getattr(fn, "arguments", None):
+                            slot["arguments"] += fn.arguments
+        finally:
+            close_fn = getattr(stream_iter, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
         parsed_calls: list[dict[str, Any]] = []
         invalid_calls: list[dict[str, Any]] = []
@@ -560,6 +580,7 @@ class NativeChatModel:
     ) -> LLMResponse:
         from anthropic import Anthropic
 
+        owned_sdk_client: Any = None
         if self.client is not None:
             client = self.client
         elif self._client is not None:
@@ -575,7 +596,21 @@ class NativeChatModel:
                 kwargs["default_headers"] = self.default_headers
             if self.http_client is not None:
                 kwargs["http_client"] = self.http_client
-            client = Anthropic(**kwargs)
+            owned_sdk_client = Anthropic(**kwargs)
+            client = owned_sdk_client
+
+        def _as_blocks(content: Any) -> list[dict[str, Any]]:
+            if isinstance(content, list):
+                return list(content)
+            text = str(content or "")
+            return [{"type": "text", "text": text}] if text else []
+
+        def _append_anth(role: str, content: Any) -> None:
+            if anth_msgs and anth_msgs[-1]["role"] == role:
+                merged = _as_blocks(anth_msgs[-1]["content"]) + _as_blocks(content)
+                anth_msgs[-1]["content"] = merged or [{"type": "text", "text": ""}]
+            else:
+                anth_msgs.append({"role": role, "content": content})
 
         system_parts: list[str] = []
         anth_msgs: list[dict[str, Any]] = []
@@ -583,14 +618,11 @@ class NativeChatModel:
             if m.role == "system":
                 system_parts.append(m.content)
             elif m.role == "tool":
-                anth_msgs.append({
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": m.tool_call_id or "toolu_0",
-                        "content": m.content,
-                    }],
-                })
+                _append_anth("user", [{
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id or "toolu_0",
+                    "content": m.content,
+                }])
             elif m.role == "assistant" and m.tool_calls:
                 blocks: list[dict[str, Any]] = []
                 if m.content:
@@ -602,7 +634,7 @@ class NativeChatModel:
                         "name": tc.get("name", ""),
                         "input": tc.get("args") if isinstance(tc.get("args"), dict) else {},
                     })
-                anth_msgs.append({"role": "assistant", "content": blocks})
+                _append_anth("assistant", blocks)
             elif m.images_b64 and m.role == "user":
                 blocks = [{"type": "text", "text": m.content}]
                 for b64 in m.images_b64:
@@ -610,9 +642,9 @@ class NativeChatModel:
                         "type": "image",
                         "source": {"type": "base64", "media_type": "image/png", "data": b64},
                     })
-                anth_msgs.append({"role": "user", "content": blocks})
+                _append_anth("user", blocks)
             else:
-                anth_msgs.append({"role": m.role, "content": m.content})
+                _append_anth(m.role, m.content)
 
         req: dict[str, Any] = {
             "model": self.model,
@@ -626,20 +658,36 @@ class NativeChatModel:
         if self._tools:
             req["tools"] = [tool_to_anthropic_schema(t) for t in self._tools]
             if self._tool_choice:
-                req["tool_choice"] = (
-                    {"type": self._tool_choice}
-                    if self._tool_choice in {"auto", "any"}
-                    else {"type": "tool", "name": self._tool_choice}
-                )
+                if self._tool_choice in {"auto", "any"}:
+                    req["tool_choice"] = {"type": self._tool_choice}
+                elif self._tool_choice == "required":
+                    req["tool_choice"] = {"type": "any"}
+                else:
+                    req["tool_choice"] = {"type": "tool", "name": self._tool_choice}
 
-        if on_text_delta is not None and self.client is None and hasattr(client.messages, "stream"):
-            with client.messages.stream(**req) as stream:
-                for text_chunk in stream.text_stream:
-                    if text_chunk:
-                        on_text_delta(text_chunk)
-                resp = stream.get_final_message()
-        else:
-            resp = client.messages.create(**req)
+        try:
+            if self.client is None and self._client is None and hasattr(client.messages, "stream"):
+                try:
+                    with client.messages.stream(**req) as stream:
+                        for text_chunk in stream.text_stream:
+                            if text_chunk and on_text_delta is not None:
+                                on_text_delta(text_chunk)
+                        resp = stream.get_final_message()
+                except Exception as stream_exc:
+                    status = getattr(stream_exc, "status_code", None)
+                    if status is None and getattr(stream_exc, "response", None) is not None:
+                        status = getattr(stream_exc.response, "status_code", None)
+                    if status not in {400, 422}:
+                        raise
+                    resp = client.messages.create(**req)
+            else:
+                resp = client.messages.create(**req)
+        finally:
+            if owned_sdk_client is not None and self.http_client is None:
+                try:
+                    owned_sdk_client.close()
+                except Exception:
+                    pass
         text_parts: list[str] = []
         parsed_calls: list[dict[str, Any]] = []
         for block in getattr(resp, "content", None) or []:

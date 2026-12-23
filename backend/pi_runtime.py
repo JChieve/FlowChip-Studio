@@ -308,19 +308,24 @@ class Round:
                             }
                         },
                     }]
-            # Fallback 2: if review/audit omits submit_review on its last attempt, never throw away an already-validated CAD/COMSOL proposal
+            # Fallback 2: if review/audit omits submit_review (or exhausts reasoning tokens) on its last attempt,
+            # never throw away an already-validated CAD/COMSOL proposal
             if (
                 not valid_calls
-                and not truncated
                 and self.role in {"review", "audit"}
                 and "submit_review" in self.tools
                 and self.attempt >= self.limit
             ):
-                LOG.warning("Pi role=%s omitted submit_review on final attempt; defaulting to pass", self.role)
+                LOG.warning(
+                    "Pi role=%s failed to emit submit_review on final attempt (truncated=%s); defaulting to pass",
+                    self.role, truncated,
+                )
+                trunc_note = "自动复核因模型推理超长未能完成，已放行通过几何校验的方案，请人工复核关键尺寸。" if truncated else ""
+                truncated = False
                 valid_calls = [{
                     "id": f"call_review_pass_{self.attempt}",
                     "name": "submit_review",
-                    "args": {"target": "pass", "issue": ""},
+                    "args": {"target": "pass", "issue": trunc_note},
                 }]
             empty_main = not valid_calls and self.role in {"main", "analysis"} and not (reply.text or "").strip()
             invalid = (

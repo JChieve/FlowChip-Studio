@@ -24,7 +24,7 @@ def postprocess(team, cancelled, output, message, parameters, metrics, images, n
     result = run(s, None, job=True)
     if result.get("vision"):
         output["vision_diagnosis"] = result["vision"]
-    return result["answer"]
+    return result.get("answer", "")
 
 
 def model(s, f):
@@ -44,6 +44,12 @@ def model(s, f):
         s.progress("running")
     with s.team.model(s.role):
         bound = s.model
+        requested_max_tokens = f.get("max_tokens")
+        if requested_max_tokens is not None and hasattr(bound, "with_max_tokens"):
+            try:
+                bound = bound.with_max_tokens(int(requested_max_tokens))
+            except Exception:
+                pass
         if f["force"] and s.tools and hasattr(bound, "bind_tools"):
             try:
                 bound = bound.bind_tools(list(s.tools.values()), tool_choice="required")
@@ -53,7 +59,7 @@ def model(s, f):
             reply = s.team.budget.invoke(bound, s.provider)
         except Exception as exc:
             status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-            if f["force"] and status in (400, 422):
+            if (f["force"] or requested_max_tokens is not None) and status in (400, 422):
                 return {"unsupported": True}
             raise
     s.progress("running")
@@ -63,6 +69,7 @@ def model(s, f):
     s.pending = calls[0] if calls else None
     return dict(text=reply.text or "", calls=calls, invalid=bool(reply.invalid_tool_calls),
                 truncated=(meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"),
+                max_tokens=getattr(bound, "max_tokens", None),
                 usage=llm.extract_token_usage(reply))
 
 
@@ -219,7 +226,10 @@ class Capabilities:
             if token in self.used:
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
             self.used.add(token)
-            if not s.pending and f.get("extracted") and s.role == "cad" and f["name"] == "propose_cad_script":
+            if not s.pending and f.get("extracted") and (
+                (s.role == "cad" and f["name"] == "propose_cad_script")
+                or (s.role in ("review", "audit") and f["name"] == "submit_review")
+            ):
                 s.pending = dict(name=f["name"], args=f["args"], id=f["callId"])
             if not s.pending or f["args"] != s.pending["args"]:
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
@@ -243,8 +253,9 @@ def run(session, task, job=False):
     bridge = Capabilities(session)
     rid = session.team.run_id
     env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "TEMP", "TMP", "PATH", "HOME"}}
+    pool = ThreadPoolExecutor(2)
     with subprocess.Popen(command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf8",
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc, ThreadPoolExecutor(2) as pool:
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
         inbox = queue.Queue()
         pending = {}
         def reader():
@@ -296,3 +307,4 @@ def run(session, task, job=False):
         finally:
             if proc.poll() is None:
                 proc.kill()
+            pool.shutdown(wait=False, cancel_futures=True)

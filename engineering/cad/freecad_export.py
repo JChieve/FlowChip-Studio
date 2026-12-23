@@ -197,6 +197,9 @@ def export(directory: Path):
     solids = []
     expected_volume = 0.0
     for idx, shape_item in enumerate(shapes):
+        kind = str(shape_item.get("kind") or "fluid").lower()
+        if kind == "alignment":
+            continue
         t_shape = time.monotonic()
         raw_outer = shape_item["exterior"]
         raw_holes = shape_item.get("holes") or []
@@ -211,9 +214,21 @@ def export(directory: Path):
         face_or_comp = _build_face_with_holes(outer_ring, hole_rings)
         _log(f"shape #{idx + 1}: face built in {time.monotonic() - t_face:.2f}s")
 
+        z_bot_raw = shape_item.get("z_bottom")
+        z_top_raw = shape_item.get("z_top")
+        if z_bot_raw is not None and z_top_raw is not None:
+            z_bot_mm = float(z_bot_raw) / 1000.0
+            layer_h_mm = (float(z_top_raw) - float(z_bot_raw)) / 1000.0
+            if layer_h_mm <= 0:
+                continue
+            if abs(z_bot_mm) > 1e-9:
+                face_or_comp.translate(app.Vector(0, 0, z_bot_mm))
+        else:
+            layer_h_mm = height_mm
+
         t_ext = time.monotonic()
-        extruded = face_or_comp.extrude(app.Vector(0, 0, height_mm))
-        expected_vol = face_or_comp.Area * height_mm
+        extruded = face_or_comp.extrude(app.Vector(0, 0, layer_h_mm))
+        expected_vol = face_or_comp.Area * layer_h_mm
         if (
             not extruded.Solids
             or extruded.Volume <= 0

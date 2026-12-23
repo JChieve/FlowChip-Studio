@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 import sys
+import threading
 from urllib.parse import urlsplit, unquote
 
 from fastapi import APIRouter, HTTPException, Request
@@ -129,8 +130,25 @@ async def service(wire, workers):
             await asyncio.sleep(1)
 
     async def read():
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[bytes] = asyncio.Queue()
+
+        def _stdin_pump():
+            try:
+                while True:
+                    raw = sys.stdin.buffer.readline(40_000_000)
+                    loop.call_soon_threadsafe(q.put_nowait, raw)
+                    if not raw:
+                        break
+            except Exception:
+                try:
+                    loop.call_soon_threadsafe(q.put_nowait, b"")
+                except Exception:
+                    pass
+
+        threading.Thread(target=_stdin_pump, daemon=True).start()
         last = 0
-        while line := await asyncio.to_thread(sys.stdin.buffer.readline, 40_000_000):
+        while line := await q.get():
             frame = json.loads(line)
             key = frame["id"]
             if frame.get("op") == "start" and key > last:

@@ -23,6 +23,55 @@ _ALLOWED_IMPORTS = {
     "engineering.cad.components",
 }
 
+_FORBIDDEN_ATTRS = {
+    "gi_frame",
+    "gi_code",
+    "cr_frame",
+    "cr_code",
+    "ag_frame",
+    "ag_code",
+    "f_globals",
+    "f_locals",
+    "f_builtins",
+    "f_back",
+    "f_code",
+    "tb_frame",
+    "tb_next",
+    "func_globals",
+    "func_code",
+    "format",
+    "format_map",
+}
+
+_SAFE_NP_NAMES = (
+    "pi", "e", "inf", "nan", "newaxis",
+    "array", "asarray", "arange", "linspace", "logspace", "geomspace",
+    "zeros", "ones", "full", "empty", "zeros_like", "ones_like", "eye",
+    "sin", "cos", "tan", "arcsin", "arccos", "arctan", "arctan2", "hypot",
+    "sinh", "cosh", "tanh", "deg2rad", "rad2deg", "radians", "degrees",
+    "exp", "expm1", "log", "log2", "log10", "log1p", "sqrt", "cbrt", "power",
+    "abs", "fabs", "sign", "floor", "ceil", "trunc", "round", "rint", "clip", "mod", "remainder",
+    "minimum", "maximum", "fmin", "fmax", "min", "max", "sum", "prod", "mean", "std", "var", "median",
+    "argmin", "argmax", "argsort", "sort", "unique", "diff", "cumsum", "cumprod", "gradient",
+    "dot", "matmul", "cross", "outer", "inner", "norm", "interp", "polyfit", "polyval",
+    "where", "nonzero", "all", "any", "isfinite", "isnan", "isinf", "isclose", "allclose",
+    "stack", "vstack", "hstack", "column_stack", "row_stack", "concatenate", "meshgrid",
+    "reshape", "transpose", "ravel", "flatten", "tile", "repeat", "flip", "roll",
+    "float32", "float64", "int32", "int64", "bool_", "ndarray",
+)
+
+
+class _SafeNumpy:
+    """Math-only numpy facade that blocks file I/O, pickle loading, ctypes, and sys/os access."""
+
+    def __init__(self) -> None:
+        for attr in _SAFE_NP_NAMES:
+            if hasattr(np, attr):
+                setattr(self, attr, getattr(np, attr))
+
+
+_SAFE_NP = _SafeNumpy()
+
 _FORBIDDEN_NAMES = {
     "__import__",
     "open",
@@ -93,8 +142,8 @@ def validate_script_ast(code: str) -> ast.Module:
             if mod not in _ALLOWED_IMPORTS:
                 raise ValueError(f"Disallowed import in CAD script: 'from {mod}'")
         elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("__"):
-                raise ValueError(f"Disallowed dunder attribute access: '{node.attr}'")
+            if node.attr.startswith("__") or node.attr in _FORBIDDEN_ATTRS:
+                raise ValueError(f"Disallowed attribute access in CAD script: '{node.attr}'")
         elif isinstance(node, ast.Name):
             if node.id in _FORBIDDEN_NAMES or node.id.startswith("__"):
                 raise ValueError(f"Disallowed identifier in CAD script: '{node.id}'")
@@ -118,7 +167,7 @@ def execute_cad_script(
         if name == "math":
             return math
         if name == "numpy":
-            return np
+            return _SAFE_NP
         if name == "engineering.cad.kernel":
             from engineering.cad import kernel
             return kernel
@@ -132,7 +181,7 @@ def execute_cad_script(
     namespace: dict[str, Any] = {
         "__builtins__": safe_builtins,
         "math": math,
-        "np": np,
+        "np": _SAFE_NP,
         "ChipBuilder": ChipBuilder,
         "Anchor": Anchor,
         "ShapeRef": ShapeRef,
@@ -153,13 +202,14 @@ def execute_cad_script(
         try:
             exec(compiled, namespace, namespace)
             build_fn = namespace.get("build")
+            target_chip = chip
             if callable(build_fn):
                 build_fn(chip)
             elif "chip" in namespace and isinstance(namespace["chip"], ChipBuilder):
-                pass
+                target_chip = namespace["chip"]
             else:
                 raise ValueError("CAD script must define `def build(chip: ChipBuilder):`")
-            result_box["output"] = chip.build_shapes_and_ports()
+            result_box["output"] = target_chip.build_shapes_and_ports()
         except BaseException as exc:
             error_box["exc"] = exc
 
