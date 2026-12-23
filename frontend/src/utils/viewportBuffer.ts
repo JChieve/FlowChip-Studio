@@ -131,27 +131,51 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
     const mainDone = hasCompletedRole(activeBoard, ['main']);
     const cadDone = hasCompletedRole(activeBoard, ['cad']);
     const cadRunning = hasRunningRole(activeBoard, ['cad']) || activeRole === 'cad';
+    const visionDone = hasCompletedRole(activeBoard, ['cad_vision']);
+    const visionRunning = hasRunningRole(activeBoard, ['cad_vision']) || activeRole === 'cad_vision';
+    const simConfigDone = hasCompletedRole(activeBoard, ['simulation']);
+    const simConfigRunning = hasRunningRole(activeBoard, ['simulation']) || activeRole === 'simulation';
+    const reviewDone = hasCompletedRole(activeBoard, ['review', 'audit']);
     const reviewRunning =
-      hasRunningRole(activeBoard, ['review', 'audit', 'simulation']) ||
+      hasRunningRole(activeBoard, ['review', 'audit']) ||
       activeRole === 'review' ||
-      activeRole === 'audit' ||
-      activeRole === 'simulation';
+      activeRole === 'audit';
 
     const steps: BufferStep[] = [
       {
         id: 'parse',
         label: '需求解析',
-        status: mainDone || cadRunning || cadDone || reviewRunning ? 'done' : 'active',
+        status: mainDone || cadRunning || cadDone || visionRunning || simConfigRunning || reviewRunning ? 'done' : 'active',
       },
       {
         id: 'cad',
-        label: 'CAD 几何编译',
+        label: 'CAD 几何建模',
         status: cadDone ? 'done' : cadRunning || mainDone ? 'active' : 'pending',
       },
       {
+        id: 'vision',
+        label: '视觉质检',
+        status: visionDone || simConfigRunning || simConfigDone || reviewRunning || reviewDone
+          ? 'done'
+          : visionRunning
+            ? 'active'
+            : 'pending',
+      },
+      ...(hasSimulationRequested || simConfigRunning || simConfigDone
+        ? [{
+            id: 'sim_config',
+            label: 'COMSOL 仿真配置',
+            status: (simConfigDone || reviewRunning || reviewDone
+              ? 'done'
+              : simConfigRunning
+                ? 'active'
+                : 'pending') as BufferStep['status'],
+          }]
+        : []),
+      {
         id: 'review',
-        label: '拓扑与复核',
-        status: reviewRunning ? 'active' : 'pending',
+        label: '工程审查',
+        status: reviewDone ? 'done' : reviewRunning ? 'active' : 'pending',
       },
     ];
 

@@ -142,6 +142,82 @@ def _rounded_rect(cx: float, cy: float, width: float, height: float, corner_radi
     return box
 
 
+def _adaptive_fillet_ring(
+    coords: Sequence[tuple[float, float]],
+    *,
+    max_radius: float = 40.0,
+    ratio: float = 0.22,
+    min_radius: float = 1.5,
+    min_turn_deg: float = 18.0,
+    arc_segs: int = 8,
+) -> list[tuple[float, float]]:
+    """Fillet each sharp polygon vertex with a safe radius proportional to its two adjacent edge lengths."""
+    pts = [(float(p[0]), float(p[1])) for p in coords]
+    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-6:
+        pts.pop()
+    n = len(pts)
+    if n < 3:
+        return pts
+
+    min_turn_rad = math.radians(min_turn_deg)
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p_cur = pts[i]
+        p_next = pts[(i + 1) % n]
+        v1x, v1y = p_prev[0] - p_cur[0], p_prev[1] - p_cur[1]
+        v2x, v2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        len1 = math.hypot(v1x, v1y)
+        len2 = math.hypot(v2x, v2y)
+        if len1 < 1e-6 or len2 < 1e-6:
+            continue
+        u1x, u1y = v1x / len1, v1y / len1
+        u2x, u2y = v2x / len2, v2y / len2
+        dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+        interior = math.acos(dot)
+        turn = math.pi - interior
+        if turn < min_turn_rad or interior < 0.08:
+            out.append(p_cur)
+            continue
+
+        # Tangent distance along each edge is capped by the SHORTER of the two incident edges
+        half_ang = interior / 2.0
+        tan_half = math.tan(half_ang)
+        if tan_half < 1e-6:
+            out.append(p_cur)
+            continue
+        t_max = min(len1, len2) * ratio
+        r_safe = min(max_radius, t_max * tan_half)
+        if r_safe < min_radius:
+            out.append(p_cur)
+            continue
+        t_dist = r_safe / tan_half
+        q1 = (p_cur[0] + u1x * t_dist, p_cur[1] + u1y * t_dist)
+        q2 = (p_cur[0] + u2x * t_dist, p_cur[1] + u2y * t_dist)
+
+        # Bisector direction from vertex toward fillet circle center
+        bx, by = u1x + u2x, u1y + u2y
+        blen = math.hypot(bx, by)
+        if blen < 1e-9:
+            out.append(p_cur)
+            continue
+        bx, by = bx / blen, by / blen
+        c_dist = r_safe / math.sin(half_ang)
+        cx, cy = p_cur[0] + bx * c_dist, p_cur[1] + by * c_dist
+
+        a1 = math.atan2(q1[1] - cy, q1[0] - cx)
+        a2 = math.atan2(q2[1] - cy, q2[0] - cx)
+        da = a2 - a1
+        while da > math.pi:
+            da -= 2.0 * math.pi
+        while da <= -math.pi:
+            da += 2.0 * math.pi
+        for s in range(arc_segs + 1):
+            ang = a1 + da * (s / arc_segs)
+            out.append((cx + r_safe * math.cos(ang), cy + r_safe * math.sin(ang)))
+    return out
+
+
 def _clean_ring(coords: Sequence[tuple[float, float]], *, ccw: bool) -> list[tuple[float, float]]:
     pts = [(round(float(x), 4), round(float(y), 4)) for x, y in coords]
     if len(pts) > 1 and pts[0] == pts[-1]:
@@ -201,6 +277,7 @@ class ChipBuilder:
         self._ports: list[dict[str, Any]] = []
         self._port_names: set[str] = set()
         self._annotations: list[dict[str, Any]] = []
+        self._adaptive_fillet_cfg: dict[str, float] | None = None
 
     @property
     def _solids(self) -> list[Any]:
@@ -216,6 +293,55 @@ class ChipBuilder:
         self.channel_height_um = float(height_um)
         self._layers[self._active_layer]["height"] = float(height_um)
         return self
+
+    def enable_adaptive_fillet(
+        self,
+        max_radius_um: float = 40.0,
+        *,
+        edge_ratio: float = 0.22,
+        min_radius_um: float = 1.5,
+    ) -> "ChipBuilder":
+        """Enable per-corner adaptive safe filleting: long edges get larger fillets, short edges get tiny safe fillets."""
+        if max_radius_um <= 0:
+            self._adaptive_fillet_cfg = None
+            return self
+        self._adaptive_fillet_cfg = {
+            "max_radius": float(max_radius_um),
+            "ratio": max(0.05, min(0.38, float(edge_ratio))),
+            "min_radius": max(0.2, float(min_radius_um)),
+        }
+        return self
+
+    def adaptive_fillet(
+        self,
+        obj: ShapeRef,
+        *,
+        max_radius_um: float = 40.0,
+        edge_ratio: float = 0.22,
+        min_radius_um: float = 1.5,
+        add: bool = True,
+    ) -> ShapeRef:
+        """Apply per-vertex adaptive safe filleting to a ShapeRef based on each corner's two adjacent edge lengths."""
+        geom = _as_geom(obj)
+        polys = self._extract_polys(geom)
+        out_polys: list[Polygon] = []
+        for p in polys:
+            new_ext = _adaptive_fillet_ring(
+                list(p.exterior.coords),
+                max_radius=float(max_radius_um),
+                ratio=max(0.05, min(0.38, float(edge_ratio))),
+                min_radius=max(0.2, float(min_radius_um)),
+            )
+            np_poly = Polygon(new_ext, [list(r.coords) for r in p.interiors])
+            if not np_poly.is_valid:
+                np_poly = np_poly.buffer(0)
+            if not np_poly.is_empty:
+                out_polys.append(np_poly)
+        res_geom = unary_union(out_polys) if out_polys else geom
+        ref = ShapeRef(geom=res_geom)
+        if add:
+            self._solids.append(res_geom)
+        return ref
 
     def set_fillet(self, radius_um: float | None) -> "ChipBuilder":
         if radius_um is None or radius_um <= 0:
@@ -369,6 +495,245 @@ class ChipBuilder:
         ref = ShapeRef(geom=poly, diameter=float(diameter))
         if add:
             self._solids.append(poly)
+        return ref
+
+    def ellipse(
+        self,
+        rx: float,
+        ry: float,
+        center: Anchor | ShapeRef | tuple[float, float] = (0.0, 0.0),
+        *,
+        angle_deg: float = 0.0,
+        add: bool = True,
+    ) -> ShapeRef:
+        if float(rx) <= 0 or float(ry) <= 0:
+            raise ValueError(f"Ellipse radii must be > 0, got rx={rx}, ry={ry}")
+        cx, cy = _as_xy(center)
+        poly = Point(0.0, 0.0).buffer(1.0, resolution=20)
+        poly = shp_scale(poly, xfact=float(rx), yfact=float(ry), origin=(0.0, 0.0))
+        if abs(float(angle_deg)) > 1e-6:
+            poly = shp_rotate(poly, float(angle_deg), origin=(0.0, 0.0))
+        poly = shp_translate(poly, xoff=cx, yoff=cy)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def slot(
+        self,
+        p1: Anchor | ShapeRef | tuple[float, float],
+        p2: Anchor | ShapeRef | tuple[float, float],
+        width: float,
+        *,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Straight Slot (stadium/racetrack shape with semicircular ends)."""
+        x1, y1 = _as_xy(p1)
+        x2, y2 = _as_xy(p2)
+        if float(width) <= 0:
+            raise ValueError(f"Slot width must be > 0, got {width}")
+        poly = LineString([(x1, y1), (x2, y2)]).buffer(float(width) / 2.0, cap_style=1, quad_segs=16)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def regular_polygon(
+        self,
+        sides: int,
+        radius: float,
+        center: Anchor | ShapeRef | tuple[float, float] = (0.0, 0.0),
+        *,
+        angle_deg: float = 0.0,
+        inscribed: bool = True,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Regular Polygon (triangle, hexagon, octagon, etc.)."""
+        n = int(sides)
+        r = float(radius)
+        if n < 3 or n > 128 or r <= 0:
+            raise ValueError(f"regular_polygon requires sides in [3,128] and radius > 0, got sides={n}, radius={r}")
+        if not inscribed:
+            r = r / math.cos(math.pi / n)
+        cx, cy = _as_xy(center)
+        base_rad = math.radians(float(angle_deg))
+        pts = [
+            (cx + r * math.cos(base_rad + 2.0 * math.pi * k / n), cy + r * math.sin(base_rad + 2.0 * math.pi * k / n))
+            for k in range(n)
+        ]
+        poly = Polygon(pts)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def annulus(
+        self,
+        outer_diameter: float,
+        inner_diameter: float,
+        center: Anchor | ShapeRef | tuple[float, float] = (0.0, 0.0),
+        *,
+        start_deg: float = 0.0,
+        end_deg: float = 360.0,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Ring / Annular Sector (full ring when end_deg - start_deg >= 360)."""
+        ro = float(outer_diameter) / 2.0
+        ri = float(inner_diameter) / 2.0
+        if ro <= 0 or ri < 0 or ri >= ro:
+            raise ValueError(f"annulus requires outer_diameter > inner_diameter >= 0, got {outer_diameter}, {inner_diameter}")
+        cx, cy = _as_xy(center)
+        sweep = float(end_deg) - float(start_deg)
+        if abs(sweep) >= 359.9:
+            outer = Point(cx, cy).buffer(ro, resolution=24)
+            poly = outer.difference(Point(cx, cy).buffer(ri, resolution=24)) if ri > 1e-6 else outer
+        else:
+            steps = max(12, int(abs(sweep) / 5.0))
+            angs = [math.radians(float(start_deg) + sweep * k / steps) for k in range(steps + 1)]
+            outer_pts = [(cx + ro * math.cos(a), cy + ro * math.sin(a)) for a in angs]
+            inner_pts = [(cx + ri * math.cos(a), cy + ri * math.sin(a)) for a in reversed(angs)] if ri > 1e-6 else [(cx, cy)]
+            poly = Polygon(outer_pts + inner_pts)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def sector(
+        self,
+        radius: float,
+        start_deg: float,
+        end_deg: float,
+        center: Anchor | ShapeRef | tuple[float, float] = (0.0, 0.0),
+        *,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Circular Sector / Pie Wedge."""
+        return self.annulus(float(radius) * 2.0, 0.0, center, start_deg=start_deg, end_deg=end_deg, add=add)
+
+    def chamfer_rect(
+        self,
+        width: float,
+        height: float,
+        center: Anchor | ShapeRef | tuple[float, float] = (0.0, 0.0),
+        *,
+        chamfer: float = 0.0,
+        angle_deg: float = 0.0,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Chamfered Rectangle with optional 45-deg corner chamfers and rotation."""
+        w, h = float(width), float(height)
+        if w <= 0 or h <= 0:
+            raise ValueError(f"chamfer_rect requires positive width and height, got {w}, {h}")
+        c = max(0.0, min(float(chamfer), min(w, h) * 0.45))
+        hw, hh = w / 2.0, h / 2.0
+        if c > 1e-6:
+            pts = [
+                (-hw + c, -hh), (hw - c, -hh), (hw, -hh + c), (hw, hh - c),
+                (hw - c, hh), (-hw + c, hh), (-hw, hh - c), (-hw, -hh + c),
+            ]
+        else:
+            pts = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+        poly = Polygon(pts)
+        if abs(float(angle_deg)) > 1e-6:
+            poly = shp_rotate(poly, float(angle_deg), origin=(0.0, 0.0))
+        cx, cy = _as_xy(center)
+        poly = shp_translate(poly, xoff=cx, yoff=cy)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def rounded_polygon(
+        self,
+        points: Sequence[tuple[float, float]],
+        corner_radius: float = 0.0,
+        *,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Polygon with optional smooth corner rounding (inward+outward morphological fillet)."""
+        poly = Polygon([(float(p[0]), float(p[1])) for p in points])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        r = max(0.0, float(corner_radius))
+        if r > 1e-6:
+            filleted = poly.buffer(-r, quad_segs=10).buffer(r, quad_segs=10)
+            if not filleted.is_empty and filleted.is_valid:
+                poly = filleted
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def spline_channel(
+        self,
+        points: Sequence[Anchor | tuple[float, float]],
+        width: float,
+        *,
+        samples_per_seg: int = 16,
+        cap: str = "round",
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Interpolating Spline Channel (Catmull-Rom curve passing through all control points)."""
+        pts = [_as_xy(p) for p in points]
+        if len(pts) < 2:
+            raise ValueError("spline_channel requires at least 2 points")
+        if len(pts) == 2:
+            return self.channel(pts[0], pts[1], width, cap=cap, add=add)
+        ext = [pts[0], *pts, pts[-1]]
+        sampled: list[tuple[float, float]] = []
+        n_sub = max(4, min(48, int(samples_per_seg)))
+        for idx in range(1, len(ext) - 2):
+            p0, p1, p2, p3 = ext[idx - 1], ext[idx], ext[idx + 1], ext[idx + 2]
+            for s in range(n_sub):
+                t = s / n_sub
+                t2, t3 = t * t, t * t * t
+                x = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+                y = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+                sampled.append((x, y))
+        sampled.append(pts[-1])
+        cap_map = {"round": 1, "flat": 2, "square": 3}
+        cap_style = cap_map.get(str(cap).strip().lower(), 1)
+        poly = LineString(sampled).buffer(float(width) / 2.0, cap_style=cap_style, join_style=1, quad_segs=12)
+        ref = ShapeRef(geom=poly)
+        if add:
+            self._solids.append(poly)
+        return ref
+
+    def offset_shape(
+        self,
+        obj: ShapeRef,
+        distance: float,
+        *,
+        join: str = "round",
+        add: bool = False,
+    ) -> ShapeRef:
+        """CAD Offset (expand when distance > 0, shrink when distance < 0)."""
+        join_map = {"round": 1, "mitre": 2, "miter": 2, "bevel": 3}
+        js = join_map.get(str(join).strip().lower(), 1)
+        geom = _as_geom(obj).buffer(float(distance), join_style=js, quad_segs=12)
+        if geom.is_empty:
+            raise ValueError(f"offset_shape(distance={distance}) collapsed geometry to empty")
+        ref = ShapeRef(geom=geom)
+        if add:
+            self._solids.append(geom)
+        return ref
+
+    def rotate_shape(
+        self,
+        obj: ShapeRef,
+        angle_deg: float,
+        origin: Anchor | tuple[float, float] = (0.0, 0.0),
+        *,
+        add: bool = True,
+    ) -> ShapeRef:
+        """CAD Rotate any ShapeRef around `origin` by `angle_deg` degrees."""
+        ox, oy = _as_xy(origin)
+        geom = shp_rotate(_as_geom(obj), float(angle_deg), origin=(ox, oy))
+        ref = ShapeRef(geom=geom)
+        if add:
+            self._solids.append(geom)
         return ref
 
     def well(
@@ -867,7 +1232,18 @@ class ChipBuilder:
             max_z_top = max(max_z_top, zt)
             for poly in polys:
                 all_bounds.append(poly.bounds)
-                ext = _clean_ring(list(poly.exterior.coords), ccw=True)
+                raw_ext = list(poly.exterior.coords)
+                if self._adaptive_fillet_cfg and lmeta["kind"] == "fluid":
+                    raw_ext = _adaptive_fillet_ring(
+                        raw_ext,
+                        max_radius=self._adaptive_fillet_cfg["max_radius"],
+                        ratio=self._adaptive_fillet_cfg["ratio"],
+                        min_radius=self._adaptive_fillet_cfg["min_radius"],
+                    )
+                    chk = Polygon(raw_ext)
+                    if not chk.is_valid or chk.is_empty:
+                        raw_ext = list(poly.exterior.coords)
+                ext = _clean_ring(raw_ext, ccw=True)
                 holes = [
                     _clean_ring(list(ring.coords), ccw=False)
                     for ring in poly.interiors

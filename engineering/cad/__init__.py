@@ -169,15 +169,29 @@ def _add_ring_to_dxf(msp: Any, raw_pts: list[tuple[float, float]], layer: str) -
                         if abs(math.hypot(pn[0] - cx, pn[1] - cy) - r) > tol:
                             break
                         ch = math.hypot(pn[0] - pts[j][0], pn[1] - pts[j][1])
-                        if ch < ref_chord * 0.65 or ch > ref_chord * 1.45:
+                        if ch < 1e-4 or ch > ref_chord * 1.45:
                             break
                         an = math.atan2(pn[1] - cy, pn[0] - cx)
                         dn = _signed_angle_delta(prev_a, an)
-                        if dn * sign <= 0 or abs(dn) >= 0.9 or abs(total_sweep + dn) >= math.pi * 1.9:
+                        if dn * sign <= 0 or abs(dn) >= 0.9 or abs(total_sweep + dn) >= math.pi * 1.95:
                             break
                         total_sweep += dn
                         prev_a = an
                         j += 1
+                    # Also absorb a short leading chord if the immediately previous point sits on the exact same circle
+                    if lw_pts and abs(lw_pts[-1][4]) < 1e-9:
+                        pp = (lw_pts[-1][0], lw_pts[-1][1])
+                        ch_prev = math.hypot(p0[0] - pp[0], p0[1] - pp[1])
+                        if (
+                            1e-4 < ch_prev <= ref_chord * 1.45
+                            and abs(math.hypot(pp[0] - cx, pp[1] - cy) - r) <= tol
+                        ):
+                            ap = math.atan2(pp[1] - cy, pp[0] - cx)
+                            dp = _signed_angle_delta(ap, a0)
+                            if dp * sign > 0 and abs(dp) < 0.9 and abs(total_sweep + dp) < math.pi * 1.95:
+                                lw_pts.pop()
+                                p0 = pp
+                                total_sweep += dp
                     if j - i >= 3:
                         bulge = math.tan(total_sweep / 4.0)
                         lw_pts.append((p0[0], p0[1], 0.0, 0.0, bulge))
