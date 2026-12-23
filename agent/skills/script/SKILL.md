@@ -15,6 +15,7 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`
 - `chip.circle(diameter, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` when creating an obstacle to pass to `chip.subtract(...)`!)
 - `chip.pillar(diameter, center=(cx, cy)) -> ShapeRef` — creates a circular solid micropillar and **automatically subtracts it** from the fluid domain!
+- `chip.polygon(points, add=True) -> ShapeRef` — arbitrary closed polygon (triangles, 60° wedges, trapezoids, hexagons); pass `add=False` when creating a polygon obstacle to pass to `chip.subtract(...)`!
 - `chip.channel(p1, p2, width, cap="round", add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`; `cap="round"` ensures seamless corner unions with zero notches)
 - `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
 - `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`

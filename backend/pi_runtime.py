@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 
-from backend.llm_client import HumanMessage, SystemMessage, ToolMessage
+from backend.llm_client import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from backend import agent, llm, pi_review, principles, vision_supervisor
 from backend.storage import db, encode
@@ -127,6 +127,10 @@ class Round:
             self.messages.append(ToolMessage(content=text[:1500] or "请修正工具参数",
                                              tool_call_id=self.pending["id"]))
         force_tool = False
+        boosted_max_tokens: int | None = None
+        truncation_retries = 0
+        partial_chunks: list[str] = []
+        two_stage_planned = False
         while True:
             self.attempt += 1
             if self.attempt > self.limit or not self.team.reserve() or self.cancelled():
@@ -134,31 +138,44 @@ class Round:
             self.progress("running")
             with self.team.model(self.role):
                 invoke_model = self.model
-                if force_tool and self.tools and hasattr(self.model, "bind_tools"):
+                if boosted_max_tokens is not None and hasattr(invoke_model, "with_max_tokens"):
                     try:
-                        invoke_model = self.model.bind_tools(list(self.tools.values()), tool_choice="required")
+                        invoke_model = invoke_model.with_max_tokens(boosted_max_tokens)
                     except Exception:
                         invoke_model = self.model
+                if force_tool and self.tools and hasattr(invoke_model, "bind_tools"):
+                    try:
+                        invoke_model = invoke_model.bind_tools(list(self.tools.values()), tool_choice="required")
+                    except Exception:
+                        pass
                 try:
                     reply = agent._invoke_llm(invoke_model, self.messages, STAGES[self.role])
                 except Exception as req_exc:
                     status = getattr(req_exc, "status_code", None)
                     if status is None and getattr(req_exc, "response", None) is not None:
                         status = getattr(req_exc.response, "status_code", None)
-                    if force_tool and status in {400, 422}:
+                    if (force_tool or boosted_max_tokens is not None) and status in {400, 422}:
+                        LOG.warning(
+                            "Pi role=%s provider rejected override (status=%s, force_tool=%s, boosted_max_tokens=%s); falling back",
+                            self.role, status, force_tool, boosted_max_tokens,
+                        )
                         force_tool = False
+                        boosted_max_tokens = None
                         reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
                     else:
                         raise
             meta = reply.response_metadata or {}
             truncated = (meta.get("finish_reason") or meta.get("stop_reason")) in {"length", "max_tokens"}
+            stitched_text = ("".join(partial_chunks) + (reply.text or "")) if partial_chunks else (reply.text or "")
             # Filter to authorized tool calls; if a model emitted multiple calls, keep the first authorized one
             valid_calls = [call for call in reply.tool_calls if call["name"] in self.tools]
             if len(valid_calls) > 1:
                 valid_calls = [valid_calls[0]]
-            # Fallback 1: if CAD agent wrote a ```python ... ``` MicrofluidicsKernel script in text instead of tool_calls
-            if not valid_calls and not reply.invalid_tool_calls and self.role == "cad" and "propose_cad_script" in self.tools:
-                m_py = re.search(r"```python\s*\n(.*?)```", reply.text or "", re.DOTALL)
+            # Fallback 1: if CAD agent wrote a ```python ... ``` MicrofluidicsKernel script in text (including stitched continuations)
+            if not valid_calls and not reply.invalid_tool_calls and not truncated and self.role == "cad" and "propose_cad_script" in self.tools:
+                m_py = re.search(r"```python\s*\n(.*?)```", stitched_text, re.DOTALL)
+                if not m_py and partial_chunks:
+                    m_py = re.search(r"```python\s*\n(.*)", stitched_text, re.DOTALL)
                 if m_py and any(tok in m_py.group(1) for tok in ("def build", "cb.", "chip.", "mark_inlet")):
                     spec_h = (self.state.get("spec") or {}).get("channel_height") or 50.0
                     valid_calls = [{
@@ -201,19 +218,98 @@ class Round:
                 else "empty_reply" if empty_main
                 else "missing_tool_call"
             )
-            LOG.warning("Pi role=%s attempt=%d/%d rejected (%s)", self.role, self.attempt, self.limit, reason)
-            if self.attempt >= self.limit:
-                raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
+            cur_max_tokens = getattr(invoke_model, "max_tokens", None)
+            LOG.warning(
+                "Pi role=%s attempt=%d/%d rejected (%s, max_tokens=%s)",
+                self.role, self.attempt, self.limit, reason, cur_max_tokens,
+            )
+            if truncated:
+                truncation_retries += 1
+                if self.attempt >= self.limit or truncation_retries >= 3:
+                    raise RuntimeError("MODEL_MAX_TOKENS")
+                base_max = int(cur_max_tokens or getattr(self.model, "max_tokens", 16384) or 16384)
+                boosted_max_tokens = min(32768, max(base_max * 2, 16384))
+            elif self.attempt >= self.limit:
+                raise RuntimeError("INVALID_MODEL_OUTPUT")
             self.progress("retry")
             if reason == "missing_tool_call":
                 force_tool = True
-            if reply.invalid_tool_calls:
-                hint_msg = "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。"
+            if truncated:
+                partial_text = (reply.text or "").strip()
+                has_partial_code = (
+                    self.role == "cad"
+                    and "propose_cad_script" in self.tools
+                    and bool(partial_text)
+                    and any(tok in partial_text for tok in ("def build", "```python", "chip."))
+                )
+                if has_partial_code:
+                    # Zero-loss Path 1: Seamless code continuation (keep partial output, stitch next turn)
+                    LOG.info("Pi role=cad truncated mid-code (%d chars); switching to lossless continuation", len(reply.text or ""))
+                    partial_chunks.append(reply.text or "")
+                    self.messages.append(AIMessage(content=reply.text or ""))
+                    hint_msg = (
+                        "上轮输出在编写代码途中达到 max_tokens 上限被截断。"
+                        "请从断点处无缝续写剩余的 Python 代码直到 `def build(chip)` 结束并闭合 ``` 代码块"
+                        "（不要重复已写代码，不要删减任何几何细节）。"
+                    )
+                    self.messages.append(HumanMessage(content=hint_msg))
+                elif self.role == "cad" and not two_stage_planned:
+                    # Zero-loss Path 2: Pure-thinking truncation -> 2-stage split (Stage 1: exact geometry plan -> Stage 2: pure coding)
+                    two_stage_planned = True
+                    plan_text = ""
+                    try:
+                        LOG.info("Pi role=cad truncated during reasoning; running Stage-1 geometry planning (max_tokens=%d)", boosted_max_tokens)
+                        with self.team.model(self.role):
+                            plan_model = agent.model()
+                            if hasattr(plan_model, "with_max_tokens"):
+                                plan_model = plan_model.with_max_tokens(boosted_max_tokens)
+                            plan_msgs = list(self.messages) + [
+                                HumanMessage(
+                                    content=(
+                                        "先不要写 Python 代码，也不要调用工具。"
+                                        "请仅输出精确的【几何坐标与尺寸规划表】：列出各层级/通道/阵列/障碍物/端口的精确数值坐标（单位 μm）与循环参数公式，"
+                                        "确保完整保留用户的全部工程要求，不省略任何细节。"
+                                    )
+                                )
+                            ]
+                            plan_reply = agent._invoke_llm(plan_model, plan_msgs, STAGES[self.role])
+                            plan_text = (plan_reply.text or "").strip()
+                    except Exception as plan_exc:
+                        LOG.warning("Pi role=cad Stage-1 geometry planning failed: %s", plan_exc)
+                    if plan_text:
+                        self.messages.append(
+                            HumanMessage(
+                                content=(
+                                    "以下是已推导完成的精确几何坐标规划表。请严格按此规划完整实现所有几何细节（不要删减任何结构），"
+                                    "直接调用 `propose_cad_script` 输出完整 Python 代码（用循环表达重复阵列，无需重复推导坐标）：\n\n"
+                                    + plan_text[:8000]
+                                )
+                            )
+                        )
+                    else:
+                        self.messages.append(
+                            HumanMessage(
+                                content=(
+                                    "上轮输出因内部思考耗时过长触发 max_tokens 截断。已自动将输出上限提升至 "
+                                    f"{boosted_max_tokens}，请保留全部几何细节并用 Python 循环表达重复阵列，直接调用单个授权工具输出完整 JSON。"
+                                )
+                            )
+                        )
+                else:
+                    self.messages.append(
+                        HumanMessage(
+                            content=(
+                                "上轮输出达到 max_tokens 上限被截断。已自动提高输出上限，请保留全部工程细节、避免重复赘述，"
+                                "直接调用单个授权工具并输出完整 JSON。"
+                            )
+                        )
+                    )
+            elif reply.invalid_tool_calls:
+                self.messages.append(HumanMessage(content="上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请严格输出合法 JSON 调用授权工具。"))
             elif not valid_calls and self.role == "cad":
-                hint_msg = "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。"
+                self.messages.append(HumanMessage(content="上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准几何），不要只输出纯文本。"))
             else:
-                hint_msg = "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。"
-            self.messages.append(HumanMessage(content=hint_msg))
+                self.messages.append(HumanMessage(content="上轮输出无效。请只调用一个授权工具，提供完整合法的 JSON。"))
         self.messages.append(reply)
         self.text = (reply.text or "").strip()[:6000]
         self.pending = reply.tool_calls[0] if reply.tool_calls else None

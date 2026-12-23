@@ -291,6 +291,25 @@ class NativeChatModel:
         clone._client = self._client
         return clone
 
+    def with_max_tokens(self, max_tokens: int) -> "NativeChatModel":
+        clone = NativeChatModel(
+            protocol=self.protocol,
+            model=self.model,
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            max_tokens=int(max_tokens),
+            temperature=self.temperature,
+            default_headers=self.default_headers,
+            http_client=self.http_client,
+            tools=list(self._tools),
+            tool_choice=self._tool_choice,
+        )
+        clone.client = self.client
+        clone._client = self._client
+        return clone
+
     def invoke(
         self,
         messages: str | Sequence[Any],
