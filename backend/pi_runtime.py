@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -14,15 +15,17 @@ from contextvars import copy_context
 from backend.llm_client import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from backend import agent, llm, pi_review, principles, vision_supervisor
-from backend.storage import db, encode
-from backend.agent_team import ROOT, Team, profile
+from backend.model_trace import model_end
+from backend.storage import db, encode, uid
+from backend.agent_team import ROOT, Team, profile, setting
+from backend.cad_workspace import Workspace, cad_workspace, load_checkpoint
 
 LOG = logging.getLogger("flowchip.pi")
 
 
 ENTRY = ROOT / ("dist/main.mjs" if getattr(sys, "frozen", False) else "runtime/main.ts")
 STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review": "review", "audit": "audit", "analysis": "analysis"}
-LIMITS = {"main": 4, "cad": 5, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
+LIMITS = {"main": 4, "cad": 12, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
 
 
 def _clip_issue(text: str, limit: int = 2400) -> str:
@@ -47,6 +50,10 @@ class Round:
         self.cancelled = cancelled
         self.state = dict(state or {})
         self.output = self.candidate = self.simulation = self.rework = None
+        self.workspace = Workspace(team.run_id)
+        self.parents = []
+        self.active_tool = None
+        self.checkpoints = os.getenv("FLOWCHIP_CHECKPOINT_ENABLED", "1") != "0"
         self._owner_cache = None
 
     def _run_owner(self) -> str | None:
@@ -68,7 +75,20 @@ class Round:
         self._owner_cache = str(owner or "")
         return self._owner_cache or None
 
+    def restore(self):
+        parent = self.state["parent"]
+        saved = load_checkpoint(self.team.run_id) if self.checkpoints else None
+        if saved:
+            self.workspace = Workspace(self.team.run_id, saved)
+            self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"],
+                              cad_vision_notes=saved.get("cad_vision_notes", ""))
+            self.parent = None if saved["spec"]["intent"] == "new_design" else parent
+        return bool(saved)
+
     def start(self):
+        return self.start_cad() if self.restore() else self.main_task()
+
+    def main_task(self):
         parent = self.state["parent"]
         if parent is not None and len(encode(parent)) > agent._PARENT_SUMMARY_THRESHOLD:
             parent = agent._summarize_parent_design(parent)
@@ -76,20 +96,45 @@ class Round:
             "history": self.state["history"], "confirmed_parent": parent, "request": self.state["message"],
         }, [agent.submit_design_spec, agent.ask_clarification])
 
-    def progress(self, stage):
-        self.team.progress(self.task_id, self.role, stage, self.attempt)
+    def progress(self, stage, note=""):
+        if stage != "running":
+            self.end_tool("rejected" if stage == "retry" else stage)
+        self.team.progress(self.task_id, self.role, stage, self.attempt, note=note,
+                           revision=self.workspace.revision if self.role == "cad" else 0)
+
+    def trace(self, phase, **details):
+        self.team.trace(self.task_id, self.role, self.attempt, phase, **details)
+
+    def end_tool(self, outcome):
+        if self.active_tool is None:
+            return
+        started, details = self.active_tool
+        self.active_tool = None
+        self.trace("tool_end", **details, outcome=outcome,
+                   duration_ms=round((time.monotonic() - started) * 1000))
+
+    def stalled(self, key):
+        self.stalls.append(key)
+        return (self.stalls.count(key) > setting("MAX_SAME_ERROR_RETRIES", 2)
+                or len(self.stalls) >= setting("MAX_NO_PROGRESS_STEPS", 3))
+
+    def checkpoint(self):
+        if self.checkpoints:
+            self.workspace.persist(self.state)
 
     def task(self, role, payload, tools):
         if not self.team.remaining:
-            self.output = {"answer": "本轮已达到模型调用上限，未提交工程任务。请缩小修改范围后重试。"}
-            return
+            raise RuntimeError("AGENT_BUDGET")
         self.role = role
         prompt, self.tools, skills = profile(role, payload, tools, {
             "sim_section": agent.language_simulation_rules(),
             "dim_rule": agent.simulation_dimension_rules(),
         })
         self.attempt = 0
-        self.task_id = self.team.start(role, skills)
+        self.stalls = []
+        self.read_pages = set()
+        self.task_id = self.team.start(role, skills, self.parents)
+        self.parents = [self.task_id]
         with self.team.model(role):
             model = agent.model()
             self.model = model.bind_tools(list(self.tools.values())) if self.tools else model
@@ -99,7 +144,7 @@ class Round:
         self.messages = [SystemMessage(content=prompt), HumanMessage(content=content)]
         return {"role": role, "prompt": prompt, "input": content, "tools": list(self.tools), "limit": self.limit}
 
-    def request(self, frame):
+    def request(self, frame, *, facts=False):
         if self.output is not None or frame["role"] != self.role:
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         if frame["type"] == "model.request":
@@ -109,17 +154,89 @@ class Round:
                 or frame["name"] != call["name"] or frame["callId"] != call["id"]):
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         # Execute the original provider arguments, never a replacement from the pipe.
+        args = call["args"]
+        details = {"tool": call["name"], "call_id": uid()}
+        if isinstance(args, dict):
+            action = args.get("action")
+            if call["name"] == "cad_workspace" and action in (
+                "create", "read", "append", "patch", "validate", "inspect", "save", "restore", "finalize"
+            ):
+                details["action"] = action
+            if call["name"] == "submit_review" and args.get("target") in ("pass", "cad", "simulation", "user"):
+                details["action"] = args["target"]
+        self.trace("tool_start", **details)
+        self.active_tool = (time.monotonic(), details)
         try:
+            return self.run_tool(call, facts=facts)
+        except Exception:
+            self.end_tool("failed")
+            raise
+        finally:
+            self.end_tool("completed")
+
+    def run_tool(self, call, *, facts=False):
+        try:
+            if call["name"] == "cad_workspace":
+                result = self.workspace.edit(call["args"], self.state["spec"])
+                action = call["args"]["action"]
+                if result is None and action != "finalize":
+                    self.workspace.validate(self.state["spec"])
+                    result = encode(self.workspace.summary)
+                if action != "finalize":
+                    if result is False:
+                        raise ValueError("草稿未变化，请定位并修改问题代码")
+                    if result is True:
+                        self.read_pages.clear()
+                        self.stalls.clear()
+                    else:
+                        page = (action, call["args"].get("offset", 0) if action == "read" else 0)
+                        if page in self.read_pages:
+                            raise ValueError("重复读取相同结果，请修改草稿或 finalize")
+                        self.read_pages.add(page)
+                    self.checkpoint()
+                    note = {"read": "读取草稿", "restore": "已恢复通过校验的版本",
+                            "patch": "已局部修改", "create": "已创建草稿", "append": "已添加组件"}.get(action, "几何校验通过")
+                    self.progress("draft", note)
+                    if self.attempt == self.limit:
+                        self.output = {"answer": "已达到本轮 CAD 步数上限。" + ("发送「继续草稿」可继续。" if self.checkpoints else "")}
+                        self.progress("needs_input")
+                        return {"finished": True, "message": note}
+                    return {"finished": False, "changed": result is True, "message": str(result) if result is not True else note + "，继续编辑或 finalize"}
+            if facts:
+                return {"finished": True, "message": "已校验", "facts": self.execute(call["name"], call["args"], facts=True)}
             delegate = self.execute(call["name"], call["args"])
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
+            self.end_tool("rejected")
             hint = agent._format_constraint_hint(exc)[:1500]
-            if self.attempt == self.limit:
+            if self.role == "cad" and self.workspace.current:
+                self.workspace.issue = hint[:500]
+                self.checkpoint()
+                hint = "草稿已保留。用 cad_workspace 的 patch 操作精确替换错误片段，再 finalize。\n" + hint
+            if facts:
+                return {"finished": False, "rejected": True, "message": hint}
+            if self.attempt == self.limit or self.stalled(hint):
                 self.progress("needs_input")
-                self.output = {"answer": agent._constraint_reply(hint)}
+                self.output = {"answer": agent._constraint_reply(hint) + (
+                    "\n可在当前对话发送「继续草稿」。" if self.checkpoints and self.workspace.current else "")}
                 return {"finished": True, "message": hint}
-            self.progress("retry")
+            self.progress("retry", "几何检查未通过，正在局部修正" if self.role == "cad" else "正在修正参数")
             return {"finished": False, "message": hint}
         return {"finished": True, "message": "已校验", "delegate": delegate}
+
+    def provider(self, model):
+        call_id = uid()
+        self.trace("model_start", call_id=call_id, limit=getattr(model, "max_tokens", None))
+        started = time.monotonic()
+        try:
+            result = agent._invoke_llm(model, self.messages, STAGES[self.role])
+        except Exception:
+            self.trace("model_end", call_id=call_id, outcome="failed",
+                       duration_ms=round((time.monotonic() - started) * 1000))
+            raise
+        self.trace("model_end", call_id=call_id,
+                   duration_ms=round((time.monotonic() - started) * 1000),
+                   **model_end(result, getattr(model, "max_tokens", None)))
+        return result
 
     def complete(self, feedback):
         if self.pending:
@@ -128,13 +245,14 @@ class Round:
                                              tool_call_id=self.pending["id"]))
         force_tool = False
         boosted_max_tokens: int | None = None
-        truncation_retries = 0
+        cad_truncations = 0
         partial_chunks: list[str] = []
-        two_stage_planned = False
         while True:
             self.attempt += 1
-            if self.attempt > self.limit or not self.team.reserve() or self.cancelled():
+            if self.attempt > self.limit or self.cancelled():
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
+            if not self.team.reserve():
+                raise RuntimeError("AGENT_BUDGET")
             self.progress("running")
             with self.team.model(self.role):
                 invoke_model = self.model
@@ -149,7 +267,7 @@ class Round:
                     except Exception:
                         pass
                 try:
-                    reply = agent._invoke_llm(invoke_model, self.messages, STAGES[self.role])
+                    reply = self.team.budget.invoke(invoke_model, self.provider)
                 except Exception as req_exc:
                     status = getattr(req_exc, "status_code", None)
                     if status is None and getattr(req_exc, "response", None) is not None:
@@ -161,9 +279,10 @@ class Round:
                         )
                         force_tool = False
                         boosted_max_tokens = None
-                        reply = agent._invoke_llm(self.model, self.messages, STAGES[self.role])
+                        reply = self.team.budget.invoke(self.model, self.provider)
                     else:
                         raise
+            self.progress("running")
             meta = reply.response_metadata or {}
             truncated = (meta.get("finish_reason") or meta.get("stop_reason")) in {"length", "max_tokens"}
             stitched_text = ("".join(partial_chunks) + (reply.text or "")) if partial_chunks else (reply.text or "")
@@ -177,7 +296,7 @@ class Round:
                 if not m_py and partial_chunks:
                     m_py = re.search(r"```python\s*\n(.*)", stitched_text, re.DOTALL)
                 if m_py and any(tok in m_py.group(1) for tok in ("def build", "cb.", "chip.", "mark_inlet")):
-                    spec_h = (self.state.get("spec") or {}).get("channel_height") or 50.0
+                    spec_h = (self.state.get("spec") or {}).get("channel_height_um") or (self.state.get("spec") or {}).get("channel_height") or 50.0
                     valid_calls = [{
                         "id": f"call_extracted_{self.attempt}",
                         "name": "propose_cad_script",
@@ -214,102 +333,61 @@ class Round:
                 break
             reason = (
                 "truncated" if truncated
-                else f"invalid_tool_calls={reply.invalid_tool_calls[:1]}" if reply.invalid_tool_calls
+                else "invalid_tool_calls" if reply.invalid_tool_calls
                 else "empty_reply" if empty_main
                 else "missing_tool_call"
             )
             cur_max_tokens = getattr(invoke_model, "max_tokens", None)
-            LOG.warning(
-                "Pi role=%s attempt=%d/%d rejected (%s, max_tokens=%s)",
-                self.role, self.attempt, self.limit, reason, cur_max_tokens,
-            )
-            if truncated:
-                truncation_retries += 1
-                if self.attempt >= self.limit or truncation_retries >= 3:
+            if truncated and self.role == "cad":
+                cad_truncations += 1
+                if cad_truncations >= 3:
+                    self.progress("failed", "连续达到输出上限，已停止重试")
+                    LOG.warning("CAD stopped after repeated truncated outputs, max_tokens=%s", cur_max_tokens)
                     raise RuntimeError("MODEL_MAX_TOKENS")
+            LOG.warning("Pi role=%s attempt=%d/%d rejected (%s, max_tokens=%s)", self.role, self.attempt, self.limit, reason, cur_max_tokens)
+            if self.attempt >= self.limit or self.stalled(reason):
+                raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
+            if truncated:
                 base_max = int(cur_max_tokens or getattr(self.model, "max_tokens", 16384) or 16384)
                 boosted_max_tokens = min(32768, max(base_max * 2, 16384))
-            elif self.attempt >= self.limit:
-                raise RuntimeError("INVALID_MODEL_OUTPUT")
-            self.progress("retry")
+            self.progress("retry", "输出截断，扩容并改用续写/分段编辑" if truncated and self.role == "cad" else "正在修正输出")
             if reason == "missing_tool_call":
                 force_tool = True
-            if truncated:
+            if truncated and self.role == "cad":
                 partial_text = (reply.text or "").strip()
                 has_partial_code = (
-                    self.role == "cad"
-                    and "propose_cad_script" in self.tools
+                    "propose_cad_script" in self.tools
                     and bool(partial_text)
                     and any(tok in partial_text for tok in ("def build", "```python", "chip."))
                 )
                 if has_partial_code:
-                    # Zero-loss Path 1: Seamless code continuation (keep partial output, stitch next turn)
                     LOG.info("Pi role=cad truncated mid-code (%d chars); switching to lossless continuation", len(reply.text or ""))
                     partial_chunks.append(reply.text or "")
                     self.messages.append(AIMessage(content=reply.text or ""))
                     hint_msg = (
-                        "上轮输出在编写代码途中达到 max_tokens 上限被截断。"
+                        "上轮输出在编写代码途中达到 max_tokens 上限被截断（已自动扩容）。"
                         "请从断点处无缝续写剩余的 Python 代码直到 `def build(chip)` 结束并闭合 ``` 代码块"
                         "（不要重复已写代码，不要删减任何几何细节）。"
                     )
-                    self.messages.append(HumanMessage(content=hint_msg))
-                elif self.role == "cad" and not two_stage_planned:
-                    # Zero-loss Path 2: Pure-thinking truncation -> 2-stage split (Stage 1: exact geometry plan -> Stage 2: pure coding)
-                    two_stage_planned = True
-                    plan_text = ""
-                    try:
-                        LOG.info("Pi role=cad truncated during reasoning; running Stage-1 geometry planning (max_tokens=%d)", boosted_max_tokens)
-                        with self.team.model(self.role):
-                            plan_model = agent.model()
-                            if hasattr(plan_model, "with_max_tokens"):
-                                plan_model = plan_model.with_max_tokens(boosted_max_tokens)
-                            plan_msgs = list(self.messages) + [
-                                HumanMessage(
-                                    content=(
-                                        "先不要写 Python 代码，也不要调用工具。"
-                                        "请仅输出精确的【几何坐标与尺寸规划表】：列出各层级/通道/阵列/障碍物/端口的精确数值坐标（单位 μm）与循环参数公式，"
-                                        "确保完整保留用户的全部工程要求，不省略任何细节。"
-                                    )
-                                )
-                            ]
-                            plan_reply = agent._invoke_llm(plan_model, plan_msgs, STAGES[self.role])
-                            plan_text = (plan_reply.text or "").strip()
-                    except Exception as plan_exc:
-                        LOG.warning("Pi role=cad Stage-1 geometry planning failed: %s", plan_exc)
-                    if plan_text:
-                        self.messages.append(
-                            HumanMessage(
-                                content=(
-                                    "以下是已推导完成的精确几何坐标规划表。请严格按此规划完整实现所有几何细节（不要删减任何结构），"
-                                    "直接调用 `propose_cad_script` 输出完整 Python 代码（用循环表达重复阵列，无需重复推导坐标）：\n\n"
-                                    + plan_text[:8000]
-                                )
-                            )
-                        )
-                    else:
-                        self.messages.append(
-                            HumanMessage(
-                                content=(
-                                    "上轮输出因内部思考耗时过长触发 max_tokens 截断。已自动将输出上限提升至 "
-                                    f"{boosted_max_tokens}，请保留全部几何细节并用 Python 循环表达重复阵列，直接调用单个授权工具输出完整 JSON。"
-                                )
-                            )
-                        )
                 else:
-                    self.messages.append(
-                        HumanMessage(
-                            content=(
-                                "上轮输出达到 max_tokens 上限被截断。已自动提高输出上限，请保留全部工程细节、避免重复赘述，"
-                                "直接调用单个授权工具并输出完整 JSON。"
-                            )
-                        )
+                    hint_msg = (
+                        f"上轮输出达到长度上限（已自动将输出上限提升至 {boosted_max_tokens}）。"
+                        "请保留全部设计约束与几何细节，直接提交完整工具调用，避免重复推导和冗长说明。"
                     )
+                    if "cad_workspace" in self.tools and "patch_blocks" not in self.tools:
+                        hint_msg += "建议使用 cad_workspace 分段创建或追加小片段，以循环和公式生成重复几何，最后 finalize。"
+            elif truncated:
+                hint_msg = (
+                    f"上轮输出达到长度上限（已自动将输出上限提升至 {boosted_max_tokens}）。"
+                    "请保留全部工程细节、避免重复赘述，直接调用单个授权工具并输出完整 JSON。"
+                )
             elif reply.invalid_tool_calls:
-                self.messages.append(HumanMessage(content="上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请严格输出合法 JSON 调用授权工具。"))
+                hint_msg = "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请严格输出合法 JSON 调用授权工具。"
             elif not valid_calls and self.role == "cad":
-                self.messages.append(HumanMessage(content="上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准几何），不要只输出纯文本。"))
+                hint_msg = "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准几何），不要只输出纯文本。"
             else:
-                self.messages.append(HumanMessage(content="上轮输出无效。请只调用一个授权工具，提供完整合法的 JSON。"))
+                hint_msg = "上轮输出无效。请只调用一个授权工具，提供完整合法的 JSON。"
+            self.messages.append(HumanMessage(content=hint_msg))
         self.messages.append(reply)
         self.text = (reply.text or "").strip()[:6000]
         self.pending = reply.tool_calls[0] if reply.tool_calls else None
@@ -320,7 +398,7 @@ class Round:
             self.progress("completed")
         return {"text": self.text, "calls": reply.tool_calls, "usage": llm.extract_token_usage(reply)}
 
-    def execute(self, name, args):
+    def execute(self, name, args, *, facts=False):
         if name == "ask_clarification":
             parsed = agent.ask_clarification.get_input_schema().model_validate(args)
             prefix = self.state.get("cad_summary", "")
@@ -340,6 +418,8 @@ class Round:
             )
             self.progress("completed")
             self.parent = None if spec.intent == "new_design" else self.state["parent"]
+            if facts:
+                return {"intent": spec.intent}
             if spec.intent == "simulate_current":
                 self.state["spec"]["request_simulation"] = True
                 return self.start_simulation()
@@ -354,6 +434,9 @@ class Round:
                 raise RuntimeError("INVALID_MODEL_OUTPUT")
             self.progress("completed")
             issue = pi_review.check_simulation(self.state["spec"], result["proposal"]["simulation"])
+            if facts:
+                self.candidate = result
+                return {"issue": issue}
             if issue:
                 return self.revise("simulation", issue)
             return self.review(result)
@@ -361,8 +444,9 @@ class Round:
             verdict = pi_review.submit_review.get_input_schema().model_validate(args)
             if not verdict.issue.strip() and verdict.target != "pass":
                 raise ValueError("请说明具体偏差或需要用户确认的问题。")
-            if self.team.parallel:
-                self.progress("completed")
+            if facts or self.team.parallel:
+                if self.team.parallel or verdict.target == "pass":
+                    self.progress("completed")
                 self.output = {"target": verdict.target, "issue": _clip_issue(verdict.issue)}
                 return
             if verdict.target == "pass":
@@ -382,7 +466,14 @@ class Round:
         elif name == "propose_design":
             design = agent.validate_cad_proposal(args, self.state["spec"], self.parent)
         elif name == "propose_cad_script":
-            design = agent.validate_cad_script_proposal(args, self.state["spec"])
+            raw = args.get("script", args)
+            self.workspace.replace(json.loads(raw) if isinstance(raw, str) else raw)
+            self.checkpoint()
+            design = self.workspace.validate(self.state["spec"])
+            self.checkpoint()
+        elif name == "cad_workspace":
+            design = self.workspace.validate(self.state["spec"])
+            self.checkpoint()
         else:
             raise RuntimeError("INVALID_MODEL_OUTPUT")
         draft = design.model_dump(mode="json")
@@ -391,17 +482,24 @@ class Round:
         self.progress("completed")
         self.state.update(draft_design=draft, cad_summary=f"{body}\n\n{summary}".strip())
         issue = pi_review.check_geometry(self.state["spec"], draft["geometry"])
+        if facts:
+            self.candidate = {"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]}
+            self.visual_input = (design, summary)
+            return {"issue": issue}
         if issue:
             return self.revise("cad", issue)
         # Residual CAD Visual Supervision loop (max 2 local self-heal iterations)
+        if self.state.pop("cad_vision_notes", None):
+            self.checkpoint()
         vision_revs = int(self.state.get("cad_vision_revisions") or 0)
-        if vision_revs < 2 and not self.cancelled():
+        cv_cfg = self.team.models.get("cad_vision") or llm.active_config.get()
+        if vision_revs < 2 and not self.cancelled() and not vision_supervisor._is_likely_text_only(cv_cfg):
             try:
                 from engineering.cad import preview as _cad_preview
 
                 pv = _cad_preview(design)
-                cv_cfg = self.team.models.get("cad_vision") or llm.active_config.get()
-                cv = vision_supervisor.run_cad_vision_supervision(
+                cv_task_id, cv = self.team.auxiliary("cad_vision", vision_supervisor.run_cad_vision_supervision,
+                    parents=self.parents,
                     user_request=self.state.get("message", ""),
                     spec=self.state["spec"],
                     draft_design=draft,
@@ -409,24 +507,21 @@ class Round:
                     model_config=cv_cfg,
                     learned_principles=self.state.get("learned_principles_text", ""),
                 )
+                self.parents = [cv_task_id]
                 if not cv.get("skipped"):
-                    cv_task_id = self.team.start("cad_vision", [])
                     if cv["status"] == "revise_cad" and cv.get("issue"):
                         self.state["cad_vision_revisions"] = vision_revs + 1
                         self.state["last_cad_vision_issue"] = cv["issue"]
-                        self.team.progress(cv_task_id, "cad_vision", "rework", vision_revs + 1)
                         self.team.tell("cad_vision", "cad", cv["issue"])
                         return self.revise("cad", f"【CAD 视觉监督发现图形缺陷】{cv['issue']}", force=True)
                     if cv["status"] == "revise_main" and cv.get("issue"):
-                        self.team.progress(cv_task_id, "cad_vision", "needs_input", vision_revs + 1)
                         self.team.tell("cad_vision", "main", cv["issue"])
                         return self.revise("user", f"【CAD 视觉监督提醒】{cv['issue']}")
-                    self.team.progress(cv_task_id, "cad_vision", "completed", vision_revs + 1)
                     prev_cv_issue = self.state.pop("last_cad_vision_issue", None)
                     if prev_cv_issue:
                         owner = self._run_owner()
                         if owner:
-                            principles.distill_principle_async(
+                            self.team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=self.parents,
                                 owner=owner,
                                 source="cad_vision",
                                 context_summary=self.state.get("message", ""),
@@ -437,17 +532,12 @@ class Round:
                     if cv.get("watch_notes"):
                         self.state["cad_vision_notes"] = cv["watch_notes"]
                         self.team.tell("cad_vision", "comsol_vision", cv["watch_notes"])
-                        try:
-                            with db(write=True) as conn:
-                                conn.execute(
-                                    "UPDATE runs SET checkpoint_state=? WHERE id=?",
-                                    (encode({"cad_vision_notes": cv["watch_notes"]}), self.team.run_id),
-                                )
-                        except Exception:
-                            pass
+                        self.checkpoint()
             except Exception as cv_exc:
                 LOG.warning("Residual cad_vision step skipped: %s", cv_exc)
-        # Trigger 3: Async first-principles distillation when user directly corrected a prior design
+        elif vision_revs < 2 and not self.cancelled():
+            self.trace("vision_skipped", reason="text_only_model")
+        # Distill user corrections before the worker exits.
         if (
             not self.state.get("user_correction_distilled")
             and principles.looks_like_user_correction(self.state.get("message", ""), bool(self.parent))
@@ -455,7 +545,7 @@ class Round:
             owner = self._run_owner()
             if owner:
                 self.state["user_correction_distilled"] = True
-                principles.distill_principle_async(
+                self.team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=self.parents,
                     owner=owner,
                     source="user_correction",
                     context_summary=self.state.get("spec_steps", ""),
@@ -468,11 +558,26 @@ class Round:
         return self.review({"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]})
 
     def start_cad(self):
-        tools = [agent.propose_design, agent.propose_cad_script]
+        tools = [agent.propose_design, agent.propose_cad_script, cad_workspace]
         if self.parent and self.parent.get("chip_type") == "blocks":
             tools.append(agent.patch_blocks)
         payload = {"design_spec": self.state["spec"], "drawing_steps": self.state["spec_steps"],
                    "confirmed_parent": self.parent}
+        if not self.workspace.current and self.parent and self.parent.get("chip_type") == "script":
+            geom = self.parent["geometry"]
+            metadata = {k: geom[k] for k in agent.CadScriptInput.model_fields if k in geom}
+            metadata["script_summary"] = (metadata.get("script_summary") or "已有脚本")[:400]
+            self.workspace.replace(metadata)
+        if self.workspace.current:
+            # Keep one copy of the source in the workspace. Fetch longer scripts by page.
+            payload["draft"] = {"revision": self.workspace.revision, "issue": self.workspace.issue,
+                                "script": self.workspace.current | {"script_code": self.workspace.current["script_code"][:1800]},
+                                "source_length": len(self.workspace.current["script_code"])}
+            if self.parent and self.parent.get("chip_type") == "script":
+                payload["confirmed_parent"] = agent._summarize_parent_design(self.parent)
+        if "message" in self.state:
+            self.checkpoint()
+        payload["physics_preflight"] = self.state.get("physics_preflight") or vision_supervisor.run_physics_preflight(self.state["spec"])
         owner = self._run_owner()
         query_text = f"{self.state.get('message', '')} {self.state.get('spec_steps', '')}"
         retrieved = principles.retrieve_relevant_principles(owner, query_text, limit=5)
@@ -481,7 +586,9 @@ class Round:
         if principles_text:
             payload["learned_principles"] = principles_text
         if self.rework:
-            payload.update(review_issue=self.rework, previous_draft=self.state.pop("draft_design"))
+            prior = self.state.pop("draft_design")
+            payload.update(review_issue=self.rework, previous_draft=(
+                agent._summarize_parent_design(prior) if prior.get("chip_type") == "script" else prior))
             self.state.pop("cad_summary", None)
         # Any geometry rewrite invalidates the previous ports and configuration.
         self.simulation = None
@@ -512,7 +619,7 @@ class Round:
         return self.task("simulation", payload,
                          [agent.configure_simulation, agent.ask_clarification])
 
-    def review(self, candidate):
+    def review_payload(self, candidate):
         spec = self.state["spec"]
         proposal = candidate["proposal"]
         self.candidate = candidate
@@ -522,6 +629,10 @@ class Round:
             "design_spec": spec, "confirmed_parent": self.parent, "proposal": proposal,
             "geometry_summary": geom_summary, "ports": ports, "prior_issue": self.rework,
         }
+        return payload
+
+    def review(self, candidate):
+        payload = self.review_payload(candidate)
         if not self.team.parallel:
             return self.task("review", payload, [pi_review.submit_review])
         if self.team.remaining < 4:
@@ -530,14 +641,17 @@ class Round:
 
         def evaluate(role):
             child = Round(self.team, self.cancelled)
+            child.parents = list(self.parents)
             task = child.task(role, payload, [pi_review.submit_review])
-            return drive(child, task)
+            return child.task_id, drive(child, task)
 
         # Both readers see the same immutable snapshot, never each other's drafts.
         roles = ("review", "audit")
         with ThreadPoolExecutor(max_workers=2) as pool:
             jobs = [pool.submit(copy_context().run, evaluate, role) for role in roles]
-            verdicts = [job.result() for job in jobs]
+            results = [job.result() for job in jobs]
+            self.parents = [task_id for task_id, _ in results]
+            verdicts = [verdict for _, verdict in results]
         if self.cancelled():
             return
         problems = {}
@@ -580,15 +694,33 @@ class Round:
         return self.output
 
 
+def scheduler(run_id):
+    with db(write=True) as conn:
+        conn.execute("INSERT OR IGNORE INTO run_scheduler VALUES(?,?)",
+                     (run_id, os.getenv("FLOWCHIP_SCHEDULER", "pi")))
+        return conn.execute("SELECT engine FROM run_scheduler WHERE run_id=?", (run_id,)).fetchone()[0]
+
+
 def invoke(state, run_id, cancelled):
     session = Round(Team(run_id), cancelled, state)
-    return drive(session, session.start())
+    if scheduler(run_id) == "pi":
+        from backend.pi_bridge import plan
+        return plan(session)
+    first = session.start()
+    if state["message"].strip() == "继续草稿" and first["role"] != "cad":
+        session.progress("needs_input")
+        return {"answer": "当前对话和父版本没有可恢复的 CAD 草稿，请重新发送设计要求。"}
+    return drive(session, first)
 
 
-def analyze(parameters, metrics, run_id, cancelled):
-    session = Round(Team(run_id), cancelled)
+def analyze(parameters, metrics, run_id, cancelled, team=None, parents=()):
+    session = Round(team or Team(run_id), cancelled)
+    session.parents = list(parents)
     try:
         task = session.task("analysis", {"parameters": parameters, "validated_metrics": metrics}, [])
+        if scheduler(run_id) == "pi":
+            from backend.pi_bridge import run
+            return run(session, task)["answer"]
         return drive(session, task)["answer"]
     except Exception:
         if hasattr(session, "task_id"):

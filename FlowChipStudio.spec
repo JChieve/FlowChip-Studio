@@ -46,6 +46,8 @@ hiddenimports = [
     "backend.desktop_stdio",
     "backend.services",
     "backend.pi_bridge",
+    "backend.model_trace",
+    "backend.cad_workspace",
     "backend.auth",
     "backend.worker",
     "backend.agent",

@@ -98,7 +98,7 @@ LLM_ERROR_MESSAGES = {
     "MODEL_BAD_REQUEST": "上游模型拒绝了本次请求格式（`MODEL_BAD_REQUEST`），请检查当前模型是否支持工具调用（Function Calling）及输出额度限制。",
     "MODEL_UPSTREAM_ERROR": "模型服务商端临时异常（`MODEL_UPSTREAM_ERROR`），请稍后重试或切换备用模型。",
     "MODEL_CONNECTION_ERROR": "无法连接到模型接口（`MODEL_CONNECTION_ERROR`），请检查服务器网络或代理连通性。",
-    "MODEL_MAX_TOKENS": "模型输出达到 `max_tokens` 上限被截断，未能生成完整参数。请在模型设置中调大 `max_tokens`（建议 16384 或 32768）或简化单次结构复杂度后重试。",
+    "MODEL_MAX_TOKENS": "模型单次输出达到 `max_tokens` 上限被截断。请在「Agent 执行流程」中查看截断记录，或在模型设置中调大 `max_tokens`（建议 16384 或 32768）后重试。",
     "MODEL_REQUEST_FAILED": "调用模型接口失败（`MODEL_REQUEST_FAILED`），请稍后重试或检查模型配置。",
     "INTERNAL_ERROR": "后端处理时发生内部异常（`INTERNAL_ERROR`），请联系维护者查看 worker 日志。",
 }
@@ -257,6 +257,9 @@ def _summarize_parent_design(parent: dict[str, Any] | None) -> dict[str, Any] | 
     elif isinstance(geom.get("segments"), list):
         summary["segments_count"] = len(geom["segments"])
         summary["segments"] = geom["segments"][:30]
+    elif parent.get("chip_type") == "script":
+        summary["geometry"] = {k: v for k, v in geom.items() if k != "script_code" and v is not None}
+        summary["source_length"] = len(geom.get("script_code") or "")
     else:
         summary["geometry"] = geom
     return summary
@@ -288,6 +291,8 @@ def _summarize_compiled_design(design_dict: dict[str, Any]) -> str:
             parts.append(f"阵列复制 {pat.get('count_x', 1)}×{pat.get('count_y', 1)}")
     elif chip_type == "modular":
         parts.append(f"顺序段数 {len(geom.get('segments') or [])}")
+    elif chip_type == "script":
+        parts.append(geom.get("script_summary") or "参数化脚本")
     else:
         parts.append(f"经典构型 {chip_type}")
     return "实际生效参数（" + "；".join(parts) + "）"
@@ -441,6 +446,10 @@ def propose_cad_script(script: CadScriptInput) -> str:
 
 
 def validate_cad_script_proposal(args: dict[str, Any], spec: dict[str, Any]) -> Design:
+    return inspect_cad_script(args, spec)[0]
+
+
+def inspect_cad_script(args: dict[str, Any], spec: dict[str, Any]) -> tuple[Design, dict]:
     raw = args.get("script") if isinstance(args, dict) and "script" in args else args
     if isinstance(raw, str):
         raw = json.loads(raw)
@@ -464,7 +473,7 @@ def validate_cad_script_proposal(args: dict[str, Any], spec: dict[str, Any]) -> 
     report = lint_design(design)
     if not report.ok:
         raise ValueError(report.to_prompt_feedback())
-    return design
+    return design, report.summary
 
 
 @tool
