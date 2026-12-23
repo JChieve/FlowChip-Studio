@@ -200,6 +200,7 @@ class ChipBuilder:
         self._alignment_spec: dict[str, float] | None = None
         self._ports: list[dict[str, Any]] = []
         self._port_names: set[str] = set()
+        self._annotations: list[dict[str, Any]] = []
 
     @property
     def _solids(self) -> list[Any]:
@@ -737,6 +738,82 @@ class ChipBuilder:
                     polys.append(g)
         polys.sort(key=lambda p: p.area, reverse=True)
         return polys
+
+    @property
+    def annotations(self) -> list[dict[str, Any]]:
+        return list(self._annotations)
+
+    def annotate_dim(
+        self,
+        p1: Anchor | ShapeRef | tuple[float, float] | list[float],
+        p2: Anchor | ShapeRef | tuple[float, float] | list[float],
+        label: str | None = None,
+        *,
+        offset: float = 0.0,
+    ) -> "ChipBuilder":
+        """Add a non-fluid linear dimension annotation (never affects fluid geometry or COMSOL)."""
+        if len(self._annotations) >= 64:
+            return self
+        x1, y1 = _as_xy(p1)
+        x2, y2 = _as_xy(p2)
+        dist = math.hypot(x2 - x1, y2 - y1)
+        if not math.isfinite(dist) or dist < 1e-6:
+            return self
+        if label is None or not str(label).strip():
+            text = f"{int(round(dist))} um" if abs(dist - round(dist)) < 0.05 else f"{dist:.1f} um"
+        else:
+            text = str(label).strip()[:48]
+        self._annotations.append({
+            "kind": "linear",
+            "p1": [round(x1, 3), round(y1, 3)],
+            "p2": [round(x2, 3), round(y2, 3)],
+            "offset": round(float(offset), 3),
+            "value_um": round(dist, 3),
+            "label": text,
+        })
+        return self
+
+    def annotate_angle(
+        self,
+        vertex: Anchor | ShapeRef | tuple[float, float] | list[float],
+        p1: Anchor | ShapeRef | tuple[float, float] | list[float],
+        p2: Anchor | ShapeRef | tuple[float, float] | list[float],
+        label: str | None = None,
+        *,
+        radius: float = 25.0,
+    ) -> "ChipBuilder":
+        """Add a non-fluid angle annotation at `vertex` between rays `vertex->p1` and `vertex->p2`."""
+        if len(self._annotations) >= 64:
+            return self
+        vx, vy = _as_xy(vertex)
+        x1, y1 = _as_xy(p1)
+        x2, y2 = _as_xy(p2)
+        a1 = math.atan2(y1 - vy, x1 - vx)
+        a2 = math.atan2(y2 - vy, x2 - vx)
+        diff = abs(a2 - a1) % (2.0 * math.pi)
+        if diff > math.pi:
+            diff = 2.0 * math.pi - diff
+        deg = math.degrees(diff)
+        if not math.isfinite(deg) or deg < 0.1:
+            return self
+        if label is None or not str(label).strip():
+            text = f"{int(round(deg))} deg" if abs(deg - round(deg)) < 0.05 else f"{deg:.1f} deg"
+        else:
+            text = str(label).strip()[:48]
+        self._annotations.append({
+            "kind": "angle",
+            "vertex": [round(vx, 3), round(vy, 3)],
+            "p1": [round(x1, 3), round(y1, 3)],
+            "p2": [round(x2, 3), round(y2, 3)],
+            "radius": round(max(2.0, float(radius)), 3),
+            "value_deg": round(deg, 2),
+            "label": text,
+        })
+        return self
+
+    def build_full(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        shapes, ports = self.build_shapes_and_ports()
+        return shapes, ports, list(self._annotations)
 
     def build_shapes_and_ports(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         populated_layers = [self._layers[name] for name in self._layer_order if self._layers[name]["solids"]]

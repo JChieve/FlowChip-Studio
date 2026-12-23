@@ -14,7 +14,7 @@ from contextvars import copy_context
 
 from backend.llm_client import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from backend import agent, llm, pi_review, principles, vision_supervisor
+from backend import agent, capabilities, llm, pi_review, principles, vision_supervisor
 from backend.model_trace import model_end
 from backend.storage import db, encode, uid
 from backend.agent_team import ROOT, Team, profile, setting
@@ -129,6 +129,7 @@ class Round:
         prompt, self.tools, skills = profile(role, payload, tools, {
             "sim_section": agent.language_simulation_rules(),
             "dim_rule": agent.simulation_dimension_rules(),
+            "capability_boundaries": capabilities.capability_boundaries(role),
         })
         self.attempt = 0
         self.stalls = []
@@ -193,6 +194,9 @@ class Round:
                         if page in self.read_pages:
                             raise ValueError("重复读取相同结果，请修改草稿或 finalize")
                         self.read_pages.add(page)
+                    inline_check = ""
+                    if action in ("create", "append", "patch"):
+                        inline_check = self.workspace.quick_check(self.state["spec"])
                     self.checkpoint()
                     note = {"read": "读取草稿", "restore": "已恢复通过校验的版本",
                             "patch": "已局部修改", "create": "已创建草稿", "append": "已添加组件"}.get(action, "几何校验通过")
@@ -201,7 +205,8 @@ class Round:
                         self.output = {"answer": "已达到本轮 CAD 步数上限。" + ("发送「继续草稿」可继续。" if self.checkpoints else "")}
                         self.progress("needs_input")
                         return {"finished": True, "message": note}
-                    return {"finished": False, "changed": result is True, "message": str(result) if result is not True else note + "，继续编辑或 finalize"}
+                    msg = str(result) if result is not True else (f"{note}。{inline_check}" if inline_check else note + "，继续编辑或 finalize")
+                    return {"finished": False, "changed": result is True, "message": msg}
             if facts:
                 return {"finished": True, "message": "已校验", "facts": self.execute(call["name"], call["args"], facts=True)}
             delegate = self.execute(call["name"], call["args"])

@@ -88,29 +88,46 @@ def lint_shapes(
         elif kind == "via":
             vias.append((poly, sh))
 
+    def _describe_islands(region_polys: list[Polygon]) -> str:
+        ranked = sorted(region_polys, key=lambda p: p.area, reverse=True)
+        main_p = ranked[0]
+        parts: list[str] = []
+        for idx_i, p in enumerate(ranked[1:5], start=2):
+            x0, y0, x1, y1 = p.bounds
+            c = p.centroid
+            gap = main_p.distance(p)
+            parts.append(
+                f"island#{idx_i}[area={p.area:.1f} um^2, center=({c.x:.1f}, {c.y:.1f}), "
+                f"size={x1 - x0:.1f}x{y1 - y0:.1f} um, bbox=[{x0:.1f}, {y0:.1f}, {x1:.1f}, {y1:.1f}], "
+                f"gap_to_main={gap:.1f} um]"
+            )
+        return "; ".join(parts)
+
     is_multilayer = len(fluid_by_layer) > 1 or any(sh.get("layer") not in (None, "main") for sh in shapes)
     if not allow_multi_region:
         if is_multilayer:
             for lname, lpolys in fluid_by_layer.items():
                 if len(lpolys) > 1:
-                    areas = [round(p.area, 1) for p in lpolys]
+                    areas = [round(p.area, 1) for p in sorted(lpolys, key=lambda p: p.area, reverse=True)]
                     errors.append(
                         LintIssue(
                             "error",
                             "DISCONNECTED_REGIONS",
                             f"Layer '{lname}' split into {len(lpolys)} disconnected fluid regions (areas um^2: {areas[:5]}). "
-                            "Ensure all channels and wells on the same layer are connected.",
+                            f"Disconnected details: {_describe_islands(lpolys)}. "
+                            "Locate the island by its center/bbox coordinates and either connect it or remove unintended cut slivers.",
                             element_id=lname,
                         )
                     )
         elif len(polys) > 1:
-            areas = [round(p.area, 1) for p in polys]
+            areas = [round(p.area, 1) for p in sorted(polys, key=lambda p: p.area, reverse=True)]
             errors.append(
                 LintIssue(
                     "error",
                     "DISCONNECTED_REGIONS",
                     f"Fluid domain split into {len(polys)} disconnected regions (areas um^2: {areas[:5]}). "
-                    "Ensure every well, chamber, and branch is connected into one continuous fluid path.",
+                    f"Disconnected details: {_describe_islands(polys)}. "
+                    "Locate the island by its center/bbox coordinates and either connect it or remove unintended cut slivers.",
                 )
             )
 

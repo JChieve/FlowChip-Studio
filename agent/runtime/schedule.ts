@@ -168,10 +168,12 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         continue;
       }
       let issue = r.facts.issue, target = task.role, force=false, sender="main";
+      let remaining = typeof r.remaining === "number" ? r.remaining : 99;
       if (!issue && task.role==="cad") {
         if (revisions<2 && r.textOnly) await rpc("vision_skipped");
         if (revisions<2 && !r.textOnly) {
           const v=await rpc("cad_vision");
+          if (typeof v.remaining === "number") remaining = v.remaining;
           if (!v.skipped) {
             if (v.issue && ["revise_cad","revise_main"].includes(v.status)) {
               force=v.status==="revise_cad";
@@ -193,13 +195,16 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         if(!issue && r.simulation){task=await open("simulation");continue;}
       }
       if(!issue) {
-        if(start.parallel && r.remaining<4) {
+        if(start.parallel && remaining<4) {
           await rpc("answer",{text:"本轮剩余调用次数不足以完成双人复核，未提交方案。请缩小修改范围。"});
           return;
         }
         const readers:Task[]=await Promise.all((start.parallel?["review","audit"]:["review"]).map(role=>open(role)));
         const results=await Promise.all(readers.map(turn));
         await rpc("join",{tasks:readers.map(x=>x.task_id)});
+        for (const res of results) {
+          if (typeof res.remaining === "number") remaining = Math.min(remaining, res.remaining);
+        }
         const votes=results.map(x=>x.verdict);
         if(!start.parallel && votes[0].answer){await rpc("answer",{text:votes[0].answer});return;}
         const problems=votes.filter(x=>x.target!=="pass");
@@ -208,7 +213,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         issue=[...new Set(problems.map(x=>x.issue||x.answer||"通过"))].join("；");
         if(!start.parallel)sender="review";
       }
-      const stop=(rework&&!force)||target==="user"||(target==="cad"&&r.intent==="simulate_current")||
+      const stop=(rework&&!force)||remaining<2||target==="user"||(target==="cad"&&r.intent==="simulate_current")||
         (target==="simulation"&&!r.simulation);
       issue=await rpc("revision",{target,issue,stop,sender});
       if(stop)return;

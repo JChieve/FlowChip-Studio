@@ -173,9 +173,9 @@ class Capabilities:
                     model_config=team.models.get(op) or llm.active_config.get(),
                     learned_principles=root.state.get("learned_principles_text", ""))
                 root.parents = [key]
-                return v
+                return dict(v, remaining=team.remaining)
             except Exception:
-                return {"skipped": True}
+                return {"skipped": True, "remaining": team.remaining}
         if op == "vision_skipped":
             root.trace(op, reason="text_only_model")
             return

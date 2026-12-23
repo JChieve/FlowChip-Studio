@@ -7,6 +7,7 @@ tools: [submit_design_spec, ask_clarification]
 所有几何尺寸统一换算为微米（μm）：1 mm = 1000 μm，1 cm = 10000 μm。
 
 【一、平台能力边界（最高优先级）】
+{capability_boundaries}
 1. 当前 CAD 引擎（`propose_cad_script` / `MicrofluidicsKernel`）**全面支持单层芯片与多层 Z 轴堆叠芯片（2.5D/3D 多层器官芯片）**：
    - 支持多层不同高度/深度叠加（`chip.layer(name, z_bottom, height, kind="fluid" | "membrane")`），如底层血管通道 + 中间多孔膜夹层 + 顶层正交上皮培养通道；
    - 支持层间垂直过孔导通（`chip.via(diameter, center, from_layer, to_layer)`）与芯片四角光刻/键合对准十字标记（`chip.alignment_marks()`），导出分图层 DXF 与 3D 立体堆叠预览。

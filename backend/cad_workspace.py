@@ -92,7 +92,17 @@ class Workspace:
             return f"{start}/{len(source)}\n" + source[start:start+1300]
         if op.action in ("append", "patch"):
             if op.action == "append":
-                source += "\n" + op.code
+                chunk = op.code or ""
+                lines = chunk.splitlines()
+                first_non_empty = next((ln for ln in lines if ln.strip()), "")
+                if (
+                    "def build(" in source
+                    and first_non_empty
+                    and not first_non_empty[0].isspace()
+                    and not first_non_empty.startswith(("def ", "class ", "import ", "from ", "@"))
+                ):
+                    chunk = "\n".join(("    " + ln if ln.strip() else ln) for ln in lines)
+                source += "\n" + chunk
             else:
                 if not op.search or source.count(op.search) != 1:
                     raise ValueError("search 必须唯一匹配原文，请先 read 定位代码")
@@ -107,3 +117,15 @@ class Workspace:
         self.valid = self.current
         self.issue = ""
         return design
+
+    def quick_check(self, spec) -> str:
+        """Run fast inline validation after create/append/patch so the agent saves validate turns."""
+        if not self.current:
+            return ""
+        try:
+            self.validate(spec)
+            return f"自动校验通过（可直接 finalize）: {encode(self.summary)}"
+        except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
+            hint = agent._format_constraint_hint(exc)[:600]
+            self.issue = hint[:500]
+            return f"即时校验提示（可继续 append 补全或 patch 修正）: {hint}"

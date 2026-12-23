@@ -150,14 +150,14 @@ def validate_script_ast(code: str) -> ast.Module:
     return tree
 
 
-def execute_cad_script(
+def execute_cad_script_full(
     code: str,
     *,
     channel_height_um: float = 100.0,
     fillet_radius_um: float | None = None,
     timeout_s: float = 5.0,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports)`."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports, annotations)`."""
     tree = validate_script_ast(code)
     compiled = compile(tree, "<flowchip_cad_script>", "exec")
 
@@ -209,7 +209,7 @@ def execute_cad_script(
                 target_chip = namespace["chip"]
             else:
                 raise ValueError("CAD script must define `def build(chip: ChipBuilder):`")
-            result_box["output"] = target_chip.build_shapes_and_ports()
+            result_box["output"] = target_chip.build_full()
         except BaseException as exc:
             error_box["exc"] = exc
 
@@ -224,3 +224,20 @@ def execute_cad_script(
             raise exc
         raise ValueError(f"CAD script execution failed: {type(exc).__name__}: {exc}") from exc
     return result_box["output"]
+
+
+def execute_cad_script(
+    code: str,
+    *,
+    channel_height_um: float = 100.0,
+    fillet_radius_um: float | None = None,
+    timeout_s: float = 5.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports)`."""
+    shapes, ports, _annotations = execute_cad_script_full(
+        code,
+        channel_height_um=channel_height_um,
+        fillet_radius_um=fillet_radius_um,
+        timeout_s=timeout_s,
+    )
+    return shapes, ports

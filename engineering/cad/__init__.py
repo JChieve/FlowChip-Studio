@@ -22,17 +22,23 @@ from engineering.cad.declarative import (
 )
 from engineering.cad.kernel import Anchor, ChipBuilder, ShapeRef
 from engineering.cad.linter import LintIssue, LintReport, lint_shapes
-from engineering.cad.sandbox import execute_cad_script, validate_script_ast
+from engineering.cad.sandbox import execute_cad_script, execute_cad_script_full, validate_script_ast
 
 
-def layout_shapes(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def layout_full(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     if design.chip_type == "script":
-        return execute_cad_script(
+        return execute_cad_script_full(
             design.geometry.script_code or "",
             channel_height_um=design.geometry.channel_height,
             fillet_radius_um=design.geometry.fillet_radius_um,
         )
-    return _declarative_layout_shapes(design)
+    shapes, ports = _declarative_layout_shapes(design)
+    return shapes, ports, []
+
+
+def layout_shapes(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    shapes, ports, _annotations = layout_full(design)
+    return shapes, ports
 
 
 def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict[str, Any]]]:
@@ -46,15 +52,18 @@ def layout(design: Design):
 
 
 def preview(design: Design) -> dict[str, Any]:
-    shapes, ports = layout_shapes(design)
+    shapes, ports, annotations = layout_full(design)
     outlines = [s["exterior"] for s in shapes]
-    return {
+    out: dict[str, Any] = {
         "unit": "um",
         "outline": outlines[0],
         "outlines": outlines,
         "shapes": shapes,
         "ports": ports,
     }
+    if annotations:
+        out["annotations"] = annotations
+    return out
 
 
 def lint_design(design: Design) -> LintReport:
@@ -64,7 +73,7 @@ def lint_design(design: Design) -> LintReport:
 
 
 def generate(design: Design, target: Path) -> None:
-    shapes, ports = layout_shapes(design)
+    shapes, ports, annotations = layout_full(design)
     outlines = [s["exterior"] for s in shapes]
     target.mkdir(parents=True, exist_ok=True)
 
@@ -111,6 +120,47 @@ def generate(design: Design, target: Path) -> None:
             hole_pts = [(float(x), float(y)) for x, y in hole]
             msp.add_lwpolyline(hole_pts, close=True, dxfattribs={"layer": hole_layer})
 
+    if annotations:
+        if "ANNOTATIONS" not in doc.layers:
+            doc.layers.add("ANNOTATIONS", color=2)  # yellow non-fluid annotation layer
+        span_ref = max((max(all_xs) - min(all_xs)) if all_xs else 1000.0, (max(all_ys) - min(all_ys)) if all_ys else 1000.0, 100.0)
+        text_h = max(8.0, min(60.0, span_ref * 0.012))
+        for ann in annotations:
+            kind = ann.get("kind")
+            lbl = str(ann.get("label") or "")
+            if kind == "linear":
+                p1 = ann.get("p1") or [0.0, 0.0]
+                p2 = ann.get("p2") or [0.0, 0.0]
+                x1, y1 = float(p1[0]), float(p1[1])
+                x2, y2 = float(p2[0]), float(p2[1])
+                off = float(ann.get("offset") or 0.0)
+                dx, dy = x2 - x1, y2 - y1
+                L = (dx * dx + dy * dy) ** 0.5 or 1.0
+                nx, ny = -dy / L, dx / L
+                ax1, ay1 = x1 + nx * off, y1 + ny * off
+                ax2, ay2 = x2 + nx * off, y2 + ny * off
+                msp.add_line((ax1, ay1), (ax2, ay2), dxfattribs={"layer": "ANNOTATIONS"})
+                if abs(off) > 1e-3:
+                    msp.add_line((x1, y1), (ax1, ay1), dxfattribs={"layer": "ANNOTATIONS"})
+                    msp.add_line((x2, y2), (ax2, ay2), dxfattribs={"layer": "ANNOTATIONS"})
+                if lbl:
+                    msp.add_text(
+                        lbl,
+                        dxfattribs={"layer": "ANNOTATIONS", "height": text_h, "insert": ((ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0)},
+                    )
+            elif kind == "angle":
+                v = ann.get("vertex") or [0.0, 0.0]
+                p1 = ann.get("p1") or [0.0, 0.0]
+                p2 = ann.get("p2") or [0.0, 0.0]
+                vx, vy = float(v[0]), float(v[1])
+                msp.add_line((vx, vy), (float(p1[0]), float(p1[1])), dxfattribs={"layer": "ANNOTATIONS"})
+                msp.add_line((vx, vy), (float(p2[0]), float(p2[1])), dxfattribs={"layer": "ANNOTATIONS"})
+                if lbl:
+                    msp.add_text(
+                        lbl,
+                        dxfattribs={"layer": "ANNOTATIONS", "height": text_h, "insert": (vx, vy)},
+                    )
+
     min_x, max_x = min(all_xs), max(all_xs)
     min_y, max_y = min(all_ys), max(all_ys)
     doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
@@ -134,6 +184,7 @@ def generate(design: Design, target: Path) -> None:
                 "outlines": outlines,
                 "shapes": shapes,
                 "ports": ports,
+                **({"annotations": annotations} if annotations else {}),
             },
         ),
     ]:

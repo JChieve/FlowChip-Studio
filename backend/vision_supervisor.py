@@ -21,9 +21,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from backend import agent_team, llm
+from backend import agent_team, capabilities, llm
 from backend.llm_client import LLMMessage
-from engineering.cad.render import render_preview_png_b64
+from engineering.cad.render import render_preview_png_b64, render_zoom_preview_png_b64
 
 LOG = logging.getLogger("flowchip.vision")
 
@@ -71,6 +71,8 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
 def _load_prompt(role: str) -> str:
     path = agent_team.ROOT / "agents" / f"{role}.md"
     _, body = agent_team.markdown(path)
+    if "{capability_boundaries}" in body:
+        body = body.replace("{capability_boundaries}", capabilities.capability_boundaries(role))
     return body
 
 
@@ -136,10 +138,17 @@ def run_cad_vision_supervision(
     try:
         h_um = float((draft_design.get("geometry") or {}).get("channel_height") or spec.get("channel_height_um") or spec.get("channel_height") or 50.0)
         png_b64 = render_preview_png_b64(preview_data, channel_height_um=h_um)
+        zoom_b64 = render_zoom_preview_png_b64(preview_data, channel_height_um=h_um)
     except Exception as exc:
         LOG.warning("CAD vision render failed; skipping residual vision check: %s", exc)
         return {"skipped": True, "reason": "render_failed", "status": "skipped", "issue": "", "watch_notes": ""}
 
+    images = [png_b64] + ([zoom_b64] if zoom_b64 else [])
+    img_note = (
+        "附带 2 张 2D 工程渲染图：图 1 为整片宏观布局，图 2 为系统自动裁切的微结构高倍放大特写（请结合两张图共同核对宏观拓扑与微米级局部细节）。"
+        if zoom_b64
+        else "请仔细观察附带的 2D 工程渲染图并输出严格 JSON 审查结论。"
+    )
     ports_summary = [
         {"name": p.get("name"), "center_um": p.get("center_um"), "diameter_um": p.get("diameter_um") or p.get("port_diameter_um")}
         for p in (preview_data.get("ports") or [])
@@ -150,14 +159,14 @@ def run_cad_vision_supervision(
         f"构型：{draft_design.get('chip_type')}，通道高度：{h_um} μm\n"
         f"端口清单：{json.dumps(ports_summary, ensure_ascii=False)}\n"
         f"{principles_block}"
-        "请仔细观察附带的 2D 工程渲染图并输出严格 JSON 审查结论。"
+        f"{img_note}"
     )
 
     try:
         model = llm.create_model(cfg)
         messages = [
             LLMMessage(role="system", content=_load_prompt("cad_vision")),
-            LLMMessage(role="user", content=user_prompt, images_b64=[png_b64]),
+            LLMMessage(role="user", content=user_prompt, images_b64=images),
         ]
         reply = invoke(model, messages) if invoke else model.invoke(messages)
         llm.record_usage(reply, "cad_vision", config=cfg)

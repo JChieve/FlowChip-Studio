@@ -277,12 +277,25 @@ export interface PreviewShape {
   to_layer?: string;
 }
 
+export interface PreviewAnnotation {
+  kind: 'linear' | 'angle';
+  p1: [number, number];
+  p2: [number, number];
+  vertex?: [number, number];
+  offset?: number;
+  radius?: number;
+  value_um?: number;
+  value_deg?: number;
+  label: string;
+}
+
 export interface PreviewData {
   unit: 'um';
   outline: [number, number][];
   outlines?: [number, number][][];
   shapes?: PreviewShape[];
   ports: PortInfo[];
+  annotations?: PreviewAnnotation[];
 }
 
 export interface PendingDecision {

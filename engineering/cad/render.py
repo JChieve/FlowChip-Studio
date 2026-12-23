@@ -107,16 +107,108 @@ def _encode_png(rgb: np.ndarray) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, 6)) + _chunk(b"IEND", b"")
 
 
-def render_preview_png_bytes(
+def _draw_line(
+    img: np.ndarray,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    color: tuple[int, int, int],
+    thickness: int = 1,
+) -> None:
+    h, w, _ = img.shape
+    steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+    xs = np.round(np.linspace(x0, x1, steps + 1)).astype(np.int32)
+    ys = np.round(np.linspace(y0, y1, steps + 1)).astype(np.int32)
+    r = max(0, thickness - 1)
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            px = xs + dx
+            py = ys + dy
+            valid = (px >= 0) & (px < w) & (py >= 0) & (py < h)
+            img[py[valid], px[valid]] = color
+
+
+def _draw_annotations(
+    img: np.ndarray,
+    annotations: list[dict[str, Any]],
+    cx_world: float,
+    cy_world: float,
+    cx_px: float,
+    cy_px: float,
+    scale: float,
+) -> None:
+    h, w, _ = img.shape
+    col = (217, 119, 6)  # crisp amber for non-fluid engineering annotations
+
+    def to_px(wx: float, wy: float) -> tuple[int, int]:
+        return (
+            int(round((wx - cx_world) * scale + cx_px)),
+            int(round(cy_px - (wy - cy_world) * scale)),
+        )
+
+    for ann in annotations:
+        kind = ann.get("kind")
+        lbl = str(ann.get("label") or "")[:18]
+        if kind == "linear":
+            p1 = ann.get("p1") or [0.0, 0.0]
+            p2 = ann.get("p2") or [0.0, 0.0]
+            x1, y1 = float(p1[0]), float(p1[1])
+            x2, y2 = float(p2[0]), float(p2[1])
+            off = float(ann.get("offset") or 0.0)
+            dx, dy = x2 - x1, y2 - y1
+            L = (dx * dx + dy * dy) ** 0.5 or 1.0
+            nx, ny = -dy / L, dx / L
+            ax1, ay1 = x1 + nx * off, y1 + ny * off
+            ax2, ay2 = x2 + nx * off, y2 + ny * off
+            px1, py1 = to_px(ax1, ay1)
+            px2, py2 = to_px(ax2, ay2)
+            if (max(px1, px2) < 0 or min(px1, px2) >= w or max(py1, py2) < 32 or min(py1, py2) >= h):
+                continue
+            if abs(off) > 1e-3:
+                ox1, oy1 = to_px(x1, y1)
+                ox2, oy2 = to_px(x2, y2)
+                _draw_line(img, ox1, oy1, px1, py1, col, thickness=1)
+                _draw_line(img, ox2, oy2, px2, py2, col, thickness=1)
+            _draw_line(img, px1, py1, px2, py2, col, thickness=2)
+            _draw_circle_ring(img, px1, py1, radius=2, fill=col, border=(255, 255, 255))
+            _draw_circle_ring(img, px2, py2, radius=2, fill=col, border=(255, 255, 255))
+            if lbl:
+                mx = max(6, min(w - len(lbl) * 12 - 6, (px1 + px2) // 2 - len(lbl) * 6))
+                my = max(38, min(h - 18, (py1 + py2) // 2 - 18))
+                img[max(32, my - 2) : min(h, my + 16), max(0, mx - 3) : min(w, mx + len(lbl) * 12 + 3)] = (255, 255, 255)
+                _draw_text(img, mx, my, lbl, col, scale=2)
+        elif kind == "angle":
+            v = ann.get("vertex") or [0.0, 0.0]
+            p1 = ann.get("p1") or [0.0, 0.0]
+            p2 = ann.get("p2") or [0.0, 0.0]
+            vx, vy = to_px(float(v[0]), float(v[1]))
+            if not (0 <= vx < w and 32 <= vy < h):
+                continue
+            px1, py1 = to_px(float(p1[0]), float(p1[1]))
+            px2, py2 = to_px(float(p2[0]), float(p2[1]))
+            _draw_line(img, vx, vy, px1, py1, col, thickness=1)
+            _draw_line(img, vx, vy, px2, py2, col, thickness=1)
+            if lbl:
+                mx = max(6, min(w - len(lbl) * 12 - 6, vx + 8))
+                my = max(38, min(h - 18, vy - 18))
+                img[max(32, my - 2) : min(h, my + 16), max(0, mx - 3) : min(w, mx + len(lbl) * 12 + 3)] = (255, 255, 255)
+                _draw_text(img, mx, my, lbl, col, scale=2)
+
+
+def _render_window(
     preview_data: dict[str, Any],
     *,
     width: int = 840,
     height: int = 540,
     channel_height_um: float | None = None,
+    window_bounds: tuple[float, float, float, float] | None = None,
+    title_prefix: str = "SPAN",
 ) -> bytes:
-    """Render a high-contrast 2D CAD preview PNG with fluid domain, holes, and port labels."""
+    """Render a high-contrast 2D CAD preview PNG for either the full chip or a zoomed sub-window."""
     shapes = preview_data.get("shapes") or []
     ports = preview_data.get("ports") or []
+    annotations = preview_data.get("annotations") or []
 
     polys: list[Polygon] = []
     layered_polys: list[tuple[Polygon, tuple[int, int, int], float]] = []
@@ -148,7 +240,6 @@ def render_preview_png_bytes(
                 layered_polys.append((p, rgb, alpha))
 
     img = np.full((height, width, 3), (248, 250, 252), dtype=np.uint8)
-    # Subtle engineering grid
     img[::40, :, :] = (232, 238, 246)
     img[:, ::40, :] = (232, 238, 246)
 
@@ -157,13 +248,13 @@ def render_preview_png_bytes(
         return _encode_png(img)
 
     domain = unary_union(polys)
-    minx, miny, maxx, maxy = domain.bounds
+    minx, miny, maxx, maxy = window_bounds if window_bounds is not None else domain.bounds
     span_x = max(maxx - minx, 1.0)
     span_y = max(maxy - miny, 1.0)
 
-    pad_x = 90
+    pad_x = 90 if window_bounds is None else 48
     pad_top = 56
-    pad_bot = 46
+    pad_bot = 46 if window_bounds is None else 28
     draw_w = max(width - 2 * pad_x, 100)
     draw_h = max(height - pad_top - pad_bot, 100)
     scale = min(draw_w / span_x, draw_h / span_y)
@@ -198,29 +289,142 @@ def render_preview_png_bytes(
         edge[:, 1:] |= mask[:, 1:] ^ mask[:, :-1]
         img[edge] = (15, 23, 42)
 
-    # Draw port markers & labels
+    if annotations:
+        _draw_annotations(img, annotations, cx_world, cy_world, cx_px, cy_px, scale)
+
+    # Draw port markers & labels (only those inside the current viewport)
     for p in ports:
         name = str(p.get("name") or "port")
         center = p.get("center_um") or [0.0, 0.0]
         px = int(round((float(center[0]) - cx_world) * scale + cx_px))
         py = int(round(cy_px - (float(center[1]) - cy_world) * scale))
+        if not (0 <= px < width and 32 <= py < height):
+            continue
         is_out = any(tok in name.lower() for tok in ("out", "waste", "drain", "collect"))
         fill = (239, 68, 68) if is_out else (16, 185, 129)
         _draw_circle_ring(img, px, py, radius=6, fill=fill, border=(255, 255, 255))
         lbl = name[:12]
         tx = max(6, min(width - len(lbl) * 12 - 6, px - (len(lbl) * 6)))
         ty = max(44, py - 24) if py > 72 else min(height - 20, py + 12)
-        # White halo behind text
         img[max(0, ty - 2) : min(height, ty + 16), max(0, tx - 3) : min(width, tx + len(lbl) * 12 + 3)] = (255, 255, 255)
         _draw_text(img, tx, ty, lbl, (15, 23, 42), scale=2)
 
-    # Header bar with real physical dimensions & port count
     h_str = f" H={int(round(channel_height_um))}UM" if channel_height_um else ""
-    header = f"SPAN {int(round(span_x))}X{int(round(span_y))}UM{h_str} PORTS:{len(ports)} REGIONS:{len(polys)}"
+    header = f"{title_prefix} {int(round(span_x))}X{int(round(span_y))}UM{h_str} PORTS:{len(ports)} REGIONS:{len(polys)}"
     img[0:32, :] = (15, 23, 42)
     _draw_text(img, 14, 9, header, (241, 245, 249), scale=2)
 
     return _encode_png(img)
+
+
+def render_preview_png_bytes(
+    preview_data: dict[str, Any],
+    *,
+    width: int = 840,
+    height: int = 540,
+    channel_height_um: float | None = None,
+) -> bytes:
+    """Render a high-contrast 2D CAD preview PNG with fluid domain, holes, annotations, and port labels."""
+    return _render_window(
+        preview_data,
+        width=width,
+        height=height,
+        channel_height_um=channel_height_um,
+        window_bounds=None,
+        title_prefix="SPAN",
+    )
+
+
+def _pick_zoom_bounds(preview_data: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    """Automatically select a high-detail micro-feature zoom window for cross-scale visual inspection."""
+    shapes = preview_data.get("shapes") or []
+    annotations = preview_data.get("annotations") or []
+    all_pts: list[tuple[float, float]] = []
+    hole_boxes: list[tuple[float, float, float, float, float]] = []
+
+    for sh in shapes:
+        ext = sh.get("exterior") or []
+        all_pts.extend((float(p[0]), float(p[1])) for p in ext)
+        for h in sh.get("holes") or []:
+            if len(h) >= 3:
+                xs = [float(p[0]) for p in h]
+                ys = [float(p[1]) for p in h]
+                hx0, hx1, hy0, hy1 = min(xs), max(xs), min(ys), max(ys)
+                hole_boxes.append((hx0, hy0, hx1, hy1, max(hx1 - hx0, hy1 - hy0)))
+
+    if not all_pts:
+        return None
+    g_minx = min(p[0] for p in all_pts)
+    g_maxx = max(p[0] for p in all_pts)
+    g_miny = min(p[1] for p in all_pts)
+    g_maxy = max(p[1] for p in all_pts)
+    g_span = max(g_maxx - g_minx, g_maxy - g_miny, 1.0)
+    if g_span < 1200.0:
+        return None
+
+    # Priority 1: annotated micro-feature region
+    if annotations:
+        axs: list[float] = []
+        ays: list[float] = []
+        for ann in annotations:
+            for k in ("p1", "p2", "vertex"):
+                pt = ann.get(k)
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    axs.append(float(pt[0]))
+                    ays.append(float(pt[1]))
+        if axs and ays:
+            ax0, ax1, ay0, ay1 = min(axs), max(axs), min(ays), max(ays)
+            span = max(ax1 - ax0, ay1 - ay0, 120.0)
+            if span < g_span * 0.45:
+                pad = max(span * 0.45, 60.0)
+                return (ax0 - pad, ay0 - pad, ax1 + pad, ay1 + pad)
+
+    # Priority 2: cluster around the median-position fine interior hole (e.g. micropillar / wedge / slit)
+    if hole_boxes:
+        fine = sorted(hole_boxes, key=lambda b: b[4])
+        # Pick a representative fine hole near the middle of the array
+        candidates = fine[: max(1, len(fine) // 2)]
+        cx_all = (g_minx + g_maxx) / 2.0
+        cy_all = (g_miny + g_maxy) / 2.0
+        target = min(
+            candidates,
+            key=lambda b: ((b[0] + b[2]) / 2.0 - cx_all) ** 2 + ((b[1] + b[3]) / 2.0 - cy_all) ** 2,
+        )
+        tcx = (target[0] + target[2]) / 2.0
+        tcy = (target[1] + target[3]) / 2.0
+        win_half = max(target[4] * 4.5, 160.0)
+        win_half = min(win_half, g_span * 0.22)
+        if win_half * 2.0 < g_span * 0.45:
+            return (tcx - win_half, tcy - win_half, tcx + win_half, tcy + win_half)
+
+    # Priority 3: large high-density chip (> 2500 um) -> zoom into central 22% window
+    if g_span >= 2500.0 and len(all_pts) >= 200:
+        cx_all = (g_minx + g_maxx) / 2.0
+        cy_all = (g_miny + g_maxy) / 2.0
+        half = g_span * 0.14
+        return (cx_all - half, cy_all - half, cx_all + half, cy_all + half)
+
+    return None
+
+
+def render_zoom_preview_png_bytes(
+    preview_data: dict[str, Any],
+    *,
+    width: int = 840,
+    height: int = 540,
+    channel_height_um: float | None = None,
+) -> bytes | None:
+    bounds = _pick_zoom_bounds(preview_data)
+    if bounds is None:
+        return None
+    return _render_window(
+        preview_data,
+        width=width,
+        height=height,
+        channel_height_um=channel_height_um,
+        window_bounds=bounds,
+        title_prefix="ZOOM",
+    )
 
 
 def render_preview_png_b64(
@@ -238,3 +442,21 @@ def render_preview_png_b64(
             channel_height_um=channel_height_um,
         )
     ).decode("ascii")
+
+
+def render_zoom_preview_png_b64(
+    preview_data: dict[str, Any],
+    *,
+    width: int = 840,
+    height: int = 540,
+    channel_height_um: float | None = None,
+) -> str | None:
+    raw = render_zoom_preview_png_bytes(
+        preview_data,
+        width=width,
+        height=height,
+        channel_height_um=channel_height_um,
+    )
+    if raw is None:
+        return None
+    return base64.b64encode(raw).decode("ascii")

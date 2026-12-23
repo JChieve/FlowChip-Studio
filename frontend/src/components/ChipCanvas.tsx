@@ -782,6 +782,105 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           />
         ))}
 
+        {showDims && Array.isArray(previewData.annotations) && previewData.annotations.length > 0 && (
+          <g className="cad-annotations" style={{ pointerEvents: 'none' }}>
+            {previewData.annotations.map((ann, idx) => {
+              const strokeCol = '#d97706';
+              if (ann.kind === 'linear') {
+                const [x1, y1] = ann.p1;
+                const [x2, y2] = ann.p2;
+                const off = ann.offset ?? 0;
+                const dx = x2 - x1;
+                const dy = y2 - y1;
+                const len = Math.hypot(dx, dy) || 1;
+                const nx = -dy / len;
+                const ny = dx / len;
+                const [sx1, sy1] = mapPt(x1, y1);
+                const [sx2, sy2] = mapPt(x2, y2);
+                const [ax1, ay1] = mapPt(x1 + nx * off, y1 + ny * off);
+                const [ax2, ay2] = mapPt(x2 + nx * off, y2 + ny * off);
+                const mx = (ax1 + ax2) / 2;
+                const my = (ay1 + ay2) / 2;
+                return (
+                  <g key={`ann-lin-${idx}`}>
+                    {Math.abs(off) > 1e-3 && (
+                      <>
+                        <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={strokeCol} strokeWidth={0.8} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                        <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={0.8} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                      </>
+                    )}
+                    <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+                    <circle cx={ax1} cy={ay1} r={1.8} fill={strokeCol} />
+                    <circle cx={ax2} cy={ay2} r={1.8} fill={strokeCol} />
+                    {ann.label && (
+                      <text
+                        x={mx}
+                        y={my - 3}
+                        textAnchor="middle"
+                        fontSize={8.5}
+                        fontWeight={600}
+                        fill={strokeCol}
+                        stroke="var(--surface)"
+                        strokeWidth={2.2}
+                        paintOrder="stroke"
+                      >
+                        {ann.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              }
+              if (ann.kind === 'angle' && ann.vertex) {
+                const [vx, vy] = ann.vertex;
+                const [svx, svy] = mapPt(vx, vy);
+                const [sp1x, sp1y] = mapPt(ann.p1[0], ann.p1[1]);
+                const [sp2x, sp2y] = mapPt(ann.p2[0], ann.p2[1]);
+                const rPx = Math.max(8, (ann.radius ?? 25) * scale);
+                const a1 = Math.atan2(sp1y - svy, sp1x - svx);
+                const a2 = Math.atan2(sp2y - svy, sp2x - svx);
+                let delta = a2 - a1;
+                while (delta > Math.PI) delta -= Math.PI * 2;
+                while (delta < -Math.PI) delta += Math.PI * 2;
+                const mid = a1 + delta / 2;
+                const arcX1 = svx + Math.cos(a1) * rPx;
+                const arcY1 = svy + Math.sin(a1) * rPx;
+                const arcX2 = svx + Math.cos(a1 + delta) * rPx;
+                const arcY2 = svy + Math.sin(a1 + delta) * rPx;
+                const sweep = delta >= 0 ? 1 : 0;
+                return (
+                  <g key={`ann-ang-${idx}`}>
+                    <line x1={svx} y1={svy} x2={sp1x} y2={sp1y} stroke={strokeCol} strokeWidth={0.9} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                    <line x1={svx} y1={svy} x2={sp2x} y2={sp2y} stroke={strokeCol} strokeWidth={0.9} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                    <path
+                      d={`M ${arcX1} ${arcY1} A ${rPx} ${rPx} 0 0 ${sweep} ${arcX2} ${arcY2}`}
+                      fill="none"
+                      stroke={strokeCol}
+                      strokeWidth={1.2}
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    {ann.label && (
+                      <text
+                        x={svx + Math.cos(mid) * (rPx + 8)}
+                        y={svy + Math.sin(mid) * (rPx + 8)}
+                        textAnchor="middle"
+                        fontSize={8.5}
+                        fontWeight={600}
+                        fill={strokeCol}
+                        stroke="var(--surface)"
+                        strokeWidth={2.2}
+                        paintOrder="stroke"
+                      >
+                        {ann.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              }
+              return null;
+            })}
+          </g>
+        )}
+
         {showFullPortLabels
           ? placedLabels.map(
               ({ port, label, isOutlet, lx, ly, pillW, pillH, dotOffset, textStartOffset, lblFontSize, leader }) => {

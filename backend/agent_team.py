@@ -71,7 +71,7 @@ def setting(name, default):
 class Budget:
     def __init__(self):
         self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 0)  # zero means metering only
-        self.steps = setting("MAX_AGENT_STEPS", 20)
+        self.steps = setting("MAX_AGENT_STEPS", 30)
         self.used = self.held = self.calls = 0
         self.lock = Lock()
 
