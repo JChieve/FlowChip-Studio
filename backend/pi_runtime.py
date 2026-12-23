@@ -25,7 +25,7 @@ LOG = logging.getLogger("flowchip.pi")
 
 ENTRY = ROOT / ("dist/main.mjs" if getattr(sys, "frozen", False) else "runtime/main.ts")
 STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review": "review", "audit": "audit", "analysis": "analysis"}
-LIMITS = {"main": 4, "cad": 12, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
+LIMITS = {"main": 4, "cad": 18, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
 
 
 def _clip_issue(text: str, limit: int = 2400) -> str:
@@ -202,6 +202,13 @@ class Round:
                             "patch": "已局部修改", "create": "已创建草稿", "append": "已添加组件"}.get(action, "几何校验通过")
                     self.progress("draft", note)
                     if self.attempt == self.limit:
+                        if self.workspace.valid and self.workspace.valid == self.workspace.current:
+                            # Already passed inline validation on the last attempt: auto-finalize instead of stopping!
+                            if facts:
+                                return {"finished": True, "message": "已自动提交校验通过的草稿",
+                                        "facts": self.execute("cad_workspace", {"action": "finalize"}, facts=True)}
+                            return {"finished": True, "message": "已自动提交校验通过的草稿",
+                                    "delegate": self.execute("cad_workspace", {"action": "finalize"})}
                         self.output = {"answer": "已达到本轮 CAD 步数上限。" + ("发送「继续草稿」可继续。" if self.checkpoints else "")}
                         self.progress("needs_input")
                         return {"finished": True, "message": note}

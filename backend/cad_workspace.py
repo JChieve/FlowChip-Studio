@@ -1,6 +1,7 @@
 """Run-local CAD edits. Checkpoints are data, never executed without regular CAD validation."""
+import ast
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from backend import agent
 from backend.llm_client import tool
@@ -11,12 +12,41 @@ from backend.storage import db, encode
 def cad_workspace(action: Literal["create", "read", "append", "patch", "validate", "inspect",
                                  "save", "restore", "finalize"],
                   code: str = "", search: str = "", height: float | None = None,
-                  summary: str = "", offset: int = 0) -> str:
-    """Incremental CAD. create defines build(chip) with height in um and summary.
+                  summary: str = "", offset: int = 0,
+                  key_params: dict[str, str | int | float] | None = None) -> str:
+    """Incremental CAD. create defines build(chip) with height in um, summary, and optional key_params.
     append adds indented code. patch replaces one exact search with code. read returns a page
     at character offset. validate/inspect checks geometry. save validates a checkpoint.
-    restore reverts to last validated script. finalize validates and submits for review."""
+    restore reverts to last validated script. finalize validates and submits for review (accepts key_params)."""
     return action
+
+
+def _auto_extract_key_params(script_code: str, spec: dict[str, Any] | None, existing: dict[str, Any] | None) -> dict[str, str] | None:
+    if isinstance(existing, dict) and existing:
+        return {str(k): str(v) for k, v in existing.items() if str(k).strip() and str(v).strip()}
+    extracted: dict[str, str] = {}
+    dims = (spec or {}).get("dimensions_um")
+    if isinstance(dims, dict):
+        for k, v in dims.items():
+            ks = str(k).strip()
+            if ks and v is not None and str(v).strip():
+                extracted[ks] = f"{v} μm" if isinstance(v, (int, float)) else str(v).strip()
+    if len(extracted) < 10 and script_code:
+        _SKIP = {"i", "j", "k", "n", "x", "y", "z", "p", "q", "r", "dx", "dy", "cx", "cy", "x0", "y0", "x1", "y1", "s"}
+        try:
+            tree = ast.parse(script_code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    name = node.targets[0].id
+                    if name.startswith("_") or name.lower() in _SKIP or len(name) < 3:
+                        continue
+                    val = node.value
+                    if isinstance(val, ast.Constant) and isinstance(val.value, (int, float)) and not isinstance(val.value, bool):
+                        if name not in extracted and len(extracted) < 12:
+                            extracted[name] = str(val.value)
+        except SyntaxError:
+            pass
+    return extracted or None
 
 
 def load_checkpoint(run_id):
@@ -78,8 +108,10 @@ class Workspace:
     def edit(self, args, spec):
         op = cad_workspace.get_input_schema().model_validate(args)
         if op.action == "create":
+            kp = _auto_extract_key_params(op.code, spec, op.key_params)
             return self.replace(dict(channel_height=op.height or spec.get("channel_height_um"),
-                                     script_code=op.code, script_summary=op.summary or "参数化草稿"))
+                                     script_code=op.code, script_summary=op.summary or "参数化草稿",
+                                     key_params=kp))
         if op.action == "restore":
             if not self.valid:
                 raise ValueError("还没有通过校验的版本")
@@ -107,12 +139,19 @@ class Workspace:
                 if not op.search or source.count(op.search) != 1:
                     raise ValueError("search 必须唯一匹配原文，请先 read 定位代码")
                 source = source.replace(op.search, op.code, 1)
-            return self.replace(self.current | {"script_code": source, "key_params": None,
+            kp = _auto_extract_key_params(source, spec, op.key_params or self.current.get("key_params"))
+            return self.replace(self.current | {"script_code": source, "key_params": kp,
                                                 "channel_height": op.height or self.current["channel_height"],
                                                 "script_summary": op.summary or self.current["script_summary"]})
+        if op.action == "finalize" and op.key_params:
+            self.current = self.current | {"key_params": _auto_extract_key_params(self.current["script_code"], spec, op.key_params)}
         return None
 
     def validate(self, spec):
+        if self.current and not self.current.get("key_params"):
+            kp = _auto_extract_key_params(self.current.get("script_code") or "", spec, None)
+            if kp:
+                self.current = self.current | {"key_params": kp}
         design, self.summary = agent.inspect_cad_script({"script": self.current}, spec)
         self.valid = self.current
         self.issue = ""

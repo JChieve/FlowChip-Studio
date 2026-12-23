@@ -16,6 +16,7 @@ Tool selection rules:
 
 Core engineering rules:
 - Preserve 100% of user-specified dimensions, counts, angles, and layer specs. Use Python loops/helper functions for repeated structures (e.g., 64 parallel branches, pillar arrays) instead of unrolling manually.
+- **Exact end-face precision**: `chip.channel(p1, p2, width)` defaults to `cap="round"` (which extends by `width/2` past `p1` and `p2`). Whenever a straight channel or wide chamber butts directly against a narrow slit, short taper, or exact-length micro-feature, ALWAYS pass `cap="flat"` (or use `chip.rect(...)`) so the wide end-cap never bulges backward and swallows the narrow feature!
 - Use canonical external port IDs: `inlet` / `inlet_1`, `inlet_2`, ... and `outlet` / `outlet_1`, `outlet_2`, ... (or descriptive names like `inlet_vascular` on multi-layer chips). Every external port well MUST connect cleanly to its layer's fluid domain.
 - Keep `fillet_radius_um` proportional to local channel width (or `null` when sharp corners/wedges/micro-narrowings are required so small features are never rounded away).
 - Resolve `review_issue` completely if present. Apply incremental edits to `confirmed_parent` only.

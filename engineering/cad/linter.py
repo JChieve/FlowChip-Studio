@@ -218,7 +218,15 @@ def lint_shapes(
                             element_id=f"{n1},{n2}",
                         )
                     )
-        if inlets == 0 or outlets == 0:
+        if len(ports) < 2:
+            errors.append(
+                LintIssue(
+                    "error",
+                    "MISSING_PORT",
+                    f"Only {len(ports)} port(s) marked ({port_names}); a microfluidic chip requires at least one inlet (`chip.mark_inlet`) and one outlet (`chip.mark_outlet`).",
+                )
+            )
+        elif inlets == 0 or outlets == 0:
             warnings.append(
                 LintIssue(
                     "warning",

@@ -451,6 +451,7 @@ class ChipBuilder:
         width_start: float,
         width_end: float,
         *,
+        cap: str = "round",
         add: bool = True,
     ) -> ShapeRef:
         x1, y1 = _as_xy(p1)
@@ -466,9 +467,18 @@ class ChipBuilder:
             (x2 - nx * we, y2 - ny * we),
             (x1 - nx * ws, y1 - ny * ws),
         ])
-        ref = ShapeRef(geom=poly)
+        cap_mode = str(cap).strip().lower()
+        parts: list[Any] = [poly]
+        # Add tangent semicircular end-caps so angled taper joints never form V-notches or steps,
+        # while avoiding backward overhang on very short abrupt step tapers (where radius >= length).
+        if cap_mode in {"round", "start"} and ws > 1e-6 and (cap_mode == "start" or ws < length * 0.9):
+            parts.append(Point(x1, y1).buffer(ws, resolution=12))
+        if cap_mode in {"round", "end"} and we > 1e-6 and (cap_mode == "end" or we < length * 0.9):
+            parts.append(Point(x2, y2).buffer(we, resolution=12))
+        geom = unary_union(parts) if len(parts) > 1 else poly
+        ref = ShapeRef(geom=geom)
         if add:
-            self._solids.append(poly)
+            self._solids.append(geom)
         return ref
 
     def polyline_channel(
