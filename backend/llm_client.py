@@ -393,9 +393,18 @@ class NativeChatModel:
                     else {"type": "function", "function": {"name": self._tool_choice}}
                 )
 
-        # Real-time streaming path when callback is provided and using live SDK
-        if on_text_delta is not None and self.client is None:
-            return self._stream_openai(completions, req, on_text_delta)
+        # Always prefer SSE streaming for live SDK calls so long-running reasoning
+        # generations keep the HTTP connection alive and never hit Cloudflare/proxy 524 timeouts.
+        if self.client is None:
+            try:
+                return self._stream_openai(completions, req, on_text_delta)
+            except Exception as stream_exc:
+                status = getattr(stream_exc, "status_code", None)
+                if status is None and getattr(stream_exc, "response", None) is not None:
+                    status = getattr(stream_exc.response, "status_code", None)
+                if status not in {400, 422}:
+                    raise
+                # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
 
         resp = completions.create(**req)
         choice = resp.choices[0]
@@ -450,7 +459,7 @@ class NativeChatModel:
         self,
         completions: Any,
         req: dict[str, Any],
-        on_text_delta: Callable[[str], None],
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         stream_req = {**req, "stream": True, "stream_options": {"include_usage": True}}
         text_parts: list[str] = []
@@ -460,7 +469,12 @@ class NativeChatModel:
 
         try:
             stream_iter = completions.create(**stream_req)
-        except Exception:
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status is None and getattr(exc, "response", None) is not None:
+                status = getattr(exc.response, "status_code", None)
+            if status is not None and status not in {400, 422}:
+                raise
             # Fallback if provider does not support stream_options
             stream_req.pop("stream_options", None)
             stream_iter = completions.create(**stream_req)
@@ -491,7 +505,8 @@ class NativeChatModel:
             piece = getattr(delta, "content", None)
             if piece:
                 text_parts.append(piece)
-                on_text_delta(piece)
+                if on_text_delta is not None:
+                    on_text_delta(piece)
             for tc in getattr(delta, "tool_calls", None) or []:
                 idx = int(getattr(tc, "index", 0) or 0)
                 slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
