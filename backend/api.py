@@ -14,18 +14,7 @@ from fastapi.responses import FileResponse
 
 from backend.auth import is_local_mode, is_loopback_request, local_identity, login_codes, owner
 from backend.logging_setup import install_fastapi_error_logging, setup_logging
-from backend.routers import (
-    register_artifact_routes,
-    register_auth_routes,
-    register_compute_routes,
-    register_dashboard_routes,
-    register_local_build_routes,
-    register_model_routes,
-    register_principle_routes,
-    register_project_routes,
-    register_run_routes,
-    register_storage_routes,
-)
+from backend.services import register_services
 from backend.storage import init
 
 LOG = logging.getLogger("flowchip.api")
@@ -69,16 +58,7 @@ elif origins:
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
     )
 
-register_auth_routes(app)
-register_model_routes(app, owner)
-register_principle_routes(app, owner)
-register_compute_routes(app, owner)
-register_dashboard_routes(app)
-register_project_routes(app)
-register_run_routes(app)
-register_artifact_routes(app)
-register_storage_routes(app, owner)
-register_local_build_routes(app, is_local_mode, is_loopback_request)
+register_services(app)
 
 
 def _resolve_static_dist() -> Path | None:

@@ -108,6 +108,7 @@ def main() -> int:
         return 0
 
     parser = argparse.ArgumentParser(description="FlowChip Studio Local Agent Launcher")
+    parser.add_argument("--stdio", action="store_true")
     parser.add_argument("--check-agent", action="store_true", help="Verify the bundled Pi runtime offline")
     parser.add_argument("--port", type=int, default=int(os.getenv("FLOWCHIP_PORT", "18765")))
     parser.add_argument("--data-dir", type=str, default="")
@@ -120,6 +121,9 @@ def main() -> int:
         print("Pi runtime OK")
         return 0
 
+    if args.stdio:
+        wire = sys.stdout.buffer
+        sys.stdout = sys.stderr
     data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else _default_data_dir()
     log_dir = data_dir / "logs"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -130,6 +134,13 @@ def main() -> int:
     env["FLOWCHIP_DATA"] = str(data_dir)
     env["FLOWCHIP_LOG_DIR"] = str(log_dir)
     env["FLOWCHIP_PORT"] = str(args.port)
+
+    from filelock import FileLock
+    launcher_lock = FileLock(str(data_dir / "desktop.lock"), timeout=0)
+    launcher_lock.acquire()
+    for mode in ("runs", "jobs"):
+        with FileLock(str(data_dir / f"worker-{mode}.lock"), timeout=0):
+            pass
 
     # Auto-enable local COMSOL if installed on this machine and not overridden
     comsol_info = _detect_local_comsol()
@@ -151,7 +162,7 @@ def main() -> int:
     print("  FlowChip Studio — Local Agent (本机私有运行模式)")
     print("=" * 62)
     print(f"  数据目录:   {data_dir}")
-    print(f"  监听地址:   {base_url} (仅本机可访问)")
+    print("  本地通信:   stdio" if args.stdio else f"  监听地址:   {base_url} (仅本机可访问)")
     print(f"  COMSOL:     {comsol_info or '未检测到本机 COMSOL (CAD 与浏览器预览正常可用)'}")
     print("  API Key:    请在工作台「设置 -> 模型」中填写你自己的 Key")
     print("=" * 62, flush=True)
@@ -163,7 +174,8 @@ def main() -> int:
         for proc in workers:
             if proc.poll() is None:
                 try:
-                    proc.terminate()
+                    from engineering.comsol.solver import _terminate_process_tree
+                    _terminate_process_tree(proc)
                 except Exception:
                     pass
         deadline = time.time() + 4.0
@@ -191,6 +203,8 @@ def main() -> int:
 
     try:
         is_frozen = getattr(sys, "frozen", False)
+        from backend.storage import init
+        init()
         for mode in ("runs", "jobs"):
             log_file = open(log_dir / f"worker-{mode}-stdout.log", "a", encoding="utf-8")
             worker_logs.append(log_file)
@@ -202,10 +216,16 @@ def main() -> int:
             proc = subprocess.Popen(
                 cmd,
                 env=env,
+                stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
             )
             workers.append(proc)
+
+        if args.stdio:
+            from backend.desktop_stdio import serve
+            serve(wire, workers)
+            return 0
 
         threading.Thread(
             target=_wait_and_open_browser,

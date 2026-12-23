@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('flowchipDesktop', {
   isDesktop: true,
+  local: process.argv.includes('--flowchip-ipc') ? (frame) => ipcRenderer.invoke('fc:local', frame) : undefined,
   platform: process.platform,
   windowMinimize: () => ipcRenderer.invoke('fc:window-minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('fc:window-toggle-maximize'),

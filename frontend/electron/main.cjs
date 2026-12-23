@@ -14,7 +14,49 @@ function resolvePort(raw) {
 
 const DEFAULT_PORT = resolvePort(process.env.FLOWCHIP_PORT);
 const BACKEND_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
-const DEV_URL = (process.env.ELECTRON_DEV_URL || '').trim();
+const DEV_URL = app.isPackaged ? '' : (process.env.ELECTRON_DEV_URL || '').trim();
+const smoke = process.argv.includes('--desktop-smoke');
+if (smoke) {
+  const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'flowchip-smoke-'));
+  app.setPath('userData', dir);
+  process.env.FLOWCHIP_DATA = path.join(dir, 'data');
+  setTimeout(() => app.exit(2), 110000).unref();
+}
+const IPC = process.env.FLOWCHIP_DESKTOP_TRANSPORT !== 'http';
+const { net, protocol } = require('electron');
+const { pathToFileURL } = require('node:url');
+const { connect } = require('./pipe.cjs');
+let pipe;
+
+function trusted(url) {
+  try {
+    const u = new URL(url);
+    return DEV_URL ? u.origin === new URL(DEV_URL).origin && ['localhost','127.0.0.1'].includes(u.hostname)
+      : u.origin === BACKEND_URL && ['/', '/index.html'].includes(u.pathname);
+  } catch { return false; }
+}
+
+// Keep the original storage origin, but resolve it exclusively against bundled files.
+function staticAssets() {
+  const root = path.resolve(__dirname, '..', 'dist');
+  protocol.handle('http', request => {
+    const url = new URL(request.url);
+    if (url.origin !== BACKEND_URL) return net.fetch(request, { bypassCustomProtocolHandlers: true });
+    const name = decodeURIComponent(url.pathname.slice(1)) || 'index.html';
+    const file = path.resolve(root, name);
+    if (request.method !== 'GET' || !file.startsWith(root + path.sep) ||
+        !/^(index\.html|[\w./-]+\.(?:js|css|png|ico|svg|webp|woff2?|jpg|wasm|json))$/.test(name))
+      return new Response(null, {status:404});
+    return net.fetch(pathToFileURL(file).href);
+  });
+}
+
+ipcMain.handle('fc:local', (event, frame) => {
+  if (!IPC || !pipe || event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame || !trusted(event.senderFrame.url))
+    throw Error('Unauthorized desktop request');
+  return pipe.request(frame);
+});
 
 const MAX_STDERR_BYTES = 4096;
 
@@ -149,6 +191,7 @@ function broadcastBackendState() {
 }
 
 async function ensureLocalBackend() {
+  if (IPC && backendProcess && backendState.status === 'ready') return true;
   if (backendBootPromise) {
     return backendBootPromise;
   }
@@ -162,7 +205,7 @@ async function ensureLocalBackend() {
     };
     broadcastBackendState();
 
-    if (await probeHealth()) {
+    if (!IPC && await probeHealth()) {
       backendState.status = 'ready';
       broadcastBackendState();
       return true;
@@ -175,6 +218,7 @@ async function ensureLocalBackend() {
     const launchArgs = useBundledExe
       ? ['--port', String(DEFAULT_PORT), '--no-browser']
       : ['-m', 'backend.local_launcher', '--port', String(DEFAULT_PORT), '--no-browser'];
+    if (IPC) launchArgs.push('--stdio');
     const launchCwd = useBundledExe ? path.dirname(bundledBackend) : repoRoot;
     const resolvedDataDir = resolveDataDir();
     try {
@@ -201,11 +245,25 @@ async function ensureLocalBackend() {
     try {
       const child = spawn(launchBin, launchArgs, {
         cwd: launchCwd,
-        stdio: ['ignore', 'ignore', 'pipe'],
+        stdio: IPC ? ['pipe','pipe','pipe'] : ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
         env: launchEnv,
       });
       backendProcess = child;
+      if (IPC) {
+        child.stderr.on('data', appendStderrTail);
+        pipe = connect(child, message => {
+          if (backendProcess !== child) return;
+          backendState.status = 'failed';
+          backendState.error = message;
+          stopOwnedBackend();
+          broadcastBackendState();
+        });
+        const ok = await pipe.handshake;
+        if (ok) backendState.status = 'ready';
+        broadcastBackendState();
+        return ok;
+      }
 
       if (child.stderr) {
         child.stderr.on('data', (chunk) => {
@@ -242,7 +300,7 @@ async function ensureLocalBackend() {
     const maxPolls = useBundledExe ? 120 : 40;
     const pollMs = useBundledExe ? 500 : 350;
     for (let i = 0; i < maxPolls; i += 1) {
-      if (await probeHealth()) {
+      if (!IPC && await probeHealth()) {
         backendState.status = 'ready';
         backendState.error = null;
         broadcastBackendState();
@@ -255,7 +313,7 @@ async function ensureLocalBackend() {
     }
 
     // One final check in case backend became ready right as loop exited
-    if (await probeHealth()) {
+    if (!IPC && await probeHealth()) {
       backendState.status = 'ready';
       backendState.error = null;
       broadcastBackendState();
@@ -408,6 +466,7 @@ function buildDiagnosticHtml(title, message, stderrTail) {
 
 function isAllowedNavigation(targetUrl) {
   if (!targetUrl) return false;
+  if (IPC) return trusted(targetUrl);
   if (targetUrl.startsWith('data:text/html')) return true;
   if (DEV_URL && targetUrl.startsWith(DEV_URL)) return true;
   if (targetUrl.startsWith(BACKEND_URL)) return true;
@@ -440,6 +499,32 @@ function installCspHeaders() {
 async function loadAppIntoWindow(win) {
   if (!win || win.isDestroyed()) return;
 
+  if (IPC) {
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildLoadingHtml()));
+    const ok = await ensureLocalBackend();
+    if (win.isDestroyed()) return;
+    if (ok) {
+      await win.loadURL(DEV_URL || BACKEND_URL + '/index.html');
+      if (smoke) {
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        const passed = await win.webContents.executeJavaScript(`(async () => {
+          const call = window.flowchipDesktop.local;
+          const head = await call({op:'start',path:'/healthz',method:'GET'});
+          const data = await call({op:'pull',id:head.id});
+          await call({op:'cancel',id:head.id});
+          return head.status===200 && JSON.parse(new TextDecoder().decode(data.chunk)).local_mode &&
+            document.querySelector('#root').innerText.length > 10 && !document.body.innerText.includes('界面发生异常');
+        })()`).catch(() => false);
+        console.log('Desktop smoke:', passed);
+        stopOwnedBackend();
+        app.exit(passed ? 0 : 1);
+      }
+      return;
+    }
+    if (smoke) { console.error(backendState.error, backendState.stderrTail); app.exit(3); return; }
+    return win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+      buildDiagnosticHtml('启动失败',backendState.error || '本地服务未就绪',backendState.stderrTail)));
+  }
   if (DEV_URL) {
     void ensureLocalBackend();
     try {
@@ -536,9 +621,13 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      additionalArguments: IPC ? ['--flowchip-ipc'] : [],
     },
   });
   mainWindow = win;
+  win.webContents.on('did-start-navigation', (_e, _url, inPlace, main) => {
+    if (main && !inPlace) pipe?.cancelAll();
+  });
 
   win.once('ready-to-show', () => {
     if (!win.isDestroyed()) {
@@ -750,8 +839,15 @@ ipcMain.handle('fc:choose-data-dir', async () => {
   try {
     fs.mkdirSync(nextDir, { recursive: true });
     // Stop current backend cleanly before migrating DB/key and restarting on the new path
-    stopOwnedBackend();
-    await new Promise((r) => setTimeout(r, 700));
+    const owned = backendProcess;
+    if (owned) {
+      const stopped = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error('等待后端退出超时')), 15000);
+        owned.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+      stopOwnedBackend();
+      await stopped;
+    }
     // Preserve saved encrypted API keys & database when moving to an empty folder
     for (const fname of ['llm.key', 'flowchip.sqlite3', 'flowchip.sqlite3-wal', 'flowchip.sqlite3-shm']) {
       const src = path.join(oldDir, fname);
@@ -778,6 +874,7 @@ ipcMain.handle('fc:choose-data-dir', async () => {
 });
 
 app.whenReady().then(() => {
+  if (IPC && !DEV_URL) staticAssets();
   installCspHeaders();
   createMainWindow();
 

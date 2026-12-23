@@ -975,10 +975,11 @@ export const App: React.FC = () => {
           ? selectedModelConfigId.slice(sep + 2) || undefined
           : undefined;
 
-      const parentVersionId =
-        selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || undefined;
+      const parentVersionId = clean === '继续草稿' && liveRun?.can_resume_cad
+        ? liveRun.parent_version_id ?? undefined
+        : selectedVersionId || liveRun?.version_id || projectVersions[0]?.id || undefined;
       const effectiveMessage =
-        !parentVersionId && loadedTemplate
+        clean !== '继续草稿' && !parentVersionId && loadedTemplate
           ? `基于标准模板「${loadedTemplate.name}」（${loadedTemplate.desc}；${loadedTemplate.specs.join('，')}；通道高度 ${loadedTemplate.design.geometry.channel_height} μm）：${clean}`
           : clean;
 
@@ -988,7 +989,8 @@ export const App: React.FC = () => {
           isSameProject &&
           liveRun &&
           liveRun.project_id === pid &&
-          (liveRun.status === 'needs_input' || liveRun.status === 'cancelled')
+          (liveRun.status === 'needs_input' || liveRun.status === 'cancelled' ||
+            (liveRun.status === 'failed' && clean === '继续草稿'))
             ? liveRun.thread_id
             : undefined,
         parent_version_id: isSameProject ? parentVersionId : undefined,

@@ -17,6 +17,14 @@ def create(client, **fields):
     return response.json()
 
 
+def test_output_limit(monkeypatch):
+    monkeypatch.delenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", raising=False)
+    config = llm.ModelConfig(**CONFIG).private_dict()
+    assert config["max_tokens"] == 8192
+    for limit in (512, 4096, 8192, 131072):
+        assert llm.create_model(config | {"max_tokens": limit}).max_tokens == limit
+
+
 def test_config_crud_isolation_and_encryption(client):
     first = create(client)
     second = create(client, name="Other")
@@ -93,6 +101,7 @@ def test_openai_protocol_calls(provider):
                           http_client=model.http_client).chat.completions
     assert model.bind_tools([llm_probe]).invoke("hello").text == "ok"
     assert calls[0]["model"] == "test-model"
+    assert calls[0]["max_tokens"] == 8192
     assert calls[0]["tools"][0]["function"]["name"] == "llm_probe"
     assert "temperature" not in calls[0]
 
@@ -212,3 +221,45 @@ def test_connection_test_and_safe_error(client, monkeypatch):
 ])
 def test_invalid_configuration(client, fields):
     assert client.post("/api/model-configs", json=CONFIG | fields).status_code == 422
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_vision_image_wire_format(client, monkeypatch, provider):
+    import base64
+    import struct
+    import zlib
+    from types import SimpleNamespace as NS
+
+    config = create(client, provider=provider)
+    model = llm.create_model(llm.ModelConfig(**(CONFIG | {"provider": provider})).private_dict())
+
+    def respond(**payload):
+        part = payload["messages"][0]["content"][1]
+        if provider == "openai":
+            prefix, data = part["image_url"]["url"].split(",")
+            assert prefix == "data:image/png;base64"
+        else:
+            assert part["source"]["media_type"] == "image/png"
+            data = part["source"]["data"]
+        raw = base64.b64decode(data, validate=True)
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+        parts = {}
+        pos = 8
+        while pos < len(raw):
+            n, kind = struct.unpack_from(">I4s", raw, pos)
+            block = raw[pos+8:pos+8+n]
+            assert zlib.crc32(kind + block) == struct.unpack_from(">I", raw, pos+8+n)[0]
+            parts[kind] = block
+            pos += n + 12
+        assert parts[b"PLTE"][:3] == b"\x00\x00\xff"
+        assert zlib.decompress(parts[b"IDAT"]) == bytes(256 * 33)
+        if provider == "openai":
+            return NS(choices=[NS(message=NS(content="Blue.", tool_calls=[]), finish_reason="stop")], usage=None)
+        return NS(content=[NS(type="text", text="blue")], stop_reason="end_turn", usage=None)
+
+    model.client = NS(create=respond, messages=NS(create=respond))
+    monkeypatch.setattr(llm, "create_model", lambda cfg: model)
+    url = f"/api/model-configs/{config['id']}/test"
+    assert client.post(url, json={"vision": True}).json()["ok"]
+    monkeypatch.setattr(model, "invoke", lambda msgs: LLMResponse(content="ok"))
+    assert client.post(url, json={"vision": True}).json()["error"] == "MODEL_VISION_UNCONFIRMED"

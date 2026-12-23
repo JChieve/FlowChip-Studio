@@ -2,6 +2,7 @@ import {
   AgentBoard,
   AgentMessage,
   AgentMessageEvent,
+  AgentMetrics,
   AgentMode,
   AgentModels,
   AgentProgressEvent,
@@ -151,7 +152,7 @@ async function requestJson<T>(
     options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     method === 'POST' ? options.idempotencyKey || makeIdempotencyKey() : undefined
   );
-  const res = await fetch(`${getApiBase()}${path}`, {
+  const res = await transport(`${getApiBase()}${path}`, {
     method,
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -193,9 +194,46 @@ export interface HealthCheckResponse {
   data_dir?: string;
 }
 
+async function transport(url: string, init: RequestInit = {}): Promise<Response> {
+  const local = typeof window !== 'undefined' && window.flowchipDesktop?.local;
+  const relative = url.startsWith('/') && !url.startsWith('//');
+  if (!local || !(relative || url.startsWith(runtimeLocalBackendUrl + '/'))) return fetch(url, init);
+  const path = relative ? url : url.slice(runtimeLocalBackendUrl.length);
+  const signal = init.signal;
+  signal?.throwIfAborted();
+  const headers: Record<string,string> = {};
+  new Headers(init.headers).forEach((value, name) => {
+    if (name === 'last-event-id' || name === 'idempotency-key') headers[name] = value;
+  });
+  const head = await local({ op:'start', method:init.method || 'GET', path, headers, body:init.body });
+  if (head.error) throw Error(head.error);
+  const id = head.id;
+  const cancel = () => { void local({op:'cancel',id}).catch(() => {}); };
+  if (signal?.aborted) { cancel(); signal.throwIfAborted(); }
+  let detach: () => void;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      signal?.addEventListener('abort', abort, {once:true});
+      function abort() { cancel(); controller.error(signal?.reason); }
+      detach = () => signal?.removeEventListener('abort', abort);
+    },
+    async pull(controller) {
+      try {
+        const data = await local({op:'pull',id});
+        if (signal?.aborted) return;
+        if (data.error) throw Error(data.error);
+        if (data.done) { detach(); controller.close(); }
+        else if (data.chunk) controller.enqueue(new Uint8Array(data.chunk));
+      } catch (error) { detach(); controller.error(error); }
+    },
+    cancel() { detach(); cancel(); },
+  });
+  return new Response(stream, {status:head.status, headers:head.headers});
+}
+
 export async function probeHealthUrl(baseUrl: string): Promise<HealthCheckResponse> {
   const clean = baseUrl.trim().replace(/\/+$/, '');
-  const res = await fetch(`${clean}/healthz`);
+  const res = await transport(`${clean}/healthz`);
   if (!res.ok) throw new ApiError(res.status, 'Health check failed');
   const ct = res.headers.get('content-type') || '';
   if (!ct.includes('application/json')) {
@@ -209,13 +247,13 @@ export async function checkHealth(): Promise<HealthCheckResponse> {
 }
 
 export async function fetchAuthMode(): Promise<AuthModeResponse> {
-  const res = await fetch(`${getApiBase()}/api/auth/mode`);
+  const res = await transport(`${getApiBase()}/api/auth/mode`);
   if (!res.ok) throw new ApiError(res.status, 'Auth mode check failed');
   return res.json();
 }
 
 export async function loginWithCode(code: string): Promise<LoginCodeResponse> {
-  const res = await fetch(`${getApiBase()}/api/auth/login`, {
+  const res = await transport(`${getApiBase()}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code: code.trim() }),
@@ -250,7 +288,7 @@ export async function logoutSession(): Promise<void> {
   const token = getAuthToken();
   if (!token) return;
   try {
-    await fetch(`${getApiBase()}/api/auth/logout`, {
+    await transport(`${getApiBase()}/api/auth/logout`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -409,6 +447,8 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
       id: typeof item.id === 'string' ? item.id : '',
       run_id: typeof item.run_id === 'string' ? item.run_id : '',
       role: typeof item.role === 'string' && item.role ? item.role : 'unknown',
+      metrics: parseMetrics(item.metrics),
+      note: typeof item.note === 'string' ? item.note : undefined,
       state: normalizeTaskState(item.state),
       attempt:
         typeof item.attempt === 'number' && Number.isFinite(item.attempt)
@@ -442,6 +482,13 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
   messages.sort((a, b) => a.id - b.id);
 
   return { mode, tasks, messages };
+}
+
+function parseMetrics(raw: unknown): AgentMetrics | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const m = raw as AgentMetrics;
+  if (![m.steps, m.max_steps, m.used, m.budget, m.revision].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  return { steps: m.steps, max_steps: m.max_steps, used: m.used, budget: m.budget, revision: m.revision };
 }
 
 export async function fetchRunAgents(runId: string, signal?: AbortSignal): Promise<AgentBoard> {
@@ -494,7 +541,7 @@ export async function fetchSimulationJob(jobId: string): Promise<SimulationJobRe
 }
 
 export async function fetchArtifactBlob(artifactId: string): Promise<Blob> {
-  const res = await fetch(`${getApiBase()}/api/artifacts/${artifactId}`, {
+  const res = await transport(`${getApiBase()}/api/artifacts/${artifactId}`, {
     method: 'GET',
     headers: buildHeaders(),
   });
@@ -520,6 +567,7 @@ export async function fetchArtifactJson<T>(artifactId: string): Promise<T> {
 }
 
 export interface RunSSEHandlers {
+  onTrace?: (id: number, type: string, payload: Record<string, unknown>) => void;
   onAgentProgress?: (text: string, eventId: number) => void;
   onAgentProgressEvent?: (data: AgentProgressEvent, eventId: number) => void;
   onAgentMessageEvent?: (data: AgentMessageEvent, eventId: number) => void;
@@ -594,6 +642,9 @@ export function subscribeRunEvents(
       return;
     }
 
+    if (['agent.trace', 'agent.progress', 'tool.progress', 'run.status', 'run.error'].includes(eventType)) {
+      handlers.onTrace?.(id, eventType, payload);
+    }
     switch (eventType) {
       case 'run.status': {
         const status = payload.status as RunSnapshot['status'];
@@ -633,7 +684,8 @@ export function subscribeRunEvents(
         const attempt = Number.isInteger(rawAttempt) && rawAttempt >= 0 ? rawAttempt : 0;
 
         if (taskId) {
-          handlers.onAgentProgressEvent?.({ task_id: taskId, agent, stage, attempt }, id);
+          handlers.onAgentProgressEvent?.({ task_id: taskId, agent, stage, attempt,
+            metrics: parseMetrics(payload), note: typeof payload.note === 'string' ? payload.note : undefined }, id);
         }
 
         const [roleLabel, runningCopy] = roles[agent] ?? ['协作角色', '处理中'];
@@ -656,7 +708,7 @@ export function subscribeRunEvents(
             : stage === 'running'
             ? runningCopy
             : '处理中';
-        handlers.onAgentProgress?.(`${roleLabel} · ${activity}${suffix}`, id);
+        handlers.onAgentProgress?.(`${roleLabel} · ${payload.note || activity}${suffix}`, id);
         break;
       }
       case 'agent.message': {
@@ -732,7 +784,8 @@ export function subscribeRunEvents(
     while (!aborted && !terminalReached) {
       controller = new AbortController();
       try {
-        const res = await fetch(`${getApiBase()}/api/runs/${runId}/events?after=${cursor}`, {
+        const traceQuery = handlers.onTrace ? '&trace_only=true' : '';
+        const res = await transport(`${getApiBase()}/api/runs/${runId}/events?after=${cursor}${traceQuery}`, {
           method: 'GET',
           headers: buildHeaders({
             Accept: 'text/event-stream',
@@ -938,7 +991,7 @@ export async function downloadComputeClientBundle(payload: {
   token?: string | null;
   work_dir?: string;
 } = {}): Promise<{ blob: Blob; filename: string; tokenRotated: boolean }> {
-  const res = await fetch(`${getApiBase()}/api/compute/client-bundle`, {
+  const res = await transport(`${getApiBase()}/api/compute/client-bundle`, {
     method: 'POST',
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
@@ -1000,7 +1053,7 @@ export async function fetchDashboardSummary(
 /* ---------- Backend Standard DXF Export & Local Open ---------- */
 
 export async function exportBackendDxf(design: Design): Promise<Blob> {
-  const res = await fetch(`${getApiBase()}/api/cad/export-dxf`, {
+  const res = await transport(`${getApiBase()}/api/cad/export-dxf`, {
     method: 'POST',
     headers: buildHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(design),

@@ -43,10 +43,12 @@ _TEXT_ONLY_MODEL_HINTS = (
 def _is_likely_text_only(config: dict[str, Any] | None) -> bool:
     if not config:
         return True
+    if config.get("_explicit_vision"):
+        return False
     model_name = str(config.get("model") or "").strip().lower()
     if any(tok in model_name for tok in ("vl", "vision", "gemini", "gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-4", "sonnet", "opus", "haiku", "o3", "o4")):
         return False
-    return any(model_name.startswith(h) or h in model_name for h in _TEXT_ONLY_MODEL_HINTS)
+    return config.get("provider") == "deepseek" or any(model_name.startswith(h) or h in model_name for h in _TEXT_ONLY_MODEL_HINTS)
 
 
 def _extract_json_obj(text: str) -> dict[str, Any] | None:
@@ -75,9 +77,9 @@ def _load_prompt(role: str) -> str:
 def run_physics_preflight(spec: dict[str, Any]) -> dict[str, Any]:
     """Fast deterministic physics & fabrication preflight run alongside CAD."""
     notes: list[str] = []
-    h_um = float(spec.get("channel_height") or 50.0)
+    h_um = float(spec.get("channel_height_um") or spec.get("channel_height") or 50.0)
     sim_req = bool(spec.get("request_simulation"))
-    flows = spec.get("inlet_flow_ul_min") or []
+    flows = (spec.get("simulation_spec") or {}).get("inlet_flow_ul_min") or spec.get("inlet_flow_ul_min") or []
     if isinstance(flows, (int, float)):
         flows = [float(flows)]
     total_flow_ul_min = sum(float(f) for f in flows if isinstance(f, (int, float)) and f > 0)
@@ -113,6 +115,7 @@ def run_cad_vision_supervision(
     draft_design: dict[str, Any],
     preview_data: dict[str, Any],
     model_config: dict[str, Any] | None = None,
+    invoke=None,
     learned_principles: str = "",
 ) -> dict[str, Any]:
     """Run Residual CAD Visual Supervisor on a rendered 2D CAD preview PNG.
@@ -125,17 +128,17 @@ def run_cad_vision_supervision(
         return {
             "skipped": True,
             "reason": "text_only_model",
-            "status": "pass",
+            "status": "skipped",
             "issue": "",
             "watch_notes": "",
         }
 
     try:
-        h_um = float((draft_design.get("geometry") or {}).get("channel_height") or spec.get("channel_height") or 50.0)
+        h_um = float((draft_design.get("geometry") or {}).get("channel_height") or spec.get("channel_height_um") or spec.get("channel_height") or 50.0)
         png_b64 = render_preview_png_b64(preview_data, channel_height_um=h_um)
     except Exception as exc:
         LOG.warning("CAD vision render failed; skipping residual vision check: %s", exc)
-        return {"skipped": True, "reason": "render_failed", "status": "pass", "issue": "", "watch_notes": ""}
+        return {"skipped": True, "reason": "render_failed", "status": "skipped", "issue": "", "watch_notes": ""}
 
     ports_summary = [
         {"name": p.get("name"), "center_um": p.get("center_um"), "diameter_um": p.get("diameter_um") or p.get("port_diameter_um")}
@@ -152,18 +155,19 @@ def run_cad_vision_supervision(
 
     try:
         model = llm.create_model(cfg)
-        reply = model.invoke([
+        messages = [
             LLMMessage(role="system", content=_load_prompt("cad_vision")),
             LLMMessage(role="user", content=user_prompt, images_b64=[png_b64]),
-        ])
+        ]
+        reply = invoke(model, messages) if invoke else model.invoke(messages)
         llm.record_usage(reply, "cad_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed:
             LOG.warning("cad_vision returned non-JSON output; passing through")
-            return {"skipped": True, "reason": "non_json", "status": "pass", "issue": "", "watch_notes": ""}
-        status = str(parsed.get("status") or "pass").strip().lower()
-        if status not in {"pass", "revise_cad", "revise_main"}:
-            status = "pass"
+            return {"skipped": True, "reason": "non_json", "status": "skipped", "issue": "", "watch_notes": ""}
+        status = str(parsed.get("status") or "").strip().lower()
+        if status not in {"pass", "revise_cad", "revise_main"} or (status != "pass" and not str(parsed.get("issue") or "").strip()):
+            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped"}
         return {
             "skipped": False,
             "status": status,
@@ -172,7 +176,7 @@ def run_cad_vision_supervision(
         }
     except Exception as exc:
         LOG.info("cad_vision skipped (residual identity pass-through): %s", type(exc).__name__)
-        return {"skipped": True, "reason": type(exc).__name__, "status": "pass", "issue": "", "watch_notes": ""}
+        return {"skipped": True, "reason": type(exc).__name__, "status": "skipped", "issue": "", "watch_notes": ""}
 
 
 def run_comsol_vision_supervision(
@@ -183,6 +187,7 @@ def run_comsol_vision_supervision(
     image_paths: list[Path],
     cad_vision_notes: str = "",
     model_config: dict[str, Any] | None = None,
+    invoke=None,
 ) -> dict[str, Any]:
     """Run Residual COMSOL Visual Supervisor on velocity/streamlines/pressure PNGs.
 
@@ -194,7 +199,7 @@ def run_comsol_vision_supervision(
         return {
             "skipped": True,
             "reason": "text_only_model",
-            "status": "pass",
+            "status": "skipped",
             "summary": "",
             "cad_fix_prompt": "",
             "sim_coaching": "",
@@ -208,7 +213,7 @@ def run_comsol_vision_supervision(
             images_b64.append(base64.b64encode(p.read_bytes()).decode("ascii"))
             image_names.append(p.name)
     if not images_b64:
-        return {"skipped": True, "reason": "no_images", "status": "pass", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+        return {"skipped": True, "reason": "no_images", "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
 
     user_prompt = (
         f"用户原始需求：{user_request[:1000]}\n"
@@ -221,17 +226,18 @@ def run_comsol_vision_supervision(
 
     try:
         model = llm.create_model(cfg)
-        reply = model.invoke([
+        messages = [
             LLMMessage(role="system", content=_load_prompt("comsol_vision")),
             LLMMessage(role="user", content=user_prompt, images_b64=images_b64),
-        ])
+        ]
+        reply = invoke(model, messages) if invoke else model.invoke(messages)
         llm.record_usage(reply, "comsol_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed:
-            return {"skipped": True, "reason": "non_json", "status": "pass", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
-        status = str(parsed.get("status") or "pass").strip().lower()
+            return {"skipped": True, "reason": "non_json", "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+        status = str(parsed.get("status") or "").strip().lower()
         if status not in {"pass", "warn", "revise_cad", "revise_sim"}:
-            status = "pass"
+            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped"}
         return {
             "skipped": False,
             "status": status,
@@ -242,4 +248,4 @@ def run_comsol_vision_supervision(
         }
     except Exception as exc:
         LOG.info("comsol_vision skipped (residual identity pass-through): %s", type(exc).__name__)
-        return {"skipped": True, "reason": type(exc).__name__, "status": "pass", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+        return {"skipped": True, "reason": type(exc).__name__, "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}

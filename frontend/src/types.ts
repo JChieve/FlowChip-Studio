@@ -303,6 +303,7 @@ export type RunStatus =
   | 'cancelled';
 
 export interface RunSnapshot {
+  can_resume_cad?: boolean;
   /** Transient status from the live SSE stream. */
   agentProgress?: string;
   id: string;
@@ -430,7 +431,17 @@ export type AgentModels = Partial<Record<AgentRole, string>>;
 
 export type TaskState = 'running' | 'completed' | 'needs_input' | 'rework' | 'failed' | 'cancelled';
 
+export interface AgentMetrics {
+  steps: number;
+  max_steps: number;
+  used: number;
+  budget: number;
+  revision: number;
+}
+
 export interface AgentTask {
+  metrics?: AgentMetrics;
+  note?: string;
   id: string;
   run_id: string;
   role: AgentRole | (string & {});
@@ -459,6 +470,8 @@ export interface AgentBoard {
 }
 
 export interface AgentProgressEvent {
+  metrics?: AgentMetrics;
+  note?: string;
   task_id: string;
   agent: string;
   stage: string;

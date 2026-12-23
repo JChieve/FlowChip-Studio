@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { buildTrace, type TraceEvent } from '../src/utils/agentTrace';
 import assert from 'node:assert/strict';
 import {
   ApiError,
@@ -685,6 +686,58 @@ test('SSE stops retrying immediately on permanent 401/403/404 errors', async () 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('truncated trace distinguishes missing reasoning usage and malformed arguments', () => {
+  const trace = buildTrace(['start','model_end'].map((phase, id) => ({
+    id, type: 'agent.trace', data: { phase, task_id: 'a', agent: 'cad', outcome:'truncated',
+      finish_reason:'length', limit:8192, input_tokens:100, output_tokens:8192, duration_ms:1000,
+      text_chars:0, argument_chars:42, tool_count:1, tool_summary:[{name:'cad_workspace',invalid:true,chars:42}] },
+  })));
+  const detail = trace.rows[1].detail;
+  assert.match(detail, /推理 Tokens 未提供/);
+  assert.match(detail, /cad_workspace · 参数未解析 · 42 字符/);
+});
+
+test('execution trace preserves parallel review, rework, live steps and cancellation', () => {
+  const records: TraceEvent[] = [];
+  const push = (data: Record<string, unknown>, type = 'agent.trace') =>
+    records.push({ id: records.length + 1, type, data: { timestamp: new Date().toISOString(), ...data } });
+  for (const [id, role, parents] of [
+    ['a','main',[]], ['b','cad',['a']], ['c','review',['b']], ['d','audit',['b']], ['e','cad',['c','d']],
+  ]) push({ task_id: id, agent: role, parents, phase: 'start' });
+  const cad = { task_id: 'e', agent: 'cad', tool: 'cad_workspace', action: 'patch', attempt: 2 };
+  push({...cad, phase:'tool_start'});
+  const live = buildTrace([...records, records[5]]);
+  assert.deepEqual(live.levels.map(group => group.length), [1,1,2,1]);
+  assert.equal(live.tools, 1);
+  assert.match(live.nodes.get('e')!.activity, /局部修改/);
+  push({...cad, phase:'tool_end', duration_ms: 23, outcome:'rejected'});
+  push({status:'cancelled'}, 'run.status');
+  const final = buildTrace(records);
+  assert.equal(final.nodes.get('e')!.state, 'cancelled');
+  assert.match(final.rows.filter(r => r.tool)[1].detail, /23 ms/);
+});
+
+test('unlimited output still reports usage after reload and in live trace', () => {
+  const metrics = { used: 81920, budget: 0, steps: 10, max_steps: 20, revision: 2 };
+  const board = normalizeAgentBoard({ tasks: [{ id: 'c', role: 'cad', metrics }] });
+  assert.deepEqual(board.tasks[0].metrics, metrics);
+  const trace = buildTrace([{ id: 1, type: 'agent.progress',
+    data: { task_id: 'c', agent: 'cad', stage: 'completed', ...metrics } }]);
+  assert.equal(trace.used, 81920);
+  assert.equal(trace.steps, 10);
+});
+
+test('board keeps draft revision and latest output usage across events and reload', () => {
+  const metrics = { used: 2031, budget: 65536, steps: 3, max_steps: 20, revision: 2 };
+  const board = normalizeAgentBoard({ tasks: [{ id: 'c', role: 'cad', metrics, note: '已局部修改' }] });
+  assert.deepEqual(board.tasks[0].metrics, metrics);
+  const next = applyAgentProgressEvent(board, {
+    task_id: 'c', agent: 'cad', stage: 'completed', attempt: 3, metrics: { ...metrics, used: 2210 },
+  });
+  assert.equal(next.tasks[0].note, '已局部修改');
+  assert.equal(next.tasks[0].metrics?.used, 2210);
 });
 
 test('computeClientPreview supports all 15 modular and blocks standard templates with accurate ports and holes', () => {

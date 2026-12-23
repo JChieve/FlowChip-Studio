@@ -63,6 +63,8 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
                     "channel_height_um": 50,
                 },
             }
+        elif tool_names == {"submit_review"}:
+            name, args = "submit_review", {"target": "pass"}
         else:
             assert "propose_design" in tool_names
             name, args = "propose_design", {"design": DESIGN}
@@ -94,7 +96,7 @@ def test_agent_tools_confirmation_and_sse(client, monkeypatch):
     assert "event: agent.progress" in progress
     assert '"agent":"main"' in progress and '"agent":"cad"' in progress
     assert "fixture-only" not in progress
-    assert len(calls) == 2
+    assert len(calls) == 3  # language, CAD, review
     job = client.get(f"/api/simulations/{done['job_id']}").json()
     assert job["output"]["simulation_status"] == "not_requested"
     artifact = next(a for a in job["artifacts"] if a["name"] == "geometry.dxf")
@@ -127,6 +129,8 @@ def test_pi_delegation(client, monkeypatch, scenario):
                 name, args = "submit_design_spec", {"summary_steps": "生成 T 型",
                     "spec": {"chip_summary": "T 型", "intent": "simulate_current" if scenario == "simulate_current"
                              else "new_design"}}
+        elif stage == "review":
+            name, args = "submit_review", {"target": "pass"}
         else:
             assert stage == "compiler"
             if scenario == "cancel":
@@ -146,12 +150,12 @@ def test_pi_delegation(client, monkeypatch, scenario):
     assert client.get(f"/api/projects/{pid}/versions").json() == []
     assert not worker.tick()
     if scenario == "retry":
-        assert stages == ["language", "compiler", "compiler"]
+        assert stages == ["language", "compiler", "compiler", "review"]
         assert result["status"] == "awaiting_confirmation"
     elif scenario == "cancel":
         assert result["status"] == "cancelled" and not result.get("pending")
     elif scenario == "exhaust":
-        assert stages.count("compiler") == 5
+        assert stages.count("compiler") == 3  # initial call plus two repeated errors
         assert result["status"] == "needs_input" and not result.get("pending")
     else:
         assert stages == ["language"]

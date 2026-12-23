@@ -1,11 +1,16 @@
 """Trusted local role definitions, per-run model snapshots and task ownership."""
 from contextlib import contextmanager
+from copy import copy
+import os
+import time
+import json
 from pathlib import Path
 from threading import Lock
 
 import yaml
 
 from backend import llm
+from backend.model_trace import model_end
 from backend.storage import db, encode, event, now, uid
 
 
@@ -36,12 +41,62 @@ def profile(role, payload, tools, rules):
         prompt = prompt.replace("{" + key + "}", value)
     skills = []
     text = encode(_context(payload)).casefold()
+    if (role == "cad" and not payload.get("confirmed_parent")
+            and "propose_cad_script" in selected
+            and (any(k in text for k in ("murray", "默里定律", "穆雷定律"))
+                 or (any(k in text for k in ("分叉", "分形", "bifurcat", "fractal"))
+                     and any(k in text for k in ("环形", "集流", "annular", "radial"))))):
+        # Expanding every leaf and collector link into blocks can exhaust the output budget.
+        selected = {k: v for k, v in selected.items() if k in {"propose_cad_script", "cad_workspace"}}
+        prompt += (
+            "\nFor this branching network use propose_cad_script or cad_workspace. Ignore block layout rules. "
+            "Generate branches by level in loops, rotating a shared sector for radial symmetry. "
+            "Compute widths from the requested law, connect leaves to the requested collector, "
+            "and keep all dimensions and ports. Never enumerate leaf coordinates or repeat a parameter table."
+        )
     for path in sorted((ROOT / "skills").glob("*/SKILL.md")):
         info, body = markdown(path)
-        if role in info["roles"] and any(k.casefold() in text for k in info["keywords"]):
+        script_only = "propose_design" not in selected and "propose_cad_script" in selected and path.parent.name == "script"
+        if role in info["roles"] and (script_only or any(k.casefold() in text for k in info["keywords"])):
             skills.append(path.parent.name)
             prompt += "\n\n" + body
     return prompt, selected, skills
+
+
+def setting(name, default):
+    value = os.getenv("FLOWCHIP_" + name, "")
+    return int(value) if value.isdecimal() and 0 < int(value) <= 10_000_000 else default
+
+
+class Budget:
+    def __init__(self):
+        self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 0)  # zero means metering only
+        self.steps = setting("MAX_AGENT_STEPS", 20)
+        self.used = self.held = self.calls = 0
+        self.lock = Lock()
+
+    def invoke(self, model, call):
+        with self.lock:
+            cap = getattr(model, "max_tokens", None)
+            requested = cap if isinstance(cap, int) else 8192
+            available = self.limit - self.used - self.held if self.limit else requested
+            if available <= 0 or self.calls >= self.steps:
+                raise RuntimeError("AGENT_BUDGET")
+            amount = min(requested, available)
+            self.held += amount
+            self.calls += 1
+        charged = 0
+        try:
+            bounded = copy(model)
+            bounded.max_tokens = amount
+            result = call(bounded)
+            # A provider that omits accounting must not allow unbounded retries.
+            charged = llm.extract_token_usage(result)["output_tokens"] or amount
+            return result
+        finally:
+            with self.lock:
+                self.held -= amount
+                self.used += charged
 
 
 class Team:
@@ -51,15 +106,76 @@ class Team:
             row = conn.execute("SELECT mode,models FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
         self.parallel = bool(row and row["mode"] == "team")
         self.models = llm.decrypt(row["models"]) if row else {}
-        self.remaining = 16
-        self.lock = Lock()
+        # An explicit vision assignment can point to a gateway alias. Its
+        # provider and model name do not establish the endpoint's capabilities.
+        for role in ("cad_vision", "comsol_vision"):
+            if self.models.get(role):
+                self.models[role] = dict(self.models[role], _explicit_vision=True)
+        self.budget = Budget()
+        # A later engineering worker continues the planning worker's allowance.
+        with db() as conn:
+            prior = conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id DESC LIMIT 1",
+                                 (run_id,)).fetchone()
+        if prior:
+            counters = json.loads(prior[0])
+            self.budget.calls = counters.get("steps", 0)
+            self.budget.used = counters.get("used", 0)
+
+    @property
+    def remaining(self):
+        with self.budget.lock:
+            return max(0, self.budget.steps - self.budget.calls)
+
+    def auxiliary(self, role, operation, *, parents=(), **kwargs):
+        """Run optional specialist work under the same quota, with traceable outcomes."""
+        task = self.start(role, [], parents)
+        if not self.remaining or (self.budget.limit and self.budget.used >= self.budget.limit):
+            self.progress(task, role, "completed", 0, note="调用预算不足，已跳过")
+            return task, {"status": "skipped", "skipped": True, "reason": "budget"}
+        self.progress(task, role, "running", 1)
+        def invoke(model, messages):
+            if not self.reserve():
+                raise RuntimeError("AGENT_BUDGET")
+            def call(bounded):
+                ident = uid()
+                self.trace(task, role, 1, "model_start", call_id=ident, limit=bounded.max_tokens)
+                start = time.monotonic()
+                result = None
+                try:
+                    result = bounded.invoke(messages)
+                    return result
+                finally:
+                    self.trace(task, role, 1, "model_end", call_id=ident,
+                               duration_ms=round((time.monotonic()-start)*1000),
+                               **model_end(result, bounded.max_tokens))
+            reply = self.budget.invoke(model, call)
+            meta = reply.response_metadata or {}
+            if (meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"):
+                raise RuntimeError("MODEL_MAX_TOKENS")
+            return reply
+
+        try:
+            result = operation(invoke=invoke, **kwargs)
+        except Exception:
+            self.progress(task, role, "failed", 1, note="辅助任务异常")
+            raise
+        status = (result or {}).get("status")
+        if role == "principle_distiller":
+            stage, note = "completed", "新经验待审核" if result else "未新增经验"
+        elif result.get("skipped"):
+            stage, note = "completed", "视觉审核已跳过 · " + result.get("reason", "skipped")
+        elif status == "revise_main":
+            stage, note = "needs_input", "待用户确认"
+        elif status in ("revise_cad", "revise_sim", "warn"):
+            stage, note = "rework", "视觉审核提出修改建议"
+        else:
+            stage, note = "completed", "视觉审核通过"
+        self.progress(task, role, stage, 1, note=note)
+        return task, result
 
     def reserve(self):
-        with self.lock:
-            if not self.remaining:
-                return False
-            self.remaining -= 1
-            return True
+        # Advisory only. Budget.invoke atomically reserves both steps and tokens.
+        return self.remaining > 0
 
     @contextmanager
     def model(self, role):
@@ -69,7 +185,7 @@ class Team:
         finally:
             llm.active_config.reset(token)
 
-    def start(self, role, skills):
+    def start(self, role, skills, parents=()):
         task_id = uid()
         with db(write=True) as conn:
             cursor = conn.execute("""
@@ -78,9 +194,18 @@ class Team:
             """, (task_id, role, encode(skills), now(), self.run_id))
             if not cursor.rowcount:
                 raise RuntimeError("Agent run inactive")
+            event(conn, self.run_id, "agent.trace", task_id=task_id, agent=role,
+                  phase="start", parents=list(parents), skills=skills)
         return task_id
 
-    def progress(self, task_id, role, stage, attempt):
+    def trace(self, task_id, role, attempt, phase, **details):
+        with db(write=True) as conn:
+            if conn.execute("SELECT 1 FROM runs WHERE id=? AND status IN ('parsing','engineering')",
+                            (self.run_id,)).fetchone():
+                event(conn, self.run_id, "agent.trace", task_id=task_id, agent=role,
+                      attempt=attempt, phase=phase, **details)
+
+    def progress(self, task_id, role, stage, attempt, **details):
         state = stage if stage in {"completed", "needs_input", "failed", "rework"} else "running"
         with db(write=True) as conn:
             changed = conn.execute("""
@@ -88,7 +213,9 @@ class Team:
                 WHERE id=? AND run_id=? AND role=? AND state='running'
             """, (state, attempt, None if state == "running" else now(), task_id, self.run_id, role))
             if changed.rowcount:
-                event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage=stage, attempt=attempt)
+                event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage=stage, attempt=attempt,
+                      used=self.budget.used, budget=self.budget.limit, steps=self.budget.calls,
+                      max_steps=self.budget.steps, **details)
 
     def tell(self, sender, recipient, body):
         with db(write=True) as conn:

@@ -12,5 +12,5 @@
     "strict": true,
     "types": ["node"]
   },
-  "include": ["tests/**/*.ts", "tests/**/*.tsx"]
+  "include": ["src/vite-env.d.ts", "tests/**/*.ts", "tests/**/*.tsx"]
 }

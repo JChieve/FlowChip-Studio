@@ -1,3 +1,4 @@
+import { schedule } from "./schedule.ts";
 import { createInterface } from "node:readline";
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage, type JsonObject, type Model } from "@earendil-works/pi-ai";
@@ -20,7 +21,7 @@ async function read() {
   const line = await incoming.next();
   if (line.done) throw new Error("worker disconnected");
   const frame = JSON.parse(line.value);
-  if (frame.protocol_version !== 1) throw new Error("protocol mismatch");
+  if (![1, 2].includes(frame.protocol_version)) throw new Error("protocol mismatch");
   return frame;
 }
 function send(type: string, data: object) {
@@ -43,7 +44,10 @@ const model: Model<"flowchip"> = {
   reasoning: false, input: ["text"], cost, contextWindow: 0, maxTokens: 0,
 };
 
-async function run(task: Task): Promise<Task | undefined> {
+async function run(task: Task, bridge?: {
+  model: (feedback: unknown) => Promise<Reply>;
+  tool: (callId: string, name: string, args: unknown) => Promise<ToolReply>;
+}): Promise<Task | undefined> {
   const { role } = task;
   let next: Task | undefined;
   let finished = false;
@@ -52,9 +56,9 @@ async function run(task: Task): Promise<Task | undefined> {
     name, label: name, description: name,
     // Full tool schemas are bound at the provider and validated by Pydantic.
     parameters: { type: "object", additionalProperties: true },
-    async execute(callId) {
+    async execute(callId, args) {
       if (finished) throw new Error("task already completed");
-      const result = await rpc<ToolReply>("tool.request", { role, name, callId });
+      const result = bridge ? await bridge.tool(callId, name, args) : await rpc<ToolReply>("tool.request", { role, name, callId });
       finished = result.finished;
       next = result.delegate;
       return { content: [{ type: "text", text: result.message }], details: {}, terminate: finished };
@@ -67,7 +71,7 @@ async function run(task: Task): Promise<Task | undefined> {
       if (finished || ++attempts > task.limit) throw new Error("turn limit");
       const last = context.messages.at(-1);
       const feedback = last?.role === "toolResult" ? last.content : [];
-      const reply = await rpc<Reply>("model.request", { role, feedback });
+      const reply = bridge ? await bridge.model(feedback) : await rpc<Reply>("model.request", { role, feedback });
       const content: AssistantMessage["content"] = [];
       if (reply.text) content.push({ type: "text", text: reply.text });
       for (const call of reply.calls) {
@@ -93,16 +97,20 @@ async function run(task: Task): Promise<Task | undefined> {
 
 try {
   const start = await read();
-  if (start.type !== "run.start" || !["main", "analysis", "review", "audit"].includes(start.task.role)) throw new Error("invalid start");
+  if (start.protocol_version === 2) {
+    await schedule(start, incoming, run);
+  } else {
+  if (start.type !== "run.start" || !["main", "cad", "analysis", "review", "audit"].includes(start.task.role)) throw new Error("invalid start");
   runId = start.run_id;
   // Flatten handoffs so a failed child cannot be retried as a parent tool.
-  // Longest route: main → CAD → simulation → review → CAD → simulation → review.
+  // Allow two visual revisions in addition to normal review handoffs.
   let task: Task | undefined = start.task;
   for (let n = 0; task; n++) {
-    if (n >= 7 || (n > 0 && task.role === "main")) throw new Error("invalid handoff");
+    if (n >= 10 || (n > 0 && task.role === "main")) throw new Error("invalid handoff");
     task = await run(task);
   }
   send("run.result", {});
+  }
 } catch {
   send("run.error", {});
   process.exitCode = 1;

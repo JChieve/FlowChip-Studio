@@ -1,20 +1,20 @@
 """Self-evolving First-Principles Engineering Memory (Principle Distiller).
 
-Stores, retrieves, and asynchronously distills chip-agnostic engineering first
+Stores, retrieves, and distills chip-agnostic engineering first
 principles from:
   1. CAD visual supervision corrections (`cad_vision`)
   2. COMSOL visual supervision flow-field diagnoses (`comsol_vision`)
   3. Direct user corrections (`user_correction`)
   4. Manual lab/process rules added by the user (`manual`)
 
-All distillation runs in a background daemon thread with zero user wait time.
+Distillation runs inside the budgeted worker before it exits.
 """
 from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
+import re
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -225,8 +225,8 @@ def add_principle(
         conn.execute(
             """INSERT INTO engineering_principles(
                 id, owner, category, tags, principle, source, enabled, hit_count, created_at
-            ) VALUES(?,?,?,?,?,?,1,0,?)""",
-            (pid, owner, clean_cat, encode(clean_tags), clean_text, source[:32], ts),
+            ) VALUES(?,?,?,?,?,?,?,0,?)""",
+            (pid, owner, clean_cat, encode(clean_tags), clean_text, source[:32], int(source in ("manual", "builtin")), ts),
         )
         row = conn.execute("SELECT * FROM engineering_principles WHERE id=?", (pid,)).fetchone()
     return _row_to_dict(row)
@@ -324,7 +324,7 @@ def retrieve_relevant_principles(owner: str | None, query_text: str, *, limit: i
 def format_principles_for_prompt(principles: list[dict[str, Any]]) -> str:
     if not principles:
         return ""
-    lines = ["【已沉淀的微流控第一性原理经验（必须遵守）】"]
+    lines = ["【已审核的工程经验，仅供参考；以当前设计要求和校验结果为准】"]
     for idx, p in enumerate(principles, start=1):
         lines.append(f"{idx}. [{p['category']}] {p['principle']}")
     return "\n".join(lines)
@@ -353,6 +353,7 @@ def distill_principle_sync(
     context_summary: str,
     error_detail: str,
     fix_summary: str = "",
+    invoke=None,
     model_config: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Synchronously invoke the First-Principles Distiller Agent and persist if novel."""
@@ -372,10 +373,11 @@ def distill_principle_sync(
             "请提炼 1 条跨芯片通用的第一性原理（严格输出 JSON）。"
         )
         model = llm.create_model(cfg)
-        reply = model.invoke([
+        messages = [
             LLMMessage(role="system", content=sys_prompt),
             LLMMessage(role="user", content=user_msg),
-        ])
+        ]
+        reply = invoke(model, messages) if invoke else model.invoke(messages)
         llm.record_usage(reply, "principle_distiller", config=cfg)
         parsed = _extract_json(reply.text)
         if not parsed or parsed.get("skip"):
@@ -391,30 +393,3 @@ def distill_principle_sync(
     except Exception as exc:
         LOG.info("Principle distillation skipped (%s): %s", source, type(exc).__name__)
         return None
-
-
-def distill_principle_async(
-    *,
-    owner: str | None,
-    source: str,
-    context_summary: str,
-    error_detail: str,
-    fix_summary: str = "",
-    model_config: dict[str, Any] | None = None,
-) -> None:
-    """Fire-and-forget background distillation so user latency is strictly 0 ms."""
-    if not owner or not model_config or not error_detail.strip():
-        return
-
-    def _run():
-        distill_principle_sync(
-            owner=owner,
-            source=source,
-            context_summary=context_summary,
-            error_detail=error_detail,
-            fix_summary=fix_summary,
-            model_config=model_config,
-        )
-
-    t = threading.Thread(target=_run, name="fc-principle-distill", daemon=True)
-    t.start()

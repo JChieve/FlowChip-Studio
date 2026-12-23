@@ -26,6 +26,8 @@ class LLMMessage:
     tool_call_id: str | None = None
     name: str | None = None
     images_b64: list[str] = field(default_factory=list)  # Optional base64 PNGs for VLM visual critic
+    response_metadata: dict[str, Any] = field(default_factory=dict)
+    invalid_tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -234,6 +236,14 @@ def _normalize_messages(messages: str | Sequence[Any]) -> list[LLMMessage]:
     return normalized
 
 
+def _reasoning_usage(usage):
+    details = getattr(usage, "completion_tokens_details", None) or getattr(usage, "output_tokens_details", None)
+    n = details.get("reasoning_tokens") if isinstance(details, dict) else getattr(details, "reasoning_tokens", None)
+    if n is None:
+        n = getattr(usage, "reasoning_tokens", None)
+    return {"reasoning_tokens": n} if isinstance(n, int) else {}
+
+
 class NativeChatModel:
     """Lightweight native chat client supporting OpenAI-compatible and Anthropic protocols."""
 
@@ -246,7 +256,7 @@ class NativeChatModel:
         base_url: str | None = None,
         timeout: float = 180.0,
         max_retries: int = 1,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         temperature: float | None = None,
         default_headers: dict[str, str] | None = None,
         http_client: httpx.Client | None = None,
@@ -441,6 +451,7 @@ class NativeChatModel:
             details = getattr(usage_obj, "prompt_tokens_details", None)
             cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
             usage_meta = {
+                **_reasoning_usage(usage_obj),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
                 "total_tokens": tot_tok,
@@ -488,6 +499,7 @@ class NativeChatModel:
                 details = getattr(usage_obj, "prompt_tokens_details", None)
                 cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
                 usage_meta = {
+                    **_reasoning_usage(usage_obj),
                     "input_tokens": in_tok,
                     "output_tokens": out_tok,
                     "total_tokens": tot_tok,
@@ -648,6 +660,7 @@ class NativeChatModel:
             out_tok = int(getattr(usage_obj, "output_tokens", 0) or 0)
             cached = int(getattr(usage_obj, "cache_read_input_tokens", 0) or 0)
             usage_meta = {
+                **_reasoning_usage(usage_obj),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
                 "total_tokens": in_tok + out_tok,

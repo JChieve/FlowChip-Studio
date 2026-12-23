@@ -122,6 +122,20 @@ def test_team_corrects_once_and_rechecks(client, monkeypatch):
     path = f"/api/runs/{run['id']}"
     assert client.get(path).json()["status"] == "awaiting_confirmation"
     assert calls.count("compiler") == calls.count("audit") == calls.count("review") == 2
+    with db() as conn:
+        trace = [json.loads(row[0]) for row in conn.execute(
+            "SELECT payload FROM events WHERE run_id=? AND type='agent.trace' ORDER BY id", (run["id"],))]
+    nodes = [frame for frame in trace if frame["phase"] == "start"]
+    assert nodes[0]["parents"] == []
+    assert nodes[1]["parents"] == [nodes[0]["task_id"]]
+    assert {n["agent"] for n in nodes[2:4]} == {"review", "audit"}
+    assert all(n["parents"] == [nodes[1]["task_id"]] for n in nodes[2:4])
+    assert set(nodes[4]["parents"]) == {n["task_id"] for n in nodes[2:4]}
+    for kind in ("tool", "model"):
+        starts = {e["call_id"] for e in trace if e["phase"] == kind + "_start"}
+        ends = {e["call_id"] for e in trace if e["phase"] == kind + "_end"}
+        assert len(starts) == 7 and starts == ends
+    assert "调整高度" not in json.dumps(trace, ensure_ascii=False)
     assert any(m["recipient"] == "cad" and m["body"] == "调整高度"
                for m in client.get(path + "/agents").json()["messages"])
 

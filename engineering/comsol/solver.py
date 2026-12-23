@@ -1543,6 +1543,13 @@ public class FlowChipSim {{
 """
 
 
+def mass_balance_limit() -> float:
+    limit = float(os.getenv("FLOWCHIP_MASS_BALANCE_LIMIT", "0.01"))
+    if not 0 < limit < 1:
+        raise ValueError("FLOWCHIP_MASS_BALANCE_LIMIT must be a fraction between 0 and 1")
+    return limit
+
+
 def validate_solver_result(result: dict[str, Any], template_version: str) -> dict[str, Any]:
     metrics = result.get("metrics")
     if (
@@ -1560,7 +1567,7 @@ def validate_solver_result(result: dict[str, Any], template_version: str) -> dic
                 "mesh_refinement_delta_fraction",
             )
         )
-        or not 0 <= metrics["mass_balance_error_fraction"] <= 0.03
+        or not 0 <= metrics["mass_balance_error_fraction"] <= mass_balance_limit()
         or not 0 <= metrics["mesh_refinement_delta_fraction"] <= 0.05
         or metrics["max_velocity_m_s"] <= 0
     ):

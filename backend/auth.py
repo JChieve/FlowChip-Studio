@@ -175,6 +175,9 @@ def snapshot(conn, row) -> dict:
         "id": row["id"],
         "project_id": row["project_id"],
         "thread_id": row["thread_id"],
+        "can_resume_cad": bool(row["checkpoint_state"] and not job
+                               and row["status"] in {"failed", "needs_input", "cancelled"}
+                               and os.getenv("FLOWCHIP_CHECKPOINT_ENABLED", "1") != "0"),
         "status": row["status"],
         "answer": row["answer"],
         "error": row["error"],

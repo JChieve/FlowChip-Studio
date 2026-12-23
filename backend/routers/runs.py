@@ -114,7 +114,7 @@ def register_run_routes(app: FastAPI) -> None:
             parent = body.parent_version_id or (thread["version_id"] or thread["parent_id"] if thread else None)
             if parent:
                 one(conn, "SELECT id FROM versions WHERE id=? AND project_id=?", parent, project_id)
-            else:
+            elif not (thread and body.message.strip() == "继续草稿"):
                 latest = conn.execute(
                     "SELECT id FROM versions WHERE project_id=? ORDER BY created_at DESC LIMIT 1",
                     (project_id,),
@@ -156,6 +156,14 @@ def register_run_routes(app: FastAPI) -> None:
                 dict(t) | {"skills": json.loads(t["skills"])}
                 for t in conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY rowid", (run_id,))
             ]
+            by_id = {t["id"]: t for t in tasks}
+            for item in conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id", (run_id,)):
+                payload = json.loads(item[0])
+                task = by_id.get(payload.get("task_id"))
+                if task and "budget" in payload:
+                    task["metrics"] = {key: payload.get(key, 0) for key in ("steps", "max_steps", "used", "budget", "revision")}
+                    if payload.get("note"):
+                        task["note"] = payload["note"]
             messages = [
                 dict(m)
                 for m in conn.execute("SELECT * FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))
@@ -259,6 +267,15 @@ def register_run_routes(app: FastAPI) -> None:
                 ).fetchone()[0] >= 8:
                     raise HTTPException(429, "Too many engineering jobs")
                 parameters = body.parameters.model_dump(mode="json") if body.parameters else pending["parameters"]
+                simulation = parameters.get("simulation") or {}
+                names = (simulation.get("inlet_port_names") or []) + (simulation.get("outlet_port_names") or [])
+                if names:
+                    try:
+                        ports = {p["name"] for p in preview(Design.model_validate(parameters))["ports"]}
+                    except ValueError as exc:
+                        raise HTTPException(422, str(exc)) from None
+                    if any(not any(name + suffix in ports for suffix in ("", "_c0_r0", "_r0", "_c0")) for name in names):
+                        raise HTTPException(422, "仿真端口与当前几何不匹配，请重新选择端口")
                 version_id, job_id = uid(), uid()
                 conn.execute(
                     "INSERT INTO versions VALUES(?,?,?,?,?)",
@@ -283,6 +300,7 @@ def register_run_routes(app: FastAPI) -> None:
         request: Request,
         identity: Owner,
         after: int = Query(0, ge=0, le=2**63 - 1),
+        trace_only: bool = False,
         last_event_id: str | None = Header(None),
     ):
         cursor = after
@@ -305,13 +323,21 @@ def register_run_routes(app: FastAPI) -> None:
                         if state_row is None:
                             return
                         state = state_row[0]
+                        trace_filter = (" AND type IN ('agent.trace','agent.progress','tool.progress','run.status','run.error')"
+                                        if trace_only else "")
                         batch = conn.execute(
-                            "SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 100",
+                            "SELECT * FROM events WHERE run_id=? AND id>?" + trace_filter + " ORDER BY id LIMIT 100",
                             (run_id, cursor),
                         ).fetchall()
                     for item in batch:
                         cursor = item["id"]
-                        yield f"id: {cursor}\nevent: {item['type']}\ndata: {item['payload']}\n\n"
+                        payload = item["payload"]
+                        if trace_only:
+                            data = json.loads(payload)
+                            if item["type"] == "run.error":
+                                data = {"code": data.get("code")}
+                            payload = encode(dict(data, timestamp=item["created_at"]))
+                        yield f"id: {cursor}\nevent: {item['type']}\ndata: {payload}\n\n"
                     if len(batch) == 100:
                         continue
                     if state in TERMINAL:

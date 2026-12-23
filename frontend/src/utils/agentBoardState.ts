@@ -128,6 +128,7 @@ export const TERMINAL_RUN_STATUSES = new Set<RunStatus>([
 ]);
 
 export function getAgentRoleLabel(role: string): string {
+  if (role === 'principle_distiller') return '经验提炼';
   if (role === 'user') return '用户';
   const meta = AGENT_ROLE_META[role as AgentRole];
   return meta ? meta.label : '协作角色';
@@ -225,7 +226,7 @@ export function applyAgentProgressEvent(
     if (
       existing.state === nextState &&
       existing.stage === event.stage &&
-      existing.attempt === updatedAttempt
+      existing.attempt === updatedAttempt && !event.metrics && !event.note
     ) {
       return board;
     }
@@ -233,6 +234,8 @@ export function applyAgentProgressEvent(
     const nextTasks = board.tasks.slice();
     nextTasks[existingIdx] = {
       ...existing,
+      metrics: event.metrics ?? existing.metrics,
+      note: event.note || existing.note,
       role: existing.role || event.agent,
       state: nextState,
       stage: nextState === 'running' ? event.stage : undefined,
@@ -242,6 +245,8 @@ export function applyAgentProgressEvent(
   }
 
   const newTask: AgentTask = {
+    metrics: event.metrics,
+    note: event.note,
     id: event.task_id,
     run_id: runId || board.tasks[0]?.run_id || '',
     role: event.agent || 'unknown',
