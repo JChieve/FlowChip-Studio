@@ -26,6 +26,7 @@ class DiscoverModelsInput(BaseModel):
 class TestModelInput(BaseModel):
     model: str | None = Field(default=None, max_length=200)
     vision: bool = False
+    timeout: float | None = Field(default=None, ge=3.0, le=60.0)
 
 
 # 256 x 256 solid blue PNG. Never send a user artifact for a connection test.
@@ -188,9 +189,19 @@ def register_routes(app, owner):
             config = llm.decrypt(owned(conn, config_id, identity)["config"])
         if body and body.model and body.model.strip():
             config = config | {"model": body.model.strip()}
+        probe_timeout = (
+            float(body.timeout)
+            if body and body.timeout is not None
+            else min(float(config.get("timeout") or 30.0), 30.0)
+        )
+        probe_config = config | {
+            "timeout": probe_timeout,
+            "max_retries": 0,
+            "max_tokens": min(int(config.get("max_tokens") or 1024), 1024),
+        }
         started = time.monotonic()
         try:
-            base_model = llm.create_model(config)
+            base_model = llm.create_model(probe_config).with_reasoning_effort("low")
             if body and body.vision:
                 resp = base_model.invoke([
                     LLMMessage(

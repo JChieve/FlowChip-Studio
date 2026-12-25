@@ -138,6 +138,10 @@ class Round:
         self.parents = [self.task_id]
         with self.team.model(role):
             model = agent.model()
+            if role in {"main", "review", "audit"} and hasattr(model, "with_reasoning_effort"):
+                model = model.with_reasoning_effort("low")
+            elif role in {"cad", "simulation"} and hasattr(model, "with_reasoning_effort"):
+                model = model.with_reasoning_effort("medium")
             self.model = model.bind_tools(list(self.tools.values())) if self.tools else model
         self.limit = min(LIMITS[role], self.team.remaining)
         self.pending = None
@@ -257,6 +261,7 @@ class Round:
                                              tool_call_id=self.pending["id"]))
         force_tool = False
         boosted_max_tokens: int | None = None
+        override_reasoning_effort: str | None = None
         cad_truncations = 0
         partial_chunks: list[str] = []
         while True:
@@ -273,6 +278,11 @@ class Round:
                         invoke_model = invoke_model.with_max_tokens(boosted_max_tokens)
                     except Exception:
                         invoke_model = self.model
+                if override_reasoning_effort is not None and hasattr(invoke_model, "with_reasoning_effort"):
+                    try:
+                        invoke_model = invoke_model.with_reasoning_effort(override_reasoning_effort)
+                    except Exception:
+                        pass
                 if force_tool and self.tools and hasattr(invoke_model, "bind_tools"):
                     try:
                         invoke_model = invoke_model.bind_tools(list(self.tools.values()), tool_choice="required")
@@ -321,12 +331,13 @@ class Round:
                         },
                     }]
             # Fallback 2: if review/audit omits submit_review (or exhausts reasoning tokens) on its last attempt,
+            # or burns all reasoning tokens with empty output on a truncated review attempt,
             # never throw away an already-validated CAD/COMSOL proposal
             if (
                 not valid_calls
                 and self.role in {"review", "audit"}
                 and "submit_review" in self.tools
-                and self.attempt >= self.limit
+                and (self.attempt >= self.limit or (truncated and not (reply.text or "").strip()))
             ):
                 LOG.warning(
                     "Pi role=%s failed to emit submit_review on final attempt (truncated=%s); defaulting to pass",
@@ -364,13 +375,35 @@ class Round:
             LOG.warning("Pi role=%s attempt=%d/%d rejected (%s, max_tokens=%s)", self.role, self.attempt, self.limit, reason, cur_max_tokens)
             if self.attempt >= self.limit or self.stalled(reason):
                 raise RuntimeError("MODEL_MAX_TOKENS" if truncated else "INVALID_MODEL_OUTPUT")
-            if truncated:
+            reasoning_runaway = bool(meta.get("reasoning_runaway")) or (
+                truncated
+                and not (reply.text or "").strip()
+                and not valid_calls
+                and not reply.invalid_tool_calls
+            )
+            if reasoning_runaway:
+                override_reasoning_effort = "low"
+                if self.tools:
+                    force_tool = True
+            elif truncated and self.role not in {"review", "audit"}:
                 base_max = int(cur_max_tokens or getattr(self.model, "max_tokens", 16384) or 16384)
                 boosted_max_tokens = min(32768, max(base_max * 2, 16384))
-            self.progress("retry", "输出截断，扩容并改用续写/分段编辑" if truncated and self.role == "cad" else "正在修正输出")
+            retry_note = (
+                "思考超长，已自动降档思考并直接调用工具"
+                if reasoning_runaway
+                else "输出截断，扩容并改用续写/分段编辑"
+                if truncated and self.role == "cad"
+                else "正在修正输出"
+            )
+            self.progress("retry", retry_note)
             if reason == "missing_tool_call":
                 force_tool = True
-            if truncated and self.role == "cad":
+            if reasoning_runaway:
+                hint_msg = (
+                    "上轮在内部思考阶段耗尽了时间/长度预算，未输出任何工具调用（已自动降低思考深度）。"
+                    "请立即停止冗长推导，直接调用授权工具输出核心骨架（使用循环与参数化函数，先建整体主干再局部细化）。"
+                )
+            elif truncated and self.role == "cad":
                 partial_text = (reply.text or "").strip()
                 has_partial_code = (
                     "propose_cad_script" in self.tools

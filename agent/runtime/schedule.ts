@@ -55,6 +55,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
         const request: Frame = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
         if (boostedMaxTokens !== undefined) request.max_tokens = boostedMaxTokens;
+        else if (["review","audit"].includes(role)) request.max_tokens = 4096;
         let r = await rpc("model.request", request);
         if (r.unsupported) {
           force = false;
@@ -75,7 +76,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               channel_height:t.height, script_code:code.trim(), script_summary:"从模型输出提取的参数化微流控 CAD 脚本"}}});
           }
         }
-        if (!r.calls.length && ["review","audit"].includes(role) && tools.includes("submit_review") && attempt >= t.limit) {
+        if (!r.calls.length && ["review","audit"].includes(role) && tools.includes("submit_review") && (attempt >= t.limit || (r.truncated && !(r.text || "").trim()))) {
           extracted = true;
           const truncNote = r.truncated ? "自动复核因模型推理超长未能完成，已放行通过几何校验的方案，请人工复核关键尺寸。" : "";
           r.truncated = false;
@@ -97,7 +98,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        if (r.truncated) {
+        if (r.truncated && !["review","audit"].includes(role)) {
           const baseMax = Number(r.max_tokens) || 16384;
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }

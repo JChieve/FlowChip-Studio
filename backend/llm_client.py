@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
+import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 import httpx
 from pydantic import BaseModel, create_model
+
+LOG = logging.getLogger("flowchip.llm_client")
 
 
 @dataclass
@@ -262,6 +267,7 @@ class NativeChatModel:
         http_client: httpx.Client | None = None,
         tools: list[Any] | None = None,
         tool_choice: str | None = None,
+        reasoning_effort: str | None = None,
     ):
         self.protocol = protocol
         self.model = model
@@ -275,6 +281,7 @@ class NativeChatModel:
         self.http_client = http_client
         self._tools: list[Any] = list(tools or [])
         self._tool_choice: str | None = tool_choice
+        self.reasoning_effort: str | None = reasoning_effort
         self.client: Any = None  # Allows test transport injection
         self._client: Any = None  # Allows Anthropic test transport injection
 
@@ -296,6 +303,7 @@ class NativeChatModel:
             http_client=self.http_client,
             tools=list(tools),
             tool_choice=tool_choice,
+            reasoning_effort=self.reasoning_effort,
         )
         clone.client = self.client
         clone._client = self._client
@@ -315,6 +323,27 @@ class NativeChatModel:
             http_client=self.http_client,
             tools=list(self._tools),
             tool_choice=self._tool_choice,
+            reasoning_effort=self.reasoning_effort,
+        )
+        clone.client = self.client
+        clone._client = self._client
+        return clone
+
+    def with_reasoning_effort(self, reasoning_effort: str | None) -> "NativeChatModel":
+        clone = NativeChatModel(
+            protocol=self.protocol,
+            model=self.model,
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            default_headers=self.default_headers,
+            http_client=self.http_client,
+            tools=list(self._tools),
+            tool_choice=self._tool_choice,
+            reasoning_effort=reasoning_effort,
         )
         clone.client = self.client
         clone._client = self._client
@@ -396,6 +425,8 @@ class NativeChatModel:
         }
         if self.temperature is not None:
             req["temperature"] = self.temperature
+        if self.reasoning_effort:
+            req["reasoning_effort"] = self.reasoning_effort
         if self._tools:
             req["tools"] = [tool_to_openai_schema(t) for t in self._tools]
             if self._tool_choice:
@@ -415,11 +446,31 @@ class NativeChatModel:
                     status = getattr(stream_exc, "status_code", None)
                     if status is None and getattr(stream_exc, "response", None) is not None:
                         status = getattr(stream_exc.response, "status_code", None)
-                    if status not in {400, 422}:
+                    if status in {400, 422} and "reasoning_effort" in req:
+                        req.pop("reasoning_effort", None)
+                        try:
+                            return self._stream_openai(completions, req, on_text_delta)
+                        except Exception as retry_exc:
+                            r_status = getattr(retry_exc, "status_code", None)
+                            if r_status is None and getattr(retry_exc, "response", None) is not None:
+                                r_status = getattr(retry_exc.response, "status_code", None)
+                            if r_status not in {400, 422}:
+                                raise
+                    elif status not in {400, 422}:
                         raise
                     # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
 
-            resp = completions.create(**req)
+            try:
+                resp = completions.create(**req)
+            except Exception as sync_exc:
+                s_status = getattr(sync_exc, "status_code", None)
+                if s_status is None and getattr(sync_exc, "response", None) is not None:
+                    s_status = getattr(sync_exc.response, "status_code", None)
+                if s_status in {400, 422} and "reasoning_effort" in req:
+                    req.pop("reasoning_effort", None)
+                    resp = completions.create(**req)
+                else:
+                    raise
         finally:
             if owned_sdk_client is not None and self.http_client is None:
                 try:
@@ -489,6 +540,17 @@ class NativeChatModel:
         tc_acc: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
         usage_meta: dict[str, Any] = {}
+        reasoning_chars = 0
+        reasoning_runaway = False
+        stream_started = time.monotonic()
+        try:
+            max_r_chars = int(os.getenv("FLOWCHIP_MAX_REASONING_CHARS", "24000") or "24000")
+        except ValueError:
+            max_r_chars = 24000
+        try:
+            max_r_secs = float(os.getenv("FLOWCHIP_MAX_REASONING_SECONDS", "110") or "110")
+        except ValueError:
+            max_r_secs = 110.0
 
         try:
             stream_iter = completions.create(**stream_req)
@@ -527,6 +589,9 @@ class NativeChatModel:
                 delta = getattr(ch, "delta", None)
                 if delta is None:
                     continue
+                r_piece = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                if isinstance(r_piece, str) and r_piece:
+                    reasoning_chars += len(r_piece)
                 piece = getattr(delta, "content", None)
                 if piece:
                     text_parts.append(piece)
@@ -543,6 +608,22 @@ class NativeChatModel:
                             slot["name"] += fn.name
                         if getattr(fn, "arguments", None):
                             slot["arguments"] += fn.arguments
+                if (
+                    not text_parts
+                    and not tc_acc
+                    and max_r_chars > 0
+                    and (
+                        reasoning_chars >= max_r_chars
+                        or (reasoning_chars >= 2000 and max_r_secs > 0 and (time.monotonic() - stream_started) >= max_r_secs)
+                    )
+                ):
+                    reasoning_runaway = True
+                    finish_reason = "length"
+                    LOG.warning(
+                        "Runaway reasoning circuit breaker triggered (model=%s, reasoning_chars=%d, elapsed=%.1fs)",
+                        self.model, reasoning_chars, time.monotonic() - stream_started,
+                    )
+                    break
         finally:
             close_fn = getattr(stream_iter, "close", None)
             if callable(close_fn):
@@ -564,11 +645,15 @@ class NativeChatModel:
             except Exception as exc:
                 invalid_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": raw_args, "error": str(exc)})
 
+        resp_meta: dict[str, Any] = {"finish_reason": finish_reason}
+        if reasoning_runaway:
+            resp_meta["reasoning_runaway"] = True
+            resp_meta["reasoning_chars"] = reasoning_chars
         return LLMResponse(
             content="".join(text_parts),
             tool_calls=parsed_calls,
             invalid_tool_calls=invalid_calls,
-            response_metadata={"finish_reason": finish_reason},
+            response_metadata=resp_meta,
             usage_metadata=usage_meta,
         )
 
@@ -655,6 +740,8 @@ class NativeChatModel:
             req["system"] = "\n\n".join(system_parts)
         if self.temperature is not None:
             req["temperature"] = self.temperature
+        if self.reasoning_effort:
+            req["reasoning_effort"] = self.reasoning_effort
         if self._tools:
             req["tools"] = [tool_to_anthropic_schema(t) for t in self._tools]
             if self._tool_choice:

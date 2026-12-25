@@ -944,11 +944,16 @@ export async function deleteModelConfig(configId: string): Promise<{ deleted: bo
 
 export async function testModelConfig(
   configId: string,
-  options?: { model?: string; vision?: boolean }
+  options?: { model?: string; vision?: boolean; timeout?: number; signal?: AbortSignal }
 ): Promise<ModelTestResult> {
+  const bodyPayload: { model?: string; vision?: boolean; timeout?: number } = {};
+  if (options?.model) bodyPayload.model = options.model;
+  if (options?.vision) bodyPayload.vision = options.vision;
+  if (typeof options?.timeout === 'number') bodyPayload.timeout = options.timeout;
   return requestJson<ModelTestResult>(`/api/model-configs/${configId}/test`, {
     method: 'POST',
-    body: options && (options.model || options.vision) ? options : undefined,
+    body: Object.keys(bodyPayload).length > 0 ? bodyPayload : undefined,
+    signal: options?.signal,
   });
 }
 

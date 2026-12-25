@@ -1,8 +1,27 @@
-import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Users, XCircle, Zap } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Sparkles, Users, X, XCircle, Zap } from 'lucide-react';
 import { testModelConfig } from '../api';
 import type { AgentModels, AgentRole, ModelConfigPublic, ModelTestResult } from '../types';
 import { AGENT_ROLE_META, AGENT_ROLE_ORDER } from '../utils/agentBoardState';
+
+type ModelProfile = {
+  isFast: boolean;
+  isStrong: boolean;
+  isVision: boolean;
+  badge: string;
+};
+
+function classifyModel(modelId: string): ModelProfile {
+  const m = (modelId || '').trim().toLowerCase();
+  const isFast = /(flash|mini|haiku|lite|air|turbo|nano|small|deepseek-chat|qwen-turbo|qwen-plus|glm-4-air|glm-4-flash)/.test(m);
+  const isStrong = !isFast && /(reasoner|(^|[-_/])r1($|[-_/])|(^|[-_/])o[134]($|[-_/])|thinking|opus|sonnet|gpt-5|gpt-4\.1|gpt-4o|gemini-2\.5-pro|gemini-3|glm-5|deepseek-v3|qwen-max)/.test(m);
+  const isVision = /(vl|vision|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|sonnet|opus|haiku|glm-4v|glm-4\.5v|glm-5)/.test(m);
+  const tags: string[] = [];
+  if (isFast) tags.push('⚡快速');
+  else if (isStrong) tags.push('🧠深度');
+  if (isVision) tags.push('👁视觉');
+  return { isFast, isStrong, isVision, badge: tags.length > 0 ? ` [${tags.join(' ')}]` : '' };
+}
 
 export interface AgentRoleModelSectionProps {
   agentRoles: AgentRole[];
@@ -31,6 +50,16 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
   const [testingRole, setTestingRole] = useState<AgentRole | null>(null);
   const [roleTestResults, setRoleTestResults] = useState<Partial<Record<AgentRole, ModelTestResult & { selection: string }>>>({});
+  const [smartAssigning, setSmartAssigning] = useState(false);
+  const [smartProgress, setSmartProgress] = useState<string>('');
+  const [smartSummary, setSmartSummary] = useState<{ ok: boolean; text: string } | null>(null);
+  const smartAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      smartAbortRef.current?.abort();
+    };
+  }, []);
 
   if (orderedRoles.length === 0) return null;
   const validConfigIds = new Set(modelConfigs.map((c) => c.id));
@@ -66,6 +95,202 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
   const hasOverrides = orderedRoles.some((role) => Boolean(agentModels[role]));
   const hasAnyInvalid = invalidSet.size > 0;
 
+  type Candidate = { value: string; configId: string; modelOverride?: string; modelId: string; profile: ModelProfile; isDefaultCfg: boolean };
+
+  const allCandidates: Candidate[] = modelConfigs.flatMap((cfg) => {
+    const items: Candidate[] = [
+      { value: cfg.id, configId: cfg.id, modelId: cfg.model, profile: classifyModel(cfg.model), isDefaultCfg: cfg.is_default },
+    ];
+    for (const mid of cfg.available_models || []) {
+      if (mid && mid !== cfg.model) {
+        items.push({
+          value: `${cfg.id}::${mid}`,
+          configId: cfg.id,
+          modelOverride: mid,
+          modelId: mid,
+          profile: classifyModel(mid),
+          isDefaultCfg: cfg.is_default,
+        });
+      }
+    }
+    return items;
+  });
+
+  const handleCancelSmartAssign = () => {
+    smartAbortRef.current?.abort();
+    smartAbortRef.current = null;
+    setSmartAssigning(false);
+    setSmartProgress('');
+    setSmartSummary({ ok: false, text: '已取消智能推荐实测。' });
+  };
+
+  const handleSmartAssign = async () => {
+    if (allCandidates.length === 0 || smartAssigning) return;
+    smartAbortRef.current?.abort();
+    const controller = new AbortController();
+    smartAbortRef.current = controller;
+    setSmartAssigning(true);
+    setSmartSummary(null);
+    setSmartProgress('正在筛选候选模型…');
+
+    const dedupe = (list: Candidate[], limit = 6): Candidate[] => {
+      const seen = new Set<string>();
+      const out: Candidate[] = [];
+      for (const c of list) {
+        if (!seen.has(c.value)) {
+          seen.add(c.value);
+          out.push(c);
+          if (out.length >= limit) break;
+        }
+      }
+      return out;
+    };
+
+    const fastRoles = orderedRoles.filter((r) => r === 'main' || r === 'review' || r === 'audit' || r === 'analysis');
+    const strongRoles = orderedRoles.filter((r) => r === 'cad' || r === 'simulation');
+    const visionRoles = orderedRoles.filter((r) => r === 'cad_vision' || r === 'comsol_vision');
+
+    const fastQueue = fastRoles.length > 0
+      ? dedupe([
+          ...allCandidates.filter((c) => c.profile.isFast && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isFast && !c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
+          ...allCandidates.filter((c) => !c.profile.isStrong),
+          ...allCandidates,
+        ])
+      : [];
+
+    const strongQueue = strongRoles.length > 0
+      ? dedupe([
+          ...allCandidates.filter((c) => c.profile.isStrong && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isStrong && !c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
+          ...allCandidates,
+        ])
+      : [];
+
+    const visionQueue = visionRoles.length > 0
+      ? dedupe([
+          ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast),
+          ...allCandidates.filter((c) => c.profile.isVision && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isVision),
+        ])
+      : [];
+
+    const probeCache = new Map<string, Promise<ModelTestResult>>();
+    const skippedKeys = new Set<string>();
+    let testedCount = 0;
+
+    const probeCandidate = (c: Candidate, vision: boolean): Promise<ModelTestResult> => {
+      const key = `${c.value}|${vision ? 'v' : 't'}`;
+      const existing = probeCache.get(key);
+      if (existing) return existing;
+      const p = (async (): Promise<ModelTestResult> => {
+        testedCount += 1;
+        setSmartProgress(`正在实测 ${c.modelId}${vision ? '（视觉）' : ''}（已测 ${testedCount} 项）…`);
+        try {
+          return await testModelConfig(c.configId, {
+            model: c.modelOverride,
+            vision,
+            timeout: 15,
+            signal: controller.signal,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : '请求失败或超时',
+          };
+        }
+      })();
+      probeCache.set(key, p);
+      return p;
+    };
+
+    const pickFirstPassing = async (
+      queue: Candidate[],
+      vision: boolean
+    ): Promise<{ candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } | null> => {
+      for (const c of queue) {
+        if (controller.signal.aborted) return null;
+        const res = await probeCandidate(c, vision);
+        if (controller.signal.aborted) return null;
+        if (res.ok) return { candidate: c, result: res };
+        skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+      }
+      return null;
+    };
+
+    try {
+      const [fastWin, strongWin, visionWin] = await Promise.all([
+        pickFirstPassing(fastQueue, false),
+        pickFirstPassing(strongQueue, false),
+        pickFirstPassing(visionQueue, true),
+      ]);
+
+      if (controller.signal.aborted) return;
+
+      const assigned: string[] = [];
+      const missing: string[] = [];
+      const nextResults: Partial<Record<AgentRole, ModelTestResult & { selection: string }>> = {};
+
+      if (fastRoles.length > 0) {
+        if (fastWin) {
+          for (const role of fastRoles) {
+            onChangeRoleModel(role, fastWin.candidate.value);
+            nextResults[role] = { ...fastWin.result, selection: fastWin.candidate.value };
+          }
+          assigned.push(`快速角色 → ${fastWin.candidate.modelId} (${fastWin.result.latency_ms}ms)`);
+        } else {
+          missing.push('快速角色');
+        }
+      }
+
+      if (strongRoles.length > 0) {
+        if (strongWin) {
+          for (const role of strongRoles) {
+            onChangeRoleModel(role, strongWin.candidate.value);
+            nextResults[role] = { ...strongWin.result, selection: strongWin.candidate.value };
+          }
+          assigned.push(`建模角色 → ${strongWin.candidate.modelId} (${strongWin.result.latency_ms}ms)`);
+        } else {
+          missing.push('建模角色');
+        }
+      }
+
+      if (visionRoles.length > 0) {
+        if (visionWin) {
+          for (const role of visionRoles) {
+            onChangeRoleModel(role, visionWin.candidate.value);
+            nextResults[role] = { ...visionWin.result, selection: visionWin.candidate.value };
+          }
+          assigned.push(`视觉角色 → ${visionWin.candidate.modelId} (${visionWin.result.latency_ms}ms)`);
+        } else {
+          missing.push('视觉角色');
+        }
+      }
+
+      if (Object.keys(nextResults).length > 0) {
+        setRoleTestResults((prev) => ({ ...prev, ...nextResults }));
+      }
+
+      const parts: string[] = [];
+      if (assigned.length > 0) parts.push(`已实测并分配：${assigned.join('；')}`);
+      if (missing.length > 0) parts.push(`${missing.join('、')}未找到通过测试的可用模型（已保持原设置）`);
+      if (skippedKeys.size > 0) parts.push(`已自动跳过 ${skippedKeys.size} 个超时或测试失败的候选`);
+      setSmartSummary({
+        ok: assigned.length > 0 && missing.length === 0,
+        text: parts.join('。') || '没有可测试的候选模型。',
+      });
+    } finally {
+      if (smartAbortRef.current === controller) {
+        smartAbortRef.current = null;
+      }
+      setSmartAssigning(false);
+      setSmartProgress('');
+    }
+  };
+
   return (
     <div
       id="settings-role-models-section"
@@ -76,21 +301,68 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           <Users className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
           <span>角色模型</span>
         </div>
-        {hasOverrides && onResetAllRoles && (
-          <button
-            type="button"
-            onClick={onResetAllRoles}
-            className="fc-btn fc-btn-ghost h-6 px-2 text-[11.5px]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>全部恢复继承</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {allCandidates.length > 0 && !smartAssigning && (
+            <button
+              type="button"
+              onClick={() => void handleSmartAssign()}
+              title="先实测候选模型连通性与视觉能力（15 秒超时），仅将测试通过的模型分配给对应角色"
+              className="fc-btn fc-btn-secondary h-6 px-2 text-[11.5px]"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>一键智能推荐</span>
+            </button>
+          )}
+          {smartAssigning && (
+            <button
+              type="button"
+              onClick={handleCancelSmartAssign}
+              className="fc-btn fc-btn-secondary h-6 px-2 text-[11.5px]"
+            >
+              <X className="h-3 w-3" />
+              <span>取消实测</span>
+            </button>
+          )}
+          {hasOverrides && onResetAllRoles && !smartAssigning && (
+            <button
+              type="button"
+              onClick={onResetAllRoles}
+              className="fc-btn fc-btn-ghost h-6 px-2 text-[11.5px]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>全部恢复继承</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <p className="role-models-desc">
-        为不同协作角色指定独立的模型连接，默认继承本轮所选模型。设置仅作用于后续请求，选择“继承本轮模型”即可清除覆盖。
+        为不同协作角色指定独立的模型连接，默认继承本轮所选模型（总控与审查角色会自动启用低思考加速模式）。点击「一键智能推荐」会先实测候选模型连通性与视觉支持，仅分配测试通过的模型。
       </p>
+
+      {smartAssigning && (
+        <div className="mb-2.5 flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11.5px] text-[var(--accent-text)]">
+          <Loader2 className="fc-spin h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{smartProgress || '正在实测候选模型…'}</span>
+        </div>
+      )}
+
+      {!smartAssigning && smartSummary && (
+        <div
+          className="mb-2.5 flex items-start gap-2 rounded-md px-2.5 py-2 text-[11.5px] leading-relaxed"
+          style={{
+            background: smartSummary.ok ? 'var(--success-soft)' : 'var(--warning-soft)',
+            color: smartSummary.ok ? 'var(--success)' : 'var(--warning)',
+          }}
+        >
+          {smartSummary.ok ? (
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="break-words">{smartSummary.text}</span>
+        </div>
+      )}
 
       {hasAnyInvalid && (
         <div className="mb-2.5 flex items-start gap-2 rounded-md border border-[var(--warning)] bg-[var(--warning-soft)] px-2.5 py-2 text-[11.5px]">
@@ -155,18 +427,18 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       if (extras.length === 0) {
                         return (
                           <option key={cfg.id} value={cfg.id}>
-                            {cfg.name} ({cfg.model})
+                            {cfg.name} ({cfg.model}){classifyModel(cfg.model).badge}
                           </option>
                         );
                       }
                       return (
                         <optgroup key={cfg.id} label={cfg.name}>
                           <option value={cfg.id}>
-                            {cfg.model}（默认）
+                            {cfg.model}（默认）{classifyModel(cfg.model).badge}
                           </option>
                           {extras.slice(0, 80).map((mid) => (
                             <option key={`${cfg.id}::${mid}`} value={`${cfg.id}::${mid}`}>
-                              {mid}
+                              {mid}{classifyModel(mid).badge}
                             </option>
                           ))}
                         </optgroup>

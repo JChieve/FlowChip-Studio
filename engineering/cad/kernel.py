@@ -277,7 +277,11 @@ class ChipBuilder:
         self._ports: list[dict[str, Any]] = []
         self._port_names: set[str] = set()
         self._annotations: list[dict[str, Any]] = []
-        self._adaptive_fillet_cfg: dict[str, float] | None = None
+        self._adaptive_fillet_cfg: dict[str, float] | None = (
+            {"max_radius": 25.0, "ratio": 0.18, "min_radius": 1.5}
+            if fillet_radius_um is None
+            else None
+        )
 
     @property
     def _solids(self) -> list[Any]:
@@ -792,7 +796,7 @@ class ChipBuilder:
         p2: Anchor | ShapeRef | tuple[float, float],
         width: float,
         *,
-        cap: str = "round",
+        cap: str = "flat",
         add: bool = True,
     ) -> ShapeRef:
         x1, y1 = _as_xy(p1)
