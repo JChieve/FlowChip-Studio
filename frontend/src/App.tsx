@@ -56,6 +56,7 @@ import {
   subscribeRunEvents,
 } from './api';
 import { useAgentBoard } from './hooks/useAgentBoard';
+import { useModelHealthMonitor } from './hooks/useModelHealthMonitor';
 import { computeAuthScope, findInvalidAgentModelRoles } from './utils/agentBoardState';
 import {
   buildDefaultSimulation,
@@ -278,6 +279,18 @@ export const App: React.FC = () => {
   activeRunIdRef.current = liveRun?.id ?? null;
   const liveRunStatusRef = useRef<RunStatus | undefined>(liveRun?.status);
   liveRunStatusRef.current = liveRun?.status;
+
+  useModelHealthMonitor({
+    enabled: apiHealthy === true && modelConfigs.length > 0,
+    isBusy: Boolean(
+      liveRun?.status &&
+        !['completed', 'failed', 'cancelled', 'awaiting_confirmation', 'needs_input'].includes(
+          liveRun.status
+        )
+    ),
+    modelConfigs,
+    agentModels,
+  });
   const sseCleanupRef = useRef<(() => void) | null>(null);
   const submitIdemRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const decisionIdemRef = useRef<{ fingerprint: string; key: string } | null>(null);

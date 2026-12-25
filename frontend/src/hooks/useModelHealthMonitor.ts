@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { testModelConfig } from '../api';
+import type { AgentModels, ModelConfigPublic } from '../types';
+import {
+  getHealthIntervalMin,
+  recordModelHealth,
+  subscribeModelHealth,
+} from '../utils/modelHealth';
+
+export interface UseModelHealthMonitorOptions {
+  enabled: boolean;
+  isBusy: boolean;
+  modelConfigs: ModelConfigPublic[];
+  agentModels: AgentModels;
+}
+
+type SweepTarget = {
+  selection: string;
+  configId: string;
+  modelOverride?: string;
+  vision: boolean;
+};
+
+function collectActiveTargets(
+  modelConfigs: ModelConfigPublic[],
+  agentModels: AgentModels
+): SweepTarget[] {
+  const validIds = new Set(modelConfigs.map((c) => c.id));
+  const seen = new Set<string>();
+  const targets: SweepTarget[] = [];
+
+  const addTarget = (sel: string, vision: boolean) => {
+    const idx = sel.indexOf('::');
+    const configId = idx >= 0 ? sel.slice(0, idx) : sel;
+    const modelOverride = idx >= 0 ? sel.slice(idx + 2) : undefined;
+    if (!configId || !validIds.has(configId)) return;
+    const dedupeKey = `${sel}|${vision ? 'v' : 't'}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    targets.push({ selection: sel, configId, modelOverride, vision });
+  };
+
+  const defaultCfg = modelConfigs.find((c) => c.is_default) || modelConfigs[0];
+  if (defaultCfg) {
+    addTarget(defaultCfg.id, false);
+  }
+
+  for (const [role, sel] of Object.entries(agentModels || {})) {
+    if (typeof sel === 'string' && sel.trim()) {
+      addTarget(sel.trim(), role === 'cad_vision' || role === 'comsol_vision');
+    }
+  }
+
+  return targets;
+}
+
+export function useModelHealthMonitor({
+  enabled,
+  isBusy,
+  modelConfigs,
+  agentModels,
+}: UseModelHealthMonitorOptions) {
+  const [intervalMin, setIntervalMinState] = useState<number>(() => getHealthIntervalMin());
+  const [isSweeping, setIsSweeping] = useState(false);
+  const [lastSweepAt, setLastSweepAt] = useState<number | null>(null);
+  const sweepingRef = useRef(false);
+  const isBusyRef = useRef(isBusy);
+  const configsRef = useRef(modelConfigs);
+  const agentModelsRef = useRef(agentModels);
+
+  isBusyRef.current = isBusy;
+  configsRef.current = modelConfigs;
+  agentModelsRef.current = agentModels;
+
+  useEffect(() => {
+    return subscribeModelHealth(() => {
+      setIntervalMinState(getHealthIntervalMin());
+    });
+  }, []);
+
+  const runSweep = useCallback(async (force = false) => {
+    if (sweepingRef.current) return;
+    if (!force && isBusyRef.current) return;
+    const targets = collectActiveTargets(configsRef.current, agentModelsRef.current);
+    if (targets.length === 0) return;
+
+    sweepingRef.current = true;
+    setIsSweeping(true);
+    try {
+      for (const target of targets) {
+        if (!force && isBusyRef.current) break;
+        try {
+          const res = await testModelConfig(target.configId, {
+            model: target.modelOverride,
+            vision: target.vision,
+            timeout: 12,
+          });
+          recordModelHealth(target.selection, res, target.vision);
+        } catch (err) {
+          recordModelHealth(
+            target.selection,
+            {
+              ok: false,
+              error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
+            },
+            target.vision
+          );
+        }
+      }
+      setLastSweepAt(Date.now());
+    } finally {
+      sweepingRef.current = false;
+      setIsSweeping(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || intervalMin <= 0 || modelConfigs.length === 0) return;
+    const ms = intervalMin * 60 * 1000;
+    const timer = window.setInterval(() => {
+      void runSweep(false);
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [enabled, intervalMin, modelConfigs.length, runSweep]);
+
+  return { isSweeping, lastSweepAt, runSweep };
+}

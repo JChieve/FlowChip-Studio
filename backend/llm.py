@@ -280,7 +280,7 @@ def provider_headers(config):
     return {}
 
 
-def create_model(config=None, *, tier: str = "main"):
+def create_model(config=None, *, tier: str = "main", strict_limits: bool = False):
     if config is None and tier == "fast":
         config = active_fast_config.get()
     config = config or active_config.get() or environment_config()
@@ -296,10 +296,14 @@ def create_model(config=None, *, tier: str = "main"):
         fast_override = (os.getenv("FLOWCHIP_FAST_LLM_MODEL") or "").strip()
         if fast_override:
             model_name = fast_override
-    min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
-    min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "16384")
-    timeout = max(float(config.get("timeout") or 0), min_timeout)
-    max_tokens = max(int(config.get("max_tokens") or 0), min_max_tokens)
+    if strict_limits:
+        timeout = max(3.0, float(config.get("timeout") or 15.0))
+        max_tokens = max(64, int(config.get("max_tokens") or 1024))
+    else:
+        min_timeout = float((os.getenv("FLOWCHIP_LLM_MIN_TIMEOUT") or "").strip() or "180")
+        min_max_tokens = int((os.getenv("FLOWCHIP_LLM_MIN_MAX_TOKENS") or "").strip() or "16384")
+        timeout = max(float(config.get("timeout") or 0), min_timeout)
+        max_tokens = max(int(config.get("max_tokens") or 0), min_max_tokens)
     headers = provider_headers(config)
     return NativeChatModel(
         protocol=provider_info[1],

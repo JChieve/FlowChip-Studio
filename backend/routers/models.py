@@ -201,7 +201,7 @@ def register_routes(app, owner):
         }
         started = time.monotonic()
         try:
-            base_model = llm.create_model(probe_config).with_reasoning_effort("low")
+            base_model = llm.create_model(probe_config, strict_limits=True).with_reasoning_effort("low")
             if body and body.vision:
                 resp = base_model.invoke([
                     LLMMessage(

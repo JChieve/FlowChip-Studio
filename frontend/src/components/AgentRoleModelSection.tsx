@@ -1,8 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, RotateCcw, Sparkles, Users, X, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Loader2, RefreshCw, RotateCcw, Sparkles, Users, X, XCircle, Zap } from 'lucide-react';
 import { testModelConfig } from '../api';
 import type { AgentModels, AgentRole, ModelConfigPublic, ModelTestResult } from '../types';
 import { AGENT_ROLE_META, AGENT_ROLE_ORDER } from '../utils/agentBoardState';
+import {
+  formatHealthOptionTag,
+  formatRelativeTime,
+  getHealthIntervalMin,
+  getModelHealthSnapshot,
+  isTimeoutError,
+  recordModelHealth,
+  setHealthIntervalMin,
+  subscribeModelHealth,
+  type ModelHealthMap,
+} from '../utils/modelHealth';
 
 type ModelProfile = {
   isFast: boolean;
@@ -53,10 +64,18 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
   const [smartAssigning, setSmartAssigning] = useState(false);
   const [smartProgress, setSmartProgress] = useState<string>('');
   const [smartSummary, setSmartSummary] = useState<{ ok: boolean; text: string } | null>(null);
+  const [healthMap, setHealthMap] = useState<ModelHealthMap>(() => getModelHealthSnapshot());
+  const [autoCheckMin, setAutoCheckMin] = useState<number>(() => getHealthIntervalMin());
+  const [manualSweeping, setManualSweeping] = useState(false);
   const smartAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const unsub = subscribeModelHealth(() => {
+      setHealthMap(getModelHealthSnapshot());
+      setAutoCheckMin(getHealthIntervalMin());
+    });
     return () => {
+      unsub();
       smartAbortRef.current?.abort();
     };
   }, []);
@@ -73,15 +92,58 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     const isVision = role === 'cad_vision' || role === 'comsol_vision';
     setTestingRole(role);
     try {
-      const res = await testModelConfig(cid, { model: modelOverride, vision: isVision });
+      const res = await testModelConfig(cid, { model: modelOverride, vision: isVision, timeout: 15 });
+      recordModelHealth(selectedVal, res, isVision);
       setRoleTestResults((prev) => ({ ...prev, [role]: { ...res, selection: selectedVal } }));
     } catch (err) {
+      const failRes: ModelTestResult = {
+        ok: false,
+        error: err instanceof Error ? err.message : '测试请求失败',
+      };
+      recordModelHealth(selectedVal, failRes, isVision);
       setRoleTestResults((prev) => ({
         ...prev,
-        [role]: { selection: selectedVal, ok: false, error: err instanceof Error ? err.message : '测试请求失败' },
+        [role]: { selection: selectedVal, ...failRes },
       }));
     } finally {
       setTestingRole((cur) => (cur === role ? null : cur));
+    }
+  };
+
+  const handleManualSweep = async () => {
+    if (manualSweeping || smartAssigning || modelConfigs.length === 0) return;
+    setManualSweeping(true);
+    try {
+      const targets: Array<{ sel: string; cid: string; model?: string; vision: boolean }> = [];
+      const seen = new Set<string>();
+      const pushTarget = (sel: string, vision: boolean) => {
+        const cid = extractConfigId(sel);
+        if (!cid || !validConfigIds.has(cid)) return;
+        const key = `${sel}|${vision ? 'v' : 't'}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        targets.push({ sel, cid, model: extractModelOverride(sel), vision });
+      };
+      const defaultCfg = modelConfigs.find((c) => c.is_default) || modelConfigs[0];
+      if (defaultCfg) pushTarget(defaultCfg.id, false);
+      for (const role of orderedRoles) {
+        const sel = agentModels[role];
+        if (sel) pushTarget(sel, role === 'cad_vision' || role === 'comsol_vision');
+      }
+      for (const t of targets) {
+        try {
+          const res = await testModelConfig(t.cid, { model: t.model, vision: t.vision, timeout: 12 });
+          recordModelHealth(t.sel, res, t.vision);
+        } catch (err) {
+          recordModelHealth(
+            t.sel,
+            { ok: false, error: err instanceof Error ? err.message : 'MODEL_TIMEOUT' },
+            t.vision
+          );
+        }
+      }
+    } finally {
+      setManualSweeping(false);
     }
   };
   const invalidSet = new Set<AgentRole>(invalidRoles);
@@ -135,15 +197,21 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     const dedupe = (list: Candidate[], limit = 6): Candidate[] => {
       const seen = new Set<string>();
-      const out: Candidate[] = [];
+      const healthyOrUnknown: Candidate[] = [];
+      const recentlyBad: Candidate[] = [];
+      const nowMs = Date.now();
       for (const c of list) {
         if (!seen.has(c.value)) {
           seen.add(c.value);
-          out.push(c);
-          if (out.length >= limit) break;
+          const h = healthMap[c.value];
+          if (h && h.status !== 'ok' && nowMs - h.checkedAt < 10 * 60 * 1000) {
+            recentlyBad.push(c);
+          } else {
+            healthyOrUnknown.push(c);
+          }
         }
       }
-      return out;
+      return [...healthyOrUnknown, ...recentlyBad].slice(0, limit);
     };
 
     const fastRoles = orderedRoles.filter((r) => r === 'main' || r === 'review' || r === 'audit' || r === 'analysis');
@@ -190,17 +258,23 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         testedCount += 1;
         setSmartProgress(`正在实测 ${c.modelId}${vision ? '（视觉）' : ''}（已测 ${testedCount} 项）…`);
         try {
-          return await testModelConfig(c.configId, {
+          const res = await testModelConfig(c.configId, {
             model: c.modelOverride,
             vision,
             timeout: 15,
             signal: controller.signal,
           });
+          recordModelHealth(c.value, res, vision);
+          return res;
         } catch (err) {
-          return {
+          const failRes: ModelTestResult = {
             ok: false,
             error: err instanceof Error ? err.message : '请求失败或超时',
           };
+          if (!controller.signal.aborted) {
+            recordModelHealth(c.value, failRes, vision);
+          }
+          return failRes;
         }
       })();
       probeCache.set(key, p);
@@ -337,8 +411,36 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       </div>
 
       <p className="role-models-desc">
-        为不同协作角色指定独立的模型连接，默认继承本轮所选模型（总控与审查角色会自动启用低思考加速模式）。点击「一键智能推荐」会先实测候选模型连通性与视觉支持，仅分配测试通过的模型。
+        为不同协作角色指定独立的模型连接，默认继承本轮所选模型（总控与审查角色会自动启用低思考加速模式）。点击「一键智能推荐」会先实测候选模型连通性与视觉支持，仅分配测试通过的模型，并对超时节点自动打上「⏱超时」标记。
       </p>
+
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11.5px]">
+        <div className="flex items-center gap-1.5 text-[var(--text-2)]">
+          <Clock className="h-3.5 w-3.5 text-[var(--text-3)]" />
+          <span>后台自动巡检</span>
+          <select
+            aria-label="后台自动巡检周期"
+            className="fc-select h-6 py-0 text-[11px]"
+            value={autoCheckMin}
+            onChange={(e) => setHealthIntervalMin(Number(e.target.value))}
+          >
+            <option value={0}>关闭</option>
+            <option value={15}>每 15 分钟</option>
+            <option value={30}>每 30 分钟</option>
+            <option value={60}>每 60 分钟</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          disabled={manualSweeping || smartAssigning}
+          onClick={() => void handleManualSweep()}
+          title="立即测试默认模型及已分配的角色模型，并更新超时/正常标记"
+          className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
+        >
+          <RefreshCw className={`h-3 w-3 ${manualSweeping ? 'fc-spin' : ''}`} />
+          <span>{manualSweeping ? '巡检中…' : '立即巡检'}</span>
+        </button>
+      </div>
 
       {smartAssigning && (
         <div className="mb-2.5 flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--accent-soft)] px-2.5 py-2 text-[11.5px] text-[var(--accent-text)]">
@@ -380,6 +482,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
           const isVisionRole = role === 'cad_vision' || role === 'comsol_vision';
           const res = roleTestResults[role]?.selection === selectedId ? roleTestResults[role] : undefined;
+          const healthEntry = selectedId ? healthMap[selectedId] : undefined;
 
 
           return (
@@ -396,6 +499,30 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                     {isInvalid && (
                       <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
                         连接已失效
+                      </span>
+                    )}
+                    {!isInvalid && healthEntry && healthEntry.status === 'timeout' && (
+                      <span
+                        title={`上次检测超时（${formatRelativeTime(healthEntry.checkedAt)}）${healthEntry.error ? '：' + healthEntry.error : ''}`}
+                        className="rounded bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--danger)]"
+                      >
+                        ⏱ 超时 · {formatRelativeTime(healthEntry.checkedAt)}
+                      </span>
+                    )}
+                    {!isInvalid && healthEntry && healthEntry.status === 'error' && (
+                      <span
+                        title={`上次检测失败（${formatRelativeTime(healthEntry.checkedAt)}）${healthEntry.error ? '：' + healthEntry.error : ''}`}
+                        className="rounded bg-[var(--danger-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--danger)]"
+                      >
+                        ❌ 异常 · {formatRelativeTime(healthEntry.checkedAt)}
+                      </span>
+                    )}
+                    {!isInvalid && healthEntry && healthEntry.status === 'ok' && (
+                      <span
+                        title={`上次检测正常（${formatRelativeTime(healthEntry.checkedAt)}）`}
+                        className="rounded bg-[var(--success-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--success)]"
+                      >
+                        ✅ {typeof healthEntry.latencyMs === 'number' ? `${(healthEntry.latencyMs / 1000).toFixed(1)}s` : '正常'}
                       </span>
                     )}
                   </div>
@@ -427,20 +554,23 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       if (extras.length === 0) {
                         return (
                           <option key={cfg.id} value={cfg.id}>
-                            {cfg.name} ({cfg.model}){classifyModel(cfg.model).badge}
+                            {cfg.name} ({cfg.model}){classifyModel(cfg.model).badge}{formatHealthOptionTag(healthMap[cfg.id])}
                           </option>
                         );
                       }
                       return (
                         <optgroup key={cfg.id} label={cfg.name}>
                           <option value={cfg.id}>
-                            {cfg.model}（默认）{classifyModel(cfg.model).badge}
+                            {cfg.model}（默认）{classifyModel(cfg.model).badge}{formatHealthOptionTag(healthMap[cfg.id])}
                           </option>
-                          {extras.slice(0, 80).map((mid) => (
-                            <option key={`${cfg.id}::${mid}`} value={`${cfg.id}::${mid}`}>
-                              {mid}{classifyModel(mid).badge}
-                            </option>
-                          ))}
+                          {extras.slice(0, 80).map((mid) => {
+                            const optKey = `${cfg.id}::${mid}`;
+                            return (
+                              <option key={optKey} value={optKey}>
+                                {mid}{classifyModel(mid).badge}{formatHealthOptionTag(healthMap[optKey])}
+                              </option>
+                            );
+                          })}
                         </optgroup>
                       );
                     })}
@@ -499,7 +629,12 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                     <>
                       <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span className="break-words">
-                        {isVisionRole ? '视觉测试未通过' : '测试失败'}：{res.error}
+                        {isTimeoutError(res.error, res.detail)
+                          ? '⏱ 节点超时'
+                          : isVisionRole
+                          ? '视觉测试未通过'
+                          : '测试失败'}
+                        ：{res.error}
                         {res.detail && ' — ' + res.detail}
                       </span>
                     </>
