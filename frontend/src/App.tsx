@@ -574,7 +574,9 @@ export const App: React.FC = () => {
             }
             return [...prev, nextItem];
           });
-          if (ev.job_id) void syncJobAndProject(ev.job_id, snapshot.project_id);
+          if (ev.job_id && (ev.state === 'completed' || ev.state === 'failed' || ev.state === 'cancelled')) {
+            void syncJobAndProject(ev.job_id, snapshot.project_id);
+          }
         },
         onArtifactReady: (art) => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;

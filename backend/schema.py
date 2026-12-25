@@ -457,7 +457,7 @@ class Geometry(Strict):
     @model_validator(mode="after")
     def normalize_fillet(self):
         if self.fillet_radius_um is not None and self.fillet_radius_um <= 0:
-            self.fillet_radius_um = None
+            self.fillet_radius_um = 0.0
         return self
 
 

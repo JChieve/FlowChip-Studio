@@ -342,7 +342,7 @@ def apply_blocks_patch(
         geom["fillet_radius_um"] = None
     elif patch_obj.fillet_radius_um is not None:
         geom["fillet_radius_um"] = (
-            None if patch_obj.fillet_radius_um <= 0 else patch_obj.fillet_radius_um
+            0.0 if patch_obj.fillet_radius_um <= 0 else patch_obj.fillet_radius_um
         )
     if patch_obj.clear_pattern:
         geom["pattern"] = None
@@ -457,7 +457,7 @@ def inspect_cad_script(args: dict[str, Any], spec: dict[str, Any]) -> tuple[Desi
     fillet = script_obj.fillet_radius_um
     if fillet is None and spec.get("fillet_radius_um") is not None:
         sf = float(spec["fillet_radius_um"])
-        fillet = None if sf <= 0 else sf
+        fillet = 0.0 if sf <= 0 else sf
     design = Design.model_validate({
         "chip_type": "script",
         "geometry": {
@@ -538,10 +538,10 @@ def validate_cad_proposal(args: dict, spec: dict, effective_parent: dict | None)
         if isinstance(geom, dict):
             spec_fillet = spec.get("fillet_radius_um")
             if spec_fillet is not None:
-                geom["fillet_radius_um"] = None if float(spec_fillet) <= 0 else float(spec_fillet)
+                geom["fillet_radius_um"] = 0.0 if float(spec_fillet) <= 0 else float(spec_fillet)
             elif "fillet_radius_um" in geom and geom["fillet_radius_um"] is not None:
                 geom["fillet_radius_um"] = (
-                    None if float(geom["fillet_radius_um"]) <= 0 else float(geom["fillet_radius_um"])
+                    0.0 if float(geom["fillet_radius_um"]) <= 0 else float(geom["fillet_radius_um"])
                 )
             elif (
                 spec.get("intent") == "modify_current"

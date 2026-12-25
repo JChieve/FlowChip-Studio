@@ -21,17 +21,17 @@ tools: [submit_design_spec, ask_clarification]
 - `new_design`：画全新类型的芯片，忽略旧芯片冲突尺寸（仅在用户明确要求时保留圆角）。
 - `simulate_current`：保持当前几何完全不变，仅配置或更新 COMSOL 层流仿真。
 
-【三、微流控常用中文说法 → 平台积木对照（推荐 `preferred_mode="blocks"`）】
-- 储液孔/进出液口/打孔位 → `well`（外部进出口标记 `is_port=true`）
-- 观察腔/培养腔/扩增腔/收集腔 → `chamber`
-- 菱形/透镜形/渐变宽窄通道 → 两段 `channel(style="taper")`（先由窄变宽、再由宽变窄，中间用 `node` 衔接）
-- S型/弯曲混合/蛇形流道 → `channel(style="serpentine")`
-- 微柱/障碍物/过滤柱/DLD柱阵 → `pillar_array`
-- 一分多/二叉分流/树状分流 → `bifurcation_tree`
+【三、微流控常用中文说法 → 第一性原理 CAD 建模要点（推荐 `preferred_mode="script"`）】
+- 所有新设计统一优先使用 `preferred_mode="script"`（参数化 `MicrofluidicsKernel` 引擎），仅当修改已有旧版 `blocks`/`modular`/`classic` 父版本时才沿用原模式。
+- 储液孔/进出液口/打孔位 → 圆形储液孔 `well`（外部进出口须用 `mark_inlet`/`mark_outlet` 标记）
+- 观察腔/培养腔/扩增腔/收集腔 → `rect` / `ellipse` / `slot` / `polygon`
+- 菱形/透镜形/渐变宽窄通道 → `taper` 渐变通道
+- S型/弯曲混合/蛇形流道 → `serpentine` 或 `polyline_channel`
+- 微柱/障碍物/过滤柱/DLD柱阵 → `pillar_array` / `pillar` / `subtract`
+- 一分多/二叉分流/树状分流 → `bifurcation_tree` 或循环参数化分支
 - 圣诞树/多级浓度梯度 → `gradient_tree`（内置每级蛇形混合，出口数 = `inlets + stages`，如 2 进 3 级 = 5 个出口，不是 2^3 = 8）
-- 螺旋通道/惯性聚焦 → `spiral`
-- 多排重复平行单元 → 单排单元 + `geometry.pattern` 阵列复制
-- 简单单线顺序拼接（直道/变径/圆弧/蛇形/侧入支路）可用 `modular`；经典直道/T型/Y型可用 `classic`。
+- 螺旋通道/惯性聚焦 → `spiral` / `spline_channel`
+- 多排重复平行单元 → 用 Python 循环按间距参数化排布
 
 【四、倒角圆角规则（`fillet_radius_um`，单位 μm，范围 0–5000）】
 - 用户给出明确数值（如“倒角 30 μm”）→ 填入该正数；

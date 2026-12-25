@@ -13,6 +13,7 @@ import inspect
 import json
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -25,6 +26,17 @@ LOG = logging.getLogger("flowchip.llm_client")
 # Remember (base_url, model) pairs whose gateway rejects OpenAI `reasoning_effort` with HTTP 400/422
 # so we don't waste round-trips and can jump straight to `disable_thinking` on runaway reasoning.
 _UNSUPPORTED_REASONING_EFFORT: set[tuple[str, str]] = set()
+_UNSUPPORTED_LOCK = threading.Lock()
+
+
+def _is_reasoning_effort_unsupported(key: tuple[str, str]) -> bool:
+    with _UNSUPPORTED_LOCK:
+        return key in _UNSUPPORTED_REASONING_EFFORT
+
+
+def _mark_reasoning_effort_unsupported(key: tuple[str, str]) -> None:
+    with _UNSUPPORTED_LOCK:
+        _UNSUPPORTED_REASONING_EFFORT.add(key)
 
 
 @dataclass
@@ -462,7 +474,7 @@ class NativeChatModel:
                 req["extra_body"] = {"thinking": {"type": "disabled"}}
             else:
                 req["extra_body"] = {"enable_thinking": False}
-        elif self.reasoning_effort and endpoint_key not in _UNSUPPORTED_REASONING_EFFORT:
+        elif self.reasoning_effort and not _is_reasoning_effort_unsupported(endpoint_key):
             req["reasoning_effort"] = self.reasoning_effort
         if self._tools:
             req["tools"] = [tool_to_openai_schema(t) for t in self._tools]
@@ -485,7 +497,7 @@ class NativeChatModel:
                         status = getattr(stream_exc.response, "status_code", None)
                     if status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
                         if "reasoning_effort" in req:
-                            _UNSUPPORTED_REASONING_EFFORT.add(endpoint_key)
+                            _mark_reasoning_effort_unsupported(endpoint_key)
                             req.pop("reasoning_effort", None)
                         req.pop("extra_body", None)
                         try:
@@ -689,7 +701,7 @@ class NativeChatModel:
                 invalid_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": raw_args, "error": str(exc)})
 
         resp_meta: dict[str, Any] = {"finish_reason": finish_reason}
-        if (str(self.base_url or ""), str(self.model or "")) in _UNSUPPORTED_REASONING_EFFORT:
+        if _is_reasoning_effort_unsupported((str(self.base_url or ""), str(self.model or ""))):
             resp_meta["reasoning_effort_unsupported"] = True
         if reasoning_runaway:
             resp_meta["reasoning_runaway"] = True

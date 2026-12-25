@@ -789,15 +789,79 @@ def check_runtime():
     from backend.agent_team import markdown
     for role in STAGES:
         markdown(ROOT / "agents" / f"{role}.md")
-    frames = [
-        {"type": "run.start", "task": {"role": "analysis", "prompt": "test", "input": "test",
-                                       "tools": [], "limit": 1}},
-        {"type": "response", "id": 1, "result": {"text": "ok", "calls": [],
-          "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}},
-    ]
-    data = "".join(encode(dict(frame, run_id="check", protocol_version=1)) + "\n" for frame in frames)
-    result = subprocess.run(command(), input=data, capture_output=True, encoding="utf8", timeout=30, check=True)
-    if [json.loads(line)["type"] for line in result.stdout.splitlines()] != ["model.request", "run.result"]:
+    start_frame = {
+        "protocol_version": 2,
+        "run_id": "check",
+        "type": "run.start",
+        "resume": False,
+        "job": False,
+        "parallel": False,
+        "same": 2,
+        "stalls": 3,
+        "task": {
+            "role": "analysis",
+            "prompt": "test",
+            "input": "test",
+            "tools": [],
+            "limit": 1,
+            "task_id": "check-task",
+            "parents": [],
+            "height": 50,
+        },
+    }
+    seen: list[str] = []
+    with subprocess.Popen(
+        command(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        encoding="utf8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(encode(start_frame) + "\n")
+            proc.stdin.flush()
+            for _ in range(4):
+                line = proc.stdout.readline(1_000_000)
+                if not line:
+                    break
+                frame = json.loads(line)
+                ftype = frame.get("type")
+                seen.append(str(ftype))
+                if ftype == "model.request":
+                    proc.stdin.write(encode({
+                        "protocol_version": 2,
+                        "run_id": "check",
+                        "type": "response",
+                        "id": frame["id"],
+                        "result": {
+                            "text": "ok",
+                            "calls": [],
+                            "invalid": False,
+                            "truncated": False,
+                            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                        },
+                    }) + "\n")
+                    proc.stdin.flush()
+                elif ftype == "text":
+                    proc.stdin.write(encode({
+                        "protocol_version": 2,
+                        "run_id": "check",
+                        "type": "response",
+                        "id": frame["id"],
+                        "result": None,
+                    }) + "\n")
+                    proc.stdin.flush()
+                elif ftype == "run.result":
+                    break
+                else:
+                    raise RuntimeError("PI_RUNTIME_UNAVAILABLE")
+            proc.stdin.close()
+            proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    if seen != ["model.request", "text", "run.result"]:
         raise RuntimeError("PI_RUNTIME_UNAVAILABLE")
 
 

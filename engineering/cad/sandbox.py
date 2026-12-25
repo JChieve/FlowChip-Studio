@@ -61,13 +61,91 @@ _SAFE_NP_NAMES = (
 )
 
 
+_MAX_NP_ELEMENTS = 2_000_000
+
+
+def _check_shape_limit(shape: Any) -> None:
+    if isinstance(shape, (int, np.integer)):
+        total = int(shape)
+    elif isinstance(shape, (tuple, list)):
+        total = 1
+        for dim in shape:
+            d = int(dim)
+            if d < 0:
+                raise ValueError("Negative array dimension is not allowed")
+            total *= d
+            if total > _MAX_NP_ELEMENTS:
+                raise MemoryError(f"NumPy array size exceeds sandbox limit ({_MAX_NP_ELEMENTS} elements)")
+    else:
+        return
+    if total > _MAX_NP_ELEMENTS:
+        raise MemoryError(f"NumPy array size exceeds sandbox limit ({_MAX_NP_ELEMENTS} elements)")
+
+
+def _bounded_alloc(fn: Any):
+    def _wrapped(shape: Any, *args: Any, **kwargs: Any):
+        _check_shape_limit(shape)
+        return fn(shape, *args, **kwargs)
+    return _wrapped
+
+
+def _bounded_arange(*args: Any, **kwargs: Any):
+    start = kwargs.get("start", 0.0)
+    stop = kwargs.get("stop")
+    step = kwargs.get("step", 1.0)
+    if len(args) == 1:
+        stop = args[0]
+    elif len(args) == 2:
+        start, stop = args[0], args[1]
+    elif len(args) >= 3:
+        start, stop, step = args[0], args[1], args[2]
+    if stop is not None and step:
+        est = abs((float(stop) - float(start)) / float(step))
+        if est > _MAX_NP_ELEMENTS:
+            raise MemoryError(f"np.arange length exceeds sandbox limit ({_MAX_NP_ELEMENTS})")
+    return np.arange(*args, **kwargs)
+
+
+def _bounded_linspace(fn: Any):
+    def _wrapped(start: Any, stop: Any, num: int = 50, *args: Any, **kwargs: Any):
+        if int(num) > _MAX_NP_ELEMENTS:
+            raise MemoryError(f"Array length exceeds sandbox limit ({_MAX_NP_ELEMENTS})")
+        return fn(start, stop, num, *args, **kwargs)
+    return _wrapped
+
+
+def _bounded_eye(N: int, M: int | None = None, *args: Any, **kwargs: Any):
+    cols = N if M is None else M
+    _check_shape_limit((int(N), int(cols)))
+    return np.eye(N, M, *args, **kwargs)
+
+
+def _bounded_meshgrid(*xi: Any, **kwargs: Any):
+    total = 1
+    for arr in xi:
+        total *= max(1, int(np.size(arr)))
+        if total > _MAX_NP_ELEMENTS:
+            raise MemoryError(f"np.meshgrid size exceeds sandbox limit ({_MAX_NP_ELEMENTS})")
+    return np.meshgrid(*xi, **kwargs)
+
+
 class _SafeNumpy:
-    """Math-only numpy facade that blocks file I/O, pickle loading, ctypes, and sys/os access."""
+    """Math-only numpy facade that blocks file I/O, pickle loading, ctypes, sys/os, and giant allocations."""
 
     def __init__(self) -> None:
         for attr in _SAFE_NP_NAMES:
             if hasattr(np, attr):
                 setattr(self, attr, getattr(np, attr))
+        self.zeros = _bounded_alloc(np.zeros)
+        self.ones = _bounded_alloc(np.ones)
+        self.empty = _bounded_alloc(np.empty)
+        self.full = _bounded_alloc(np.full)
+        self.eye = _bounded_eye
+        self.arange = _bounded_arange
+        self.linspace = _bounded_linspace(np.linspace)
+        self.logspace = _bounded_linspace(np.logspace)
+        self.geomspace = _bounded_linspace(np.geomspace)
+        self.meshgrid = _bounded_meshgrid
 
 
 _SAFE_NP = _SafeNumpy()

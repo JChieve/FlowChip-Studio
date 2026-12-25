@@ -186,6 +186,7 @@ def cleanup_heavy_artifacts(keep_latest_jobs: int = 3) -> dict[str, Any]:
         key=lambda d: d.stat().st_mtime,
         reverse=True,
     )
+    removed_pairs: list[tuple[str, str]] = []
     for old_dir in dirs[max(0, int(keep_latest_jobs)):]:
         for name in _HEAVY_ARTIFACT_NAMES:
             target = old_dir / name
@@ -195,8 +196,18 @@ def cleanup_heavy_artifacts(keep_latest_jobs: int = 3) -> dict[str, Any]:
                     target.unlink()
                     removed_files += 1
                     freed_bytes += sz
+                    removed_pairs.append((old_dir.name, name))
                 except OSError:
                     pass
+    if removed_pairs:
+        try:
+            with db(write=True) as conn:
+                conn.executemany(
+                    "DELETE FROM artifacts WHERE job_id=? AND filename=?",
+                    removed_pairs,
+                )
+        except Exception:
+            pass
     return {
         "removed_files": removed_files,
         "freed_mb": round(freed_bytes / (1024 * 1024), 2),

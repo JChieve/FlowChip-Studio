@@ -11,7 +11,7 @@ from typing import Callable
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-_exe_build_lock = threading.Lock()
+_exe_build_lock = threading.RLock()
 _exe_build_state: dict = {"state": "idle", "log_lines": [], "error": None}
 
 

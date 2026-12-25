@@ -540,8 +540,13 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
     const vB = new THREE.Vector3();
     const vC = new THREE.Vector3();
 
-    const onPointerMove = (e: PointerEvent) => {
-      if (!meshRef.current) return;
+    let probeRafId = 0;
+    let lastPointerEvent: PointerEvent | null = null;
+
+    const runPointerProbe = () => {
+      probeRafId = 0;
+      const e = lastPointerEvent;
+      if (!e || !meshRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -586,7 +591,19 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
       });
     };
 
+    const onPointerMove = (e: PointerEvent) => {
+      lastPointerEvent = e;
+      if (!probeRafId) {
+        probeRafId = requestAnimationFrame(runPointerProbe);
+      }
+    };
+
     const onPointerLeave = () => {
+      lastPointerEvent = null;
+      if (probeRafId) {
+        cancelAnimationFrame(probeRafId);
+        probeRafId = 0;
+      }
       probeMarker.visible = false;
       setProbe(null);
     };
@@ -638,6 +655,7 @@ export const SimCanvas3D: React.FC<SimCanvas3DProps> = ({
 
     return () => {
       cancelAnimationFrame(animId);
+      if (probeRafId) cancelAnimationFrame(probeRafId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);

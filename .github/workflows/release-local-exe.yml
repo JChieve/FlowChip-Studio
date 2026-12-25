@@ -81,7 +81,7 @@ jobs:
       - name: Verify desktop packages
         shell: pwsh
         run: |
-          $files = Get-ChildItem "frontend\release" -File | Where-Object { $_.Extension -in ".exe", ".zip" }
+          $files = Get-ChildItem "release" -File | Where-Object { $_.Extension -in ".exe", ".zip" }
           if (-not $files) { throw "No Electron desktop release packages were generated" }
           foreach ($f in $files) {
             $mb = [math]::Round($f.Length / 1MB, 1)
@@ -104,7 +104,7 @@ jobs:
 
             > 首次打开后，在左下角「设置 → 模型与 API」填写自己的大模型 API Key 即可开始设计。所有项目与数据均保存在本机 `~/.flowchip-studio/`，升级软件不丢失数据。
           files: |
-            frontend/release/FlowChip-Studio-Setup-*.exe
-            frontend/release/FlowChip-Studio-Portable-*.zip
+            release/FlowChip-Studio-Setup-*.exe
+            release/FlowChip-Studio-Portable-*.zip
             dist/FlowChipStudio.exe
           make_latest: true

@@ -7,9 +7,13 @@ Unified dual-track geometry engine supporting:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import copy
+import hashlib
 import json
 import math
 from pathlib import Path
+import threading
 from typing import Any
 
 import ezdxf
@@ -26,15 +30,46 @@ from engineering.cad.linter import LintIssue, LintReport, lint_shapes
 from engineering.cad.sandbox import execute_cad_script, execute_cad_script_full, validate_script_ast
 
 
+_LAYOUT_CACHE_MAX = 32
+_LAYOUT_CACHE: OrderedDict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = OrderedDict()
+_LAYOUT_CACHE_LOCK = threading.Lock()
+
+
+def _design_cache_key(design: Design) -> str:
+    payload = json.dumps(
+        {
+            "chip_type": design.chip_type,
+            "geometry": design.geometry.model_dump(mode="json"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def layout_full(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    key = _design_cache_key(design)
+    with _LAYOUT_CACHE_LOCK:
+        cached = _LAYOUT_CACHE.get(key)
+        if cached is not None:
+            _LAYOUT_CACHE.move_to_end(key)
+            return copy.deepcopy(cached)
     if design.chip_type == "script":
-        return execute_cad_script_full(
+        result = execute_cad_script_full(
             design.geometry.script_code or "",
             channel_height_um=design.geometry.channel_height,
             fillet_radius_um=design.geometry.fillet_radius_um,
         )
-    shapes, ports = _declarative_layout_shapes(design)
-    return shapes, ports, []
+    else:
+        shapes, ports = _declarative_layout_shapes(design)
+        result = (shapes, ports, [])
+    with _LAYOUT_CACHE_LOCK:
+        _LAYOUT_CACHE[key] = copy.deepcopy(result)
+        _LAYOUT_CACHE.move_to_end(key)
+        while len(_LAYOUT_CACHE) > _LAYOUT_CACHE_MAX:
+            _LAYOUT_CACHE.popitem(last=False)
+    return result
 
 
 def layout_shapes(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

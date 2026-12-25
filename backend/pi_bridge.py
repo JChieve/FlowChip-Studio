@@ -266,7 +266,7 @@ def run(session, task, job=False):
     bridge = Capabilities(session)
     rid = session.team.run_id
     env = {k: v for k, v in os.environ.items() if k.upper() in {"SYSTEMROOT", "TEMP", "TMP", "PATH", "HOME"}}
-    pool = ThreadPoolExecutor(2)
+    pool = ThreadPoolExecutor(3)
     with subprocess.Popen(command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, encoding="utf8",
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
         inbox = queue.Queue()
@@ -312,7 +312,7 @@ def run(session, task, job=False):
                 if key <= last:
                     raise RuntimeError("INVALID_MODEL_OUTPUT")
                 last = key
-                if frame["type"] == "model.request":
+                if frame["type"] in ("model.request", "cad_vision", "comsol_vision", "distill"):
                     pending[key] = pool.submit(copy_context().run, bridge.dispatch, frame)
                     pending[key].add_done_callback(lambda _, k=key: inbox.put(k))
                 else:

@@ -41,19 +41,22 @@ def profile(role, payload, tools, rules):
         prompt = prompt.replace("{" + key + "}", value)
     skills = []
     text = encode(_context(payload)).casefold()
-    if (role == "cad" and not payload.get("confirmed_parent")
-            and "propose_cad_script" in selected
-            and (any(k in text for k in ("murray", "默里定律", "穆雷定律"))
-                 or (any(k in text for k in ("分叉", "分形", "bifurcat", "fractal"))
-                     and any(k in text for k in ("环形", "集流", "annular", "radial"))))):
-        # Expanding every leaf and collector link into blocks can exhaust the output budget.
+    parent = payload.get("confirmed_parent") if isinstance(payload, dict) else None
+    parent_type = parent.get("chip_type") if isinstance(parent, dict) else None
+    is_legacy_parent = parent_type in {"blocks", "modular", "classic"}
+    if role == "cad" and "propose_cad_script" in selected and not is_legacy_parent:
+        # First-principles Code-as-CAD is the primary engine for all new and script-based chips.
+        # Drop legacy `propose_design`/`patch_blocks` so 400+ lines of unused JSON schema are not sent to the LLM.
         selected = {k: v for k, v in selected.items() if k in {"propose_cad_script", "cad_workspace"}}
-        prompt += (
-            "\nFor this branching network use propose_cad_script or cad_workspace. Ignore block layout rules. "
-            "Generate branches by level in loops, rotating a shared sector for radial symmetry. "
-            "Compute widths from the requested law, connect leaves to the requested collector, "
-            "and keep all dimensions and ports. Never enumerate leaf coordinates or repeat a parameter table."
-        )
+        if (any(k in text for k in ("murray", "默里定律", "穆雷定律"))
+                or (any(k in text for k in ("分叉", "分形", "bifurcat", "fractal"))
+                    and any(k in text for k in ("环形", "集流", "annular", "radial")))):
+            prompt += (
+                "\nFor this branching network use propose_cad_script or cad_workspace. "
+                "Generate branches by level in loops, rotating a shared sector for radial symmetry. "
+                "Compute widths from the requested law, connect leaves to the requested collector, "
+                "and keep all dimensions and ports. Never enumerate leaf coordinates or repeat a parameter table."
+            )
     for path in sorted((ROOT / "skills").glob("*/SKILL.md")):
         info, body = markdown(path)
         script_only = "propose_design" not in selected and "propose_cad_script" in selected and path.parent.name == "script"
@@ -87,8 +90,11 @@ class Budget:
             self.calls += 1
         charged = 0
         try:
-            bounded = copy(model)
-            bounded.max_tokens = amount
+            if hasattr(model, "with_max_tokens"):
+                bounded = model.with_max_tokens(amount)
+            else:
+                bounded = copy(model)
+                bounded.max_tokens = amount
             result = call(bounded)
             # A provider that omits accounting must not allow unbounded retries.
             charged = llm.extract_token_usage(result)["output_tokens"] or amount

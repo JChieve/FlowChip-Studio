@@ -34,7 +34,9 @@ function connect(child, failed) {
       call.resolve = call.reject = null;
       if (msg.done || msg.error) calls.delete(msg.id);
       resolve(msg);
-    } else call.queued = msg;
+    } else {
+      (call.queue || (call.queue = [])).push(msg);
+    }
   });
 
   function request(frame) {
@@ -58,7 +60,11 @@ function connect(child, failed) {
       }
       return {done:true};
     }
-    if (call.queued) { calls.delete(id); return call.queued; }
+    if (call.queue && call.queue.length > 0) {
+      const next = call.queue.shift();
+      if (next.done || next.error) calls.delete(id);
+      return next;
+    }
     if (call.resolve || !['start','pull'].includes(op)) throw Error('Invalid stream state');
     return new Promise((resolve,reject) => {
       const timer = setTimeout(() => {
