@@ -9,7 +9,7 @@ from shapely.affinity import translate
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
-from backend.schema import (
+from engineering.schema import (
     BlockBifurcationTree,
     BlockGradientTree,
     BlockPillarArray,
@@ -1857,74 +1857,3 @@ def layout_shapes(design: Design) -> tuple[list[dict], list[dict]]:
     pts = _clean_outline(list(merged.exterior.coords)[:-1], ccw=True)
     shapes = [{"exterior": pts, "holes": []}]
     return _apply_fillet_to_shapes(shapes, ports, g.channel_height, fillet_r), ports
-
-
-def layout_outlines(design: Design) -> tuple[list[list[tuple[float, float]]], list[dict]]:
-    shapes, ports = layout_shapes(design)
-    return [s["exterior"] for s in shapes], ports
-
-
-def layout(design: Design):
-    shapes, ports = layout_shapes(design)
-    return shapes[0]["exterior"], ports
-
-
-def preview(design: Design):
-    shapes, ports = layout_shapes(design)
-    outlines = [s["exterior"] for s in shapes]
-    return {
-        "unit": "um",
-        "outline": outlines[0],
-        "outlines": outlines,
-        "shapes": shapes,
-        "ports": ports,
-    }
-
-
-def generate(design: Design, target: Path):
-    shapes, ports = layout_shapes(design)
-    outlines = [s["exterior"] for s in shapes]
-    target.mkdir(parents=True, exist_ok=True)
-
-    doc = ezdxf.new("R2000")
-    doc.header["$INSUNITS"] = 13  # 13 = micrometers (um)
-    msp = doc.modelspace()
-
-    all_xs: list[float] = []
-    all_ys: list[float] = []
-    for shape in shapes:
-        ext_pts = [(float(x), float(y)) for x, y in shape["exterior"]]
-        msp.add_lwpolyline(ext_pts, close=True, dxfattribs={"layer": "FLUID"})
-        all_xs.extend(p[0] for p in ext_pts)
-        all_ys.extend(p[1] for p in ext_pts)
-        for hole in shape["holes"]:
-            hole_pts = [(float(x), float(y)) for x, y in hole]
-            msp.add_lwpolyline(hole_pts, close=True, dxfattribs={"layer": "HOLES"})
-
-    min_x, max_x = min(all_xs), max(all_xs)
-    min_y, max_y = min(all_ys), max(all_ys)
-    doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
-    doc.header["$EXTMAX"] = (max_x, max_y, 0.0)
-    if hasattr(doc, "set_modelspace_vport"):
-        span = max(max_x - min_x, max_y - min_y, 1.0)
-        doc.set_modelspace_vport(
-            height=span * 1.2,
-            center=((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),
-        )
-    doc.saveas(target / "geometry.dxf")
-
-    for name, value in [
-        ("parameters.json", design.model_dump(mode="json")),
-        ("ports.json", {"unit": "um", "ports": ports}),
-        (
-            "preview.json",
-            {
-                "unit": "um",
-                "outline": outlines[0],
-                "outlines": outlines,
-                "shapes": shapes,
-                "ports": ports,
-            },
-        ),
-    ]:
-        (target / name).write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf-8")

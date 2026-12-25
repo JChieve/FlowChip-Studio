@@ -144,7 +144,7 @@ class SimulationSpec(BaseModel):
 
 class DesignSpec(BaseModel):
     intent: Literal["new_design", "modify_current", "simulate_current"] = "new_design"
-    preferred_mode: Literal["blocks", "modular", "classic"] = "blocks"
+    preferred_mode: Literal["script", "blocks", "modular", "classic"] = "script"
     chip_summary: str = Field(min_length=1, max_length=300, description="芯片构型与核心用途简述")
     channel_height_um: float | None = Field(default=None, gt=0, le=200_000)
     fillet_radius_um: float | None = Field(

@@ -203,7 +203,7 @@ def cleanup_heavy_artifacts(keep_latest_jobs: int = 3) -> dict[str, Any]:
         try:
             with db(write=True) as conn:
                 conn.executemany(
-                    "DELETE FROM artifacts WHERE job_id=? AND filename=?",
+                    "DELETE FROM artifacts WHERE job_id=? AND name=?",
                     removed_pairs,
                 )
         except Exception:

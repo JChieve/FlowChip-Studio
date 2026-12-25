@@ -35,7 +35,13 @@ function connect(child, failed) {
       if (msg.done || msg.error) calls.delete(msg.id);
       resolve(msg);
     } else {
-      (call.queue || (call.queue = [])).push(msg);
+      const q = call.queue || (call.queue = []);
+      if (q.length >= 512) {
+        calls.delete(msg.id);
+        send({ id: msg.id, op: 'cancel' });
+        return;
+      }
+      q.push(msg);
     }
   });
 
@@ -82,8 +88,13 @@ function connect(child, failed) {
       send(op==='start'?{id,op,method,path,headers:safe,body}:{id,op});
     });
   }
-  return {handshake, request, cancelAll() {
-    for (const id of calls.keys()) request({op:'cancel',id});
-  }};
+  return {
+    handshake,
+    request,
+    isClosed: () => closed,
+    cancelAll() {
+      for (const id of calls.keys()) request({op:'cancel',id});
+    },
+  };
 }
 module.exports = {connect};

@@ -400,18 +400,8 @@ def solve(directory, version):
     if result_path.is_symlink() or not result_path.is_file() or result_path.stat().st_size > 64000:
         raise ValueError("Invalid solver manifest")
     result = json.loads(result_path.read_text("utf-8"))
-    metrics = result["metrics"]
-    if (result.get("converged") is not True or result.get("template_version") != version
-            or not isinstance(result.get("solver_version"), str) or not result["solver_version"]
-            or not isinstance(metrics, dict) or any(
-                type(metrics.get(key)) not in (int, float) or not math.isfinite(metrics[key])
-                for key in ("pressure_drop_pa", "max_velocity_m_s", "mass_balance_error_fraction",
-                            "mesh_refinement_delta_fraction"))
-            or not 0 <= metrics["mass_balance_error_fraction"] <= .01
-            or not 0 <= metrics["mesh_refinement_delta_fraction"] <= .05
-            or metrics["max_velocity_m_s"] <= 0):
-        raise ValueError("Solver validation failed")
-    return result
+    from engineering.comsol.solver import validate_solver_result
+    return validate_solver_result(result, version)
 
 
 def process_job(job):
@@ -527,61 +517,18 @@ def process_job(job):
                             for name in ("velocity.png", "streamlines.png", "pressure.png")
                             if (directory / name).is_file()
                         ]
-                        if pi_runtime.scheduler(run_id) == "pi":
-                            from backend.pi_bridge import postprocess
-                            notes = postprocess(team, lambda: _is_cancelled(run_id, job_id), output,
-                                                user_msg, parameters, result["metrics"], sim_imgs,
-                                                cad_vision_notes, sim_v_cfg)
-                        else:
-                            sv_tid, sv = team.auxiliary("comsol_vision", vision_supervisor.run_comsol_vision_supervision,
-                                user_request=user_msg,
-                                design=parameters or {},
-                                metrics=result.get("metrics") or {},
-                                image_paths=sim_imgs,
-                                cad_vision_notes=cad_vision_notes,
-                                model_config=sim_v_cfg,
-                            )
-                            notes = pi_runtime.analyze(parameters, result["metrics"], run_id,
-                                                       lambda: _is_cancelled(run_id, job_id), team=team, parents=[sv_tid])
-                            if not sv.get("skipped") and sv.get("summary"):
-                                try:
-                                    if sv.get("cross_notes"):
-                                        team.tell("comsol_vision", "cad_vision", sv["cross_notes"])
-                                    if sv.get("cad_fix_prompt"):
-                                        team.tell("comsol_vision", "cad", sv["cad_fix_prompt"])
-                                    if sv.get("sim_coaching"):
-                                        team.tell("comsol_vision", "simulation", sv["sim_coaching"])
-                                except Exception:
-                                    pass
-                                vision_block = f"\n\n### 流场视觉诊断\n{sv['summary']}"
-                                if sv.get("cad_fix_prompt"):
-                                    vision_block += f"\n\n> **建议改图指导**：{sv['cad_fix_prompt']}"
-                                if sv.get("sim_coaching"):
-                                    vision_block += f"\n\n> **建议仿真指导**：{sv['sim_coaching']}"
-                                notes = f"{notes.rstrip()}{vision_block}"
-                                output["vision_diagnosis"] = sv
-                                # Trigger 2: Budgeted first-principles distillation from COMSOL visual diagnosis
-                                coaching_combined = "；".join(
-                                    x for x in (sv.get("cad_fix_prompt"), sv.get("sim_coaching"), sv.get("cross_notes")) if x
-                                )
-                                if sv.get("status") in {"revise_cad", "revise_sim", "warn"} and coaching_combined:
-                                    try:
-                                        with db() as conn:
-                                            p_row = conn.execute(
-                                                "SELECT owner FROM projects WHERE id=?",
-                                                (job["project_id"],),
-                                            ).fetchone()
-                                        if p_row and p_row["owner"]:
-                                            team.auxiliary("principle_distiller", principles.distill_principle_sync, parents=[sv_tid],
-                                                owner=p_row["owner"],
-                                                source="comsol_vision",
-                                                context_summary=user_msg,
-                                                error_detail=sv["summary"],
-                                                fix_summary=coaching_combined,
-                                                model_config=base_cfg,
-                                            )
-                                    except Exception:
-                                        pass
+                        from backend.pi_bridge import postprocess
+                        notes = postprocess(
+                            team,
+                            lambda: _is_cancelled(run_id, job_id),
+                            output,
+                            user_msg,
+                            parameters,
+                            result["metrics"],
+                            sim_imgs,
+                            cad_vision_notes,
+                            sim_v_cfg,
+                        )
                     (directory / "report.md").write_text(
                         "# 仿真报告\n\n" + encode(result) + "\n\n## AI 建议（未复算）\n\n" + notes, encoding="utf-8")
                     items += inspect_artifacts(directory, {"report.md": "text/markdown"})
@@ -669,8 +616,8 @@ def _run_cancellable_subprocess(flag: str, resource_id: str, run_id: str, job_id
         while proc.poll() is None:
             if _is_cancelled(run_id, job_id):
                 LOG.info("Terminating cancelled task %s=%s (pid=%s)", flag, resource_id, proc.pid)
-                from engineering.comsol.solver import _terminate_process_tree
-                _terminate_process_tree(proc)
+                from engineering.process_utils import terminate_process_tree
+                terminate_process_tree(proc)
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
@@ -807,8 +754,14 @@ def run_worker(mode="all"):
                                 with db(write=True) as conn:
                                     cur = conn.execute("SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()
                                     if cur and cur["status"] == "parsing":
-                                        set_run(conn, run_id, "failed", error_code="INTERNAL_ERROR")
-                                        event(conn, run_id, "failed", f"运行调度异常: {type(exc).__name__}", error_code="INTERNAL_ERROR")
+                                        set_run(conn, run_id, "failed", error="INTERNAL_ERROR")
+                                        event(
+                                            conn,
+                                            run_id,
+                                            "run.failed",
+                                            error="INTERNAL_ERROR",
+                                            message=f"运行调度异常: {type(exc).__name__}",
+                                        )
                             except Exception:
                                 LOG.exception("Failed to mark crashed run %s as failed", run_id)
                     dispatched = False

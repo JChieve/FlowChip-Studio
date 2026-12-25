@@ -79,6 +79,238 @@ export function isTimeoutError(error?: string, detail?: string): boolean {
   );
 }
 
+export function isQuotaExhaustedError(error?: string, detail?: string): boolean {
+  const combined = `${error || ''} ${detail || ''}`.toLowerCase();
+  return (
+    combined.includes('weekly usage limit') ||
+    combined.includes('monthly usage limit') ||
+    combined.includes('daily usage limit') ||
+    combined.includes('usage limit for your plan') ||
+    combined.includes('insufficient_quota') ||
+    combined.includes('exceeded your current quota') ||
+    combined.includes('quota exceeded') ||
+    combined.includes('credit balance') ||
+    combined.includes('balance is insufficient') ||
+    combined.includes('额度已用尽') ||
+    combined.includes('余额不足')
+  );
+}
+
+export function isAnthropicProtocolMismatchError(error?: string, detail?: string): boolean {
+  const combined = `${error || ''} ${detail || ''}`.toLowerCase();
+  return (
+    combined.includes('anthropic messages') ||
+    combined.includes('/provider/v1/messages') ||
+    combined.includes('must be called via') && combined.includes('/messages')
+  );
+}
+
+export function isNotInPlanError(error?: string, detail?: string): boolean {
+  const combined = `${error || ''} ${detail || ''}`.toLowerCase();
+  return combined.includes('model_not_in_plan') || combined.includes('not in plan');
+}
+
+export function isTransientRateLimitError(error?: string, detail?: string): boolean {
+  if (isQuotaExhaustedError(error, detail)) return false;
+  const combined = `${error || ''} ${detail || ''}`.toLowerCase();
+  return (
+    error === 'MODEL_RATE_LIMITED' ||
+    combined.includes('model_rate_limited') ||
+    combined.includes('rate limit') ||
+    combined.includes('too many requests') ||
+    combined.includes('error code: 429')
+  );
+}
+
+export function formatQuotaExhaustedHint(detail?: string): string {
+  const text = detail || '';
+  const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\b/);
+  if (isoMatch) {
+    const dt = new Date(isoMatch[1]);
+    if (!Number.isNaN(dt.getTime())) {
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const localStr = `${dt.getFullYear()}/${pad(dt.getMonth() + 1)}/${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+      return `当前接口套餐额度已用尽（将于 ${localStr} 重置），请等待重置、升级套餐或切换其他接口。`;
+    }
+  }
+  return '当前接口套餐额度已用尽，请升级套餐、开启按量计费或切换其他可用接口。';
+}
+
+export function formatProbeFailureReason(error?: string, detail?: string): string {
+  if (isQuotaExhaustedError(error, detail)) {
+    return formatQuotaExhaustedHint(detail);
+  }
+  const combined = `${error || ''} ${detail || ''}`.toLowerCase();
+  if (combined.includes('model_not_in_plan') || combined.includes('not in plan')) {
+    return '部分模型不在当前套餐权限内 (403)';
+  }
+  if (combined.includes('anthropic messages') || combined.includes('/messages')) {
+    return '部分模型（如 Claude）需使用 Anthropic 接口协议 (400)';
+  }
+  if (isTransientRateLimitError(error, detail)) {
+    return '触发接口并发限流 (429)';
+  }
+  if (isTimeoutError(error, detail)) {
+    return '请求超时';
+  }
+  if (combined.includes('connection error') || error === 'MODEL_CONNECTION_ERROR') {
+    return '网络连接失败';
+  }
+  if (error === 'MODEL_AUTH_FAILED') {
+    return '接口鉴权失败或无权访问 (401/403)';
+  }
+  return detail || error || '请求异常';
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Per-config probe scheduler:
+ * - Different configIds run in parallel (independent rate-limit buckets).
+ * - Same configId runs serially with spacing to avoid 429 bursts.
+ * - Transient 429 auto-retries once with backoff and widens spacing for that configId.
+ * - Account-level quota exhaustion immediately trips a per-config circuit breaker so
+ *   remaining models on the same exhausted config short-circuit without wasted calls.
+ */
+export class PerConfigProbeScheduler {
+  private readonly lanes = new Map<string, Promise<void>>();
+  private readonly lastEndAt = new Map<string, number>();
+  private readonly spacingMs = new Map<string, number>();
+  private readonly exhaustedConfigs = new Map<string, string>();
+  private readonly anthropicMismatchConfigs = new Map<string, string>();
+  private readonly defaultSpacingMs: number;
+  private readonly retryBackoffMs: number;
+
+  constructor(options?: { defaultSpacingMs?: number; retryBackoffMs?: number }) {
+    this.defaultSpacingMs = options?.defaultSpacingMs ?? 250;
+    this.retryBackoffMs = options?.retryBackoffMs ?? 1200;
+  }
+
+  getExhaustedDetail(configId: string): string | undefined {
+    return this.exhaustedConfigs.get(configId);
+  }
+
+  getAllExhaustedDetails(): string[] {
+    return Array.from(new Set(this.exhaustedConfigs.values()));
+  }
+
+  hasAnthropicMismatch(configId: string): boolean {
+    return this.anthropicMismatchConfigs.has(configId);
+  }
+
+  async run(
+    configId: string,
+    fn: () => Promise<ModelTestResult>,
+    signal?: AbortSignal,
+    modelId?: string
+  ): Promise<ModelTestResult> {
+    const isClaudeModel = Boolean(modelId && /claude/i.test(modelId));
+    const priorExhausted = this.exhaustedConfigs.get(configId);
+    if (priorExhausted !== undefined) {
+      return {
+        ok: false,
+        error: 'MODEL_RATE_LIMITED',
+        detail: priorExhausted,
+      };
+    }
+    if (isClaudeModel) {
+      const mismatchDetail = this.anthropicMismatchConfigs.get(configId);
+      if (mismatchDetail !== undefined) {
+        return {
+          ok: false,
+          error: 'MODEL_BAD_REQUEST',
+          detail: mismatchDetail,
+        };
+      }
+    }
+
+    const prevLane = this.lanes.get(configId) ?? Promise.resolve();
+    let releaseLane!: () => void;
+    const nextLane = new Promise<void>((resolve) => {
+      releaseLane = resolve;
+    });
+    this.lanes.set(configId, prevLane.then(() => nextLane));
+
+    await prevLane;
+    try {
+      if (signal?.aborted) {
+        return { ok: false, error: 'ABORTED' };
+      }
+      const exhaustedNow = this.exhaustedConfigs.get(configId);
+      if (exhaustedNow !== undefined) {
+        return {
+          ok: false,
+          error: 'MODEL_RATE_LIMITED',
+          detail: exhaustedNow,
+        };
+      }
+      if (isClaudeModel) {
+        const mismatchNow = this.anthropicMismatchConfigs.get(configId);
+        if (mismatchNow !== undefined) {
+          return {
+            ok: false,
+            error: 'MODEL_BAD_REQUEST',
+            detail: mismatchNow,
+          };
+        }
+      }
+
+      const lastEnd = this.lastEndAt.get(configId);
+      const spacing = this.spacingMs.get(configId) ?? this.defaultSpacingMs;
+      if (lastEnd !== undefined) {
+        const waitMs = spacing - (Date.now() - lastEnd);
+        if (waitMs > 0) {
+          await sleepAbortable(waitMs, signal);
+          if (signal?.aborted) return { ok: false, error: 'ABORTED' };
+        }
+      }
+
+      let res = await fn();
+      this.lastEndAt.set(configId, Date.now());
+
+      if (!res.ok && isQuotaExhaustedError(res.error, res.detail)) {
+        this.exhaustedConfigs.set(configId, res.detail || res.error || 'Quota exhausted');
+        return res;
+      }
+      if (!res.ok && isClaudeModel && isAnthropicProtocolMismatchError(res.error, res.detail)) {
+        this.anthropicMismatchConfigs.set(
+          configId,
+          res.detail || 'Claude models require Anthropic Messages API (/messages)'
+        );
+        return res;
+      }
+
+      if (!res.ok && isTransientRateLimitError(res.error, res.detail) && !signal?.aborted) {
+        this.spacingMs.set(configId, Math.max(spacing * 2, 800));
+        await sleepAbortable(this.retryBackoffMs, signal);
+        if (signal?.aborted) return { ok: false, error: 'ABORTED' };
+        res = await fn();
+        this.lastEndAt.set(configId, Date.now());
+        if (!res.ok && isQuotaExhaustedError(res.error, res.detail)) {
+          this.exhaustedConfigs.set(configId, res.detail || res.error || 'Quota exhausted');
+        }
+      }
+
+      return res;
+    } finally {
+      releaseLane();
+    }
+  }
+}
+
 export function recordModelHealth(
   selectionKey: string,
   result: ModelTestResult,
@@ -99,7 +331,7 @@ export function recordModelHealth(
         checkedAt: Date.now(),
       };
   // Never poison persistent health cache with transient HTTP 429 rate-limit bursts.
-  if (!result.ok && result.error === 'MODEL_RATE_LIMITED') {
+  if (!result.ok && isTransientRateLimitError(result.error, result.detail)) {
     return entry;
   }
   const next = { ...loadMap(), [selectionKey]: entry };
@@ -168,6 +400,9 @@ export function formatHealthOptionTag(entry?: ModelHealthEntry): string {
     return sec ? ` · ✅${sec}` : ' · ✅正常';
   }
   if (entry.status === 'timeout') return ' · ⏱超时';
+  if (isNotInPlanError(entry.error, entry.detail)) return ' · 🚫无权限';
+  if (isAnthropicProtocolMismatchError(entry.error, entry.detail)) return ' · ⚠协议不匹配';
+  if (isQuotaExhaustedError(entry.error, entry.detail)) return ' · ⚠额度耗尽';
   return ' · ❌异常';
 }
 

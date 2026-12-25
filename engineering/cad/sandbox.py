@@ -275,25 +275,44 @@ def execute_cad_script_full(
     chip = ChipBuilder(channel_height_um=channel_height_um, fillet_radius_um=fillet_radius_um)
     result_box: dict[str, Any] = {}
     error_box: dict[str, BaseException] = {}
+    eff_timeout = max(0.5, float(timeout_s))
 
     def _run():
+        import sys as _sys
+        import time as _time
+
+        deadline = _time.monotonic() + eff_timeout
+        steps = 0
+
+        def _guard_trace(frame, event, arg):
+            nonlocal steps
+            if event == "line":
+                steps += 1
+                if steps & 255 == 0 and _time.monotonic() > deadline:
+                    raise TimeoutError(f"CAD script execution exceeded {timeout_s:.1f}s timeout")
+            return _guard_trace
+
         try:
-            exec(compiled, namespace, namespace)
-            build_fn = namespace.get("build")
-            target_chip = chip
-            if callable(build_fn):
-                build_fn(chip)
-            elif "chip" in namespace and isinstance(namespace["chip"], ChipBuilder):
-                target_chip = namespace["chip"]
-            else:
-                raise ValueError("CAD script must define `def build(chip: ChipBuilder):`")
+            _sys.settrace(_guard_trace)
+            try:
+                exec(compiled, namespace, namespace)
+                build_fn = namespace.get("build")
+                target_chip = chip
+                if callable(build_fn):
+                    build_fn(chip)
+                elif "chip" in namespace and isinstance(namespace["chip"], ChipBuilder):
+                    target_chip = namespace["chip"]
+                else:
+                    raise ValueError("CAD script must define `def build(chip: ChipBuilder):`")
+            finally:
+                _sys.settrace(None)
             result_box["output"] = target_chip.build_full()
         except BaseException as exc:
             error_box["exc"] = exc
 
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
-    worker.join(timeout=max(0.5, float(timeout_s)))
+    worker.join(timeout=eff_timeout + 0.25)
     if worker.is_alive():
         raise TimeoutError(f"CAD script execution exceeded {timeout_s:.1f}s timeout")
     if "exc" in error_box:

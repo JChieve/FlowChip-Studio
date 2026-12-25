@@ -23,7 +23,6 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend.storage import db, encode, now, root, uid
 from engineering.comsol.solver import (
     DEFAULT_TEMPLATE_VERSION,
     OPTIONAL_RESULT_FILES,
@@ -222,63 +221,16 @@ async def _call_http_mcp(
 
 
 def _solve_via_relay(job_id: str, directory: Path, template_version: str, timeout: int) -> dict[str, Any]:
-    inputs = _read_job_inputs(directory)
-    task_id = uid()
-    with db(write=True) as conn:
-        job_row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if job_row is not None and job_row["state"] == "cancelled":
-            raise RuntimeError("USER_CANCELLED")
-        conn.execute(
-            """INSERT INTO compute_tasks(id, job_id, status, template_version, payload, created_at)
-               VALUES(?, ?, 'queued', ?, ?, ?)""",
-            (task_id, job_id, template_version, encode(inputs), now()),
-        )
-    LOG.info("Queued relay compute task: task_id=%s job_id=%s template=%s", task_id, job_id, template_version)
+    from backend.compute_relay import solve_via_relay
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        with db() as conn:
-            row = conn.execute(
-                "SELECT status, result, error FROM compute_tasks WHERE id=?",
-                (task_id,),
-            ).fetchone()
-            job_row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if row is None:
-            LOG.error("Relay compute task disappeared: task_id=%s job_id=%s", task_id, job_id)
-            raise RuntimeError("Compute relay task disappeared")
-        if row["status"] == "cancelled" or (job_row is not None and job_row["state"] == "cancelled"):
-            with db(write=True) as conn:
-                conn.execute(
-                    "UPDATE compute_tasks SET status='cancelled', error='USER_CANCELLED', finished_at=? "
-                    "WHERE id=? AND status IN ('queued','running')",
-                    (now(), task_id),
-                )
-            LOG.info("Relay compute task cancelled: task_id=%s job_id=%s", task_id, job_id)
-            raise RuntimeError("USER_CANCELLED")
-        if row["status"] == "succeeded":
-            raw_result = json.loads(row["result"])
-            if isinstance(raw_result, dict) and isinstance(raw_result.get("result"), dict):
-                artifacts_b64 = raw_result.get("artifacts_b64") or {}
-                if isinstance(artifacts_b64, dict) and artifacts_b64:
-                    write_artifacts_b64(directory, artifacts_b64)
-                result = raw_result["result"]
-            else:
-                result = raw_result
-            LOG.info("Relay compute task succeeded: task_id=%s job_id=%s", task_id, job_id)
-            return validate_solver_result(result, template_version)
-        if row["status"] == "failed":
-            err_msg = row["error"] or "Remote COMSOL compute failed"
-            LOG.error("Relay compute task failed: task_id=%s job_id=%s error=%s", task_id, job_id, err_msg)
-            raise RuntimeError(err_msg)
-        time.sleep(1.0)
-
-    with db(write=True) as conn:
-        conn.execute(
-            "UPDATE compute_tasks SET status='failed', error='SOLVER_TIMEOUT', finished_at=? WHERE id=? AND status IN ('queued','running')",
-            (now(), task_id),
-        )
-    LOG.error("Relay compute task timed out after %ss: task_id=%s job_id=%s", timeout, task_id, job_id)
-    raise subprocess.TimeoutExpired(cmd="comsol_relay", timeout=timeout)
+    return solve_via_relay(
+        job_id,
+        directory,
+        template_version,
+        timeout,
+        inputs=_read_job_inputs(directory),
+        write_artifacts_fn=write_artifacts_b64,
+    )
 
 
 def _unwrap_exc(exc: BaseException) -> BaseException:

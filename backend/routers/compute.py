@@ -24,13 +24,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
+from backend.compute_relay import filter_online_nodes as _filter_online_nodes
 from backend.storage import db, encode, now, root
-from engineering.comsol.client import _filter_online_nodes, write_artifacts_b64
+from engineering.comsol.client import write_artifacts_b64
 from engineering.comsol.solver import REQUIRED_RESULT_FILES, validate_solver_result
 
 LOG = logging.getLogger("flowchip.compute_api")
-_SCHEMA_LOCK = threading.Lock()
-_SCHEMA_READY = False
 _SAFE_URL_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SAFE_WIN_PATH_RE = re.compile(r"^[A-Za-z]:\\(?:[A-Za-z0-9._-]+\\?)*$")
@@ -76,28 +75,8 @@ class CompleteTaskInput(BaseModel):
 
 
 def _ensure_compute_schema() -> None:
-    """Idempotently ensure multi-user compute token table and node owner column exist."""
-    global _SCHEMA_READY
-    if _SCHEMA_READY:
-        return
-    with _SCHEMA_LOCK:
-        if _SCHEMA_READY:
-            return
-        with db(write=True) as conn:
-            conn.execute(
-                """CREATE TABLE IF NOT EXISTS compute_tokens (
-                       owner TEXT PRIMARY KEY,
-                       token_hash TEXT UNIQUE NOT NULL,
-                       created_at TEXT NOT NULL
-                   )"""
-            )
-            cols = {
-                row["name"]
-                for row in conn.execute("PRAGMA table_info(compute_nodes)").fetchall()
-            }
-            if "owner" not in cols:
-                conn.execute("ALTER TABLE compute_nodes ADD COLUMN owner TEXT")
-        _SCHEMA_READY = True
+    """Schema for compute_tokens / compute_nodes is managed centrally by backend.storage.migrations."""
+    return None
 
 
 def _relay_exe_path() -> Path:

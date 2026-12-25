@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchModelHealth, testModelConfig } from '../api';
 import type { AgentModels, ModelConfigPublic } from '../types';
+import { parseModelSelection } from '../utils/modelSelection';
 import {
   getHealthIntervalMin,
   mergeModelHealthSnapshot,
+  PerConfigProbeScheduler,
   recordModelHealth,
   subscribeModelHealth,
 } from '../utils/modelHealth';
@@ -31,9 +33,7 @@ function collectActiveTargets(
   const targets: SweepTarget[] = [];
 
   const addTarget = (sel: string, vision: boolean) => {
-    const idx = sel.indexOf('::');
-    const configId = idx >= 0 ? sel.slice(0, idx) : sel;
-    const modelOverride = idx >= 0 ? sel.slice(idx + 2) : undefined;
+    const { configId, modelOverride } = parseModelSelection(sel);
     if (!configId || !validIds.has(configId)) return;
     const dedupeKey = `${sel}|${vision ? 'v' : 't'}`;
     if (seen.has(dedupeKey)) return;
@@ -88,26 +88,35 @@ export function useModelHealthMonitor({
     sweepingRef.current = true;
     setIsSweeping(true);
     try {
-      for (const target of targets) {
-        if (!force && isBusyRef.current) break;
-        try {
-          const res = await testModelConfig(target.configId, {
-            model: target.modelOverride,
-            vision: target.vision,
-            timeout: 12,
+      // Group active targets by configId: distinct configs sweep in parallel,
+      // while targets sharing one configId run serially with spacing & quota circuit-breaking.
+      const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 300, retryBackoffMs: 1200 });
+      await Promise.all(
+        targets.map(async (target) => {
+          if (!force && isBusyRef.current) return;
+          if (scheduler.getExhaustedDetail(target.configId) !== undefined) return;
+          const res = await scheduler.run(target.configId, async () => {
+            if (!force && isBusyRef.current) {
+              return { ok: false, error: 'ABORTED' };
+            }
+            try {
+              return await testModelConfig(target.configId, {
+                model: target.modelOverride,
+                vision: target.vision,
+                timeout: 12,
+              });
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
+              };
+            }
           });
-          recordModelHealth(target.selection, res, target.vision);
-        } catch (err) {
-          recordModelHealth(
-            target.selection,
-            {
-              ok: false,
-              error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
-            },
-            target.vision
-          );
-        }
-      }
+          if (res.ok || res.error !== 'ABORTED') {
+            recordModelHealth(target.selection, res, target.vision);
+          }
+        })
+      );
       setLastSweepAt(Date.now());
     } finally {
       sweepingRef.current = false;

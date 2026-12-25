@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -40,6 +40,18 @@ import type {
   ModelTestResult,
 } from '../../types';
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
+import {
+  formatHealthOptionTag,
+  formatProbeFailureReason,
+  formatQuotaExhaustedHint,
+  getModelHealthSnapshot,
+  isAnthropicProtocolMismatchError,
+  isNotInPlanError,
+  PerConfigProbeScheduler,
+  recordModelHealth,
+  subscribeModelHealth,
+  type ModelHealthMap,
+} from '../../utils/modelHealth';
 import { AgentRoleModelSection } from '../AgentRoleModelSection';
 import { PrinciplesSection } from '../PrinciplesSection';
 import { StorageCacheSection } from '../StorageCacheSection';
@@ -147,6 +159,20 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [draftModels, setDraftModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [healthMap, setHealthMap] = useState<ModelHealthMap>(() => getModelHealthSnapshot());
+  const [batchProbing, setBatchProbing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState('');
+  const [batchSummary, setBatchSummary] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pruning, setPruning] = useState(false);
+  const batchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeModelHealth(() => setHealthMap(getModelHealthSnapshot()));
+    return () => {
+      unsub();
+      batchAbortRef.current?.abort();
+    };
+  }, []);
 
   const [serverInput, setServerInput] = useState(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
   const [tokenInput, setTokenInput] = useState(authToken);
@@ -355,6 +381,106 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       onToast(`已删除「${cfg.name}」`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '删除失败');
+    }
+  };
+
+  const handleCancelBatchProbe = () => {
+    batchAbortRef.current?.abort();
+    batchAbortRef.current = null;
+    setBatchProbing(false);
+    setBatchProgress('');
+    setBatchSummary({ ok: false, text: '已停止批量体检。' });
+  };
+
+  const handleBatchProbe = async () => {
+    if (!editingConfig || batchProbing) return;
+    const models = draftModels.length > 0 ? draftModels : editingConfig.available_models || [];
+    if (models.length === 0) return;
+    batchAbortRef.current?.abort();
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+    setBatchProbing(true);
+    setBatchSummary(null);
+    const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 250, retryBackoffMs: 1200 });
+    let done = 0;
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    try {
+      for (const mid of models) {
+        if (controller.signal.aborted) break;
+        if (scheduler.getExhaustedDetail(editingConfig.id) !== undefined) {
+          skipped += 1;
+          continue;
+        }
+        setBatchProgress(`正在体检 ${mid} (${done + 1}/${models.length} · 可用 ${passed})…`);
+        const selKey = `${editingConfig.id}::${mid}`;
+        const res = await scheduler.run(
+          editingConfig.id,
+          async () => {
+            try {
+              return await testModelConfig(editingConfig.id, {
+                model: mid,
+                vision: false,
+                timeout: 12,
+                signal: controller.signal,
+              });
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
+              };
+            }
+          },
+          controller.signal,
+          mid
+        );
+        if (controller.signal.aborted) break;
+        recordModelHealth(selKey, res, false);
+        done += 1;
+        if (res.ok) passed += 1;
+        else failed += 1;
+      }
+      if (!controller.signal.aborted) {
+        const exhausted = scheduler.getExhaustedDetail(editingConfig.id);
+        const parts = [`体检完成：已测 ${done}/${models.length} 项，${passed} 个可用，${failed} 个不可用`];
+        if (skipped > 0) parts.push(`已熔断跳过剩余 ${skipped} 项`);
+        if (exhausted) parts.push(formatQuotaExhaustedHint(exhausted));
+        else if (scheduler.hasAnthropicMismatch(editingConfig.id)) {
+          parts.push('已自动跳过同接口不兼容 OpenAI 协议的 Claude 模型');
+        }
+        setBatchSummary({ ok: passed > 0 && !exhausted, text: parts.join('。') });
+      }
+    } finally {
+      if (batchAbortRef.current === controller) batchAbortRef.current = null;
+      setBatchProbing(false);
+      setBatchProgress('');
+    }
+  };
+
+  const handlePruneUnusable = async (unusableIds: string[]) => {
+    if (!editingConfig || unusableIds.length === 0 || pruning) return;
+    const dropSet = new Set(unusableIds);
+    const currentList = draftModels.length > 0 ? draftModels : editingConfig.available_models || [];
+    const kept = currentList.filter((m) => !dropSet.has(m));
+    setPruning(true);
+    try {
+      await updateModelConfig(editingConfig.id, {
+        name: editingConfig.name,
+        provider: editingConfig.provider,
+        model: editingConfig.model && dropSet.has(editingConfig.model) ? '' : editingConfig.model,
+        base_url: editingConfig.base_url || '',
+        max_tokens: editingConfig.max_tokens || 8192,
+        available_models: kept,
+      });
+      setDraftModels(kept);
+      if (model && dropSet.has(model)) setModel('');
+      await onRefreshModels();
+      onToast(`已从列表剔除 ${unusableIds.length} 个无权限/协议不匹配模型`);
+    } catch (err) {
+      onToast(err instanceof ApiError ? err.detail : '清理不可用模型失败');
+    } finally {
+      setPruning(false);
     }
   };
 
@@ -740,15 +866,40 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <span className="text-[11px] text-[var(--text-2)]">
                       可用模型（聚合网关拉取后可留空，私有单模型接口可手填）
                     </span>
-                    <button
-                      type="button"
-                      disabled={discovering}
-                      onClick={() => void handleDiscover()}
-                      className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${discovering ? 'fc-spin' : ''}`} />
-                      <span>{discovering ? '拉取中…' : '拉取可用模型'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {editingConfig &&
+                        (draftModels.length > 0 ? draftModels : editingConfig.available_models || []).length > 0 &&
+                        (batchProbing ? (
+                          <button
+                            type="button"
+                            onClick={handleCancelBatchProbe}
+                            className="fc-btn fc-btn-danger h-6 px-2 text-[11px]"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>停止体检</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={discovering}
+                            onClick={() => void handleBatchProbe()}
+                            title="按防限流策略批量测试该接口已拉取的全部模型（额度耗尽自动熔断、Claude 协议不匹配自动跳过）"
+                            className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>批量体检</span>
+                          </button>
+                        ))}
+                      <button
+                        type="button"
+                        disabled={discovering || batchProbing}
+                        onClick={() => void handleDiscover()}
+                        className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${discovering ? 'fc-spin' : ''}`} />
+                        <span>{discovering ? '拉取中…' : '拉取可用模型'}</span>
+                      </button>
+                    </div>
                   </div>
                   <input
                     type="text"
@@ -761,23 +912,75 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     const modelsToShow =
                       draftModels.length > 0 ? draftModels : editingConfig?.available_models || [];
                     if (modelsToShow.length === 0) return null;
+                    const unusableIds = editingConfig
+                      ? modelsToShow.filter((mid) => {
+                          const h = healthMap[`${editingConfig.id}::${mid}`];
+                          return (
+                            h &&
+                            h.status === 'error' &&
+                            (isNotInPlanError(h.error, h.detail) ||
+                              isAnthropicProtocolMismatchError(h.error, h.detail))
+                          );
+                        })
+                      : [];
                     return (
-                      <div className="fc-scroll mt-1 flex max-h-[96px] flex-wrap gap-1">
-                        {modelsToShow.slice(0, 60).map((mid) => (
-                          <button
-                            key={mid}
-                            type="button"
-                            onClick={() => setModel(mid)}
-                            className={`mono cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] ${
-                              model === mid
-                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                                : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
-                            }`}
+                      <>
+                        <div className="fc-scroll mt-1 flex max-h-[112px] flex-wrap gap-1">
+                          {modelsToShow.slice(0, 80).map((mid) => {
+                            const h = editingConfig ? healthMap[`${editingConfig.id}::${mid}`] : undefined;
+                            const tag = formatHealthOptionTag(h);
+                            return (
+                              <button
+                                key={mid}
+                                type="button"
+                                onClick={() => setModel(mid)}
+                                title={
+                                  h && h.status !== 'ok'
+                                    ? formatProbeFailureReason(h.error, h.detail)
+                                    : mid
+                                }
+                                className={`mono cursor-pointer rounded border px-1.5 py-0.5 text-[10.5px] ${
+                                  model === mid
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                                    : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-2)] hover:text-[var(--text)]'
+                                }`}
+                              >
+                                {mid}
+                                {tag}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {batchProgress && (
+                          <div className="mt-1 text-[11px] text-[var(--accent-text)]">
+                            {batchProgress}
+                          </div>
+                        )}
+                        {batchSummary && (
+                          <div
+                            className="mt-1 rounded-md border px-2 py-1 text-[11px]"
+                            style={{
+                              borderColor: batchSummary.ok ? 'var(--success)' : 'var(--warning, #d97706)',
+                              background: batchSummary.ok ? 'var(--success-soft)' : 'rgba(217, 119, 6, 0.1)',
+                            }}
                           >
-                            {mid}
-                          </button>
-                        ))}
-                      </div>
+                            {batchSummary.text}
+                          </div>
+                        )}
+                        {unusableIds.length > 0 && !batchProbing && (
+                          <div className="mt-1 flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-2)]">
+                            <span>检测到 {unusableIds.length} 个无套餐权限或协议不匹配的模型</span>
+                            <button
+                              type="button"
+                              disabled={pruning}
+                              onClick={() => void handlePruneUnusable(unusableIds)}
+                              className="fc-btn fc-btn-danger h-5 px-2 text-[10.5px]"
+                            >
+                              {pruning ? '清理中…' : '一键剔除不可用'}
+                            </button>
+                          </div>
+                        )}
+                      </>
                     );
                   })()}
                 </div>
@@ -811,7 +1014,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   >
                     {testResult.ok
                       ? `连通测试通过 (${testResult.model} · ${testResult.latency_ms}ms)`
-                      : `测试失败：${testResult.error}${testResult.detail ? ` — ${testResult.detail}` : ''}`}
+                      : `测试失败：${formatProbeFailureReason(testResult.error, testResult.detail)}`}
                   </div>
                 )}
 

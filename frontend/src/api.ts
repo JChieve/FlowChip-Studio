@@ -246,44 +246,6 @@ export async function checkHealth(): Promise<HealthCheckResponse> {
   return probeHealthUrl(getApiBase());
 }
 
-export async function fetchAuthMode(): Promise<AuthModeResponse> {
-  const res = await transport(`${getApiBase()}/api/auth/mode`);
-  if (!res.ok) throw new ApiError(res.status, 'Auth mode check failed');
-  return res.json();
-}
-
-export async function loginWithCode(code: string): Promise<LoginCodeResponse> {
-  const res = await transport(`${getApiBase()}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: code.trim() }),
-  });
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const errBody = await res.json();
-      if (typeof errBody?.detail === 'string') {
-        detail = errBody.detail;
-      } else if (Array.isArray(errBody?.detail)) {
-        const msgs = errBody.detail
-          .map((item: { msg?: string; loc?: unknown[] }) => {
-            const loc = Array.isArray(item?.loc) ? item.loc.slice(1).join('.') : '';
-            const msg = typeof item?.msg === 'string' ? item.msg : '';
-            return loc && msg ? `${loc}: ${msg}` : msg || loc;
-          })
-          .filter(Boolean);
-        detail = msgs.length > 0 ? msgs.slice(0, 2).join('；') : `参数校验失败 (${res.status})`;
-      } else {
-        detail = JSON.stringify(errBody?.detail || errBody).slice(0, 220);
-      }
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, detail);
-  }
-  return (await res.json()) as LoginCodeResponse;
-}
-
 export async function logoutSession(): Promise<void> {
   const token = getAuthToken();
   if (!token) return;
@@ -1018,78 +980,6 @@ export async function discoverModelsDraft(payload: {
     method: 'POST',
     body: payload,
   });
-}
-
-/* ---------- Personal COMSOL Compute Relay ---------- */
-
-export async function fetchMyComputeNodes(): Promise<MyComputeNodesResponse> {
-  return requestJson<MyComputeNodesResponse>('/api/compute/my-nodes');
-}
-
-export async function rotateComputeToken(): Promise<ComputeTokenResponse> {
-  return requestJson<ComputeTokenResponse>('/api/compute/token', {
-    method: 'POST',
-  });
-}
-
-export async function revokeComputeToken(): Promise<{ revoked: boolean }> {
-  return requestJson<{ revoked: boolean }>('/api/compute/token', {
-    method: 'DELETE',
-  });
-}
-
-export async function downloadComputeClientBundle(payload: {
-  server_url?: string;
-  token?: string | null;
-  work_dir?: string;
-} = {}): Promise<{ blob: Blob; filename: string; tokenRotated: boolean }> {
-  const res = await transport(`${getApiBase()}/api/compute/client-bundle`, {
-    method: 'POST',
-    headers: buildHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    let detail = `无法下载客户端 (${res.status})`;
-    try {
-      const errBody = await res.json();
-      if (typeof errBody?.detail === 'string' && errBody.detail) {
-        detail = errBody.detail;
-      }
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, detail);
-  }
-  const blob = await res.blob();
-  const tokenRotated = res.headers.get('X-FlowChip-Token-Rotated') === '1';
-  return { blob, filename: 'FlowChip-COMSOL-Client.zip', tokenRotated };
-}
-
-/* ---------- Local Agent PyInstaller Packaging ---------- */
-
-export interface LocalExeBuildStatus {
-  supported: boolean;
-  state: 'idle' | 'running' | 'succeeded' | 'failed';
-  exe_exists: boolean;
-  exe_path: string;
-  exe_size_mb: number | null;
-  log_tail: string;
-  error: string | null;
-}
-
-export async function fetchLocalExeBuildStatus(): Promise<LocalExeBuildStatus> {
-  return requestJson<LocalExeBuildStatus>('/api/local/build-exe/status');
-}
-
-export async function startLocalExeBuild(skipFrontend = false): Promise<LocalExeBuildStatus> {
-  const qs = skipFrontend ? '?skip_frontend=true' : '';
-  return requestJson<LocalExeBuildStatus>(`/api/local/build-exe${qs}`, {
-    method: 'POST',
-  });
-}
-
-export function getLocalExeDownloadUrl(): string {
-  return `${getApiBase()}/api/local/build-exe/download`;
 }
 
 export async function fetchDashboardSummary(

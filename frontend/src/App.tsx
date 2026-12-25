@@ -56,7 +56,9 @@ import {
   subscribeRunEvents,
 } from './api';
 import { useAgentBoard } from './hooks/useAgentBoard';
+import { useDesktopLayout } from './hooks/useDesktopLayout';
 import { useModelHealthMonitor } from './hooks/useModelHealthMonitor';
+import { parseModelSelection } from './utils/modelSelection';
 import { computeAuthScope, findInvalidAgentModelRoles } from './utils/agentBoardState';
 import {
   buildDefaultSimulation,
@@ -118,51 +120,35 @@ async function saveBlobToDisk(blob: Blob, filename: string): Promise<SaveBlobRes
 }
 
 export const App: React.FC = () => {
-  // Theme & desktop chrome
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'
-  );
-  const [activeNav, setActiveNav] = useState<DesktopNav>('workbench');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [viewportOpen, setViewportOpen] = useState(true);
-  const [viewportPct, setViewportPct] = useState(48);
-  const [resizing, setResizing] = useState(false);
-  const [viewportTab, setViewportTab] = useState<ViewportTab>('preview');
-  const [commandOpen, setCommandOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<DesktopSettingsTab>('providers');
-  const [toast, setToast] = useState<string | null>(null);
+  // Theme & desktop chrome (extracted to useDesktopLayout)
+  const {
+    theme,
+    setTheme,
+    activeNav,
+    setActiveNav,
+    sidebarOpen,
+    setSidebarOpen,
+    viewportOpen,
+    setViewportOpen,
+    viewportPct,
+    setViewportPct,
+    resizing,
+    setResizing,
+    viewportTab,
+    setViewportTab,
+    commandOpen,
+    setCommandOpen,
+    settingsOpen,
+    setSettingsOpen,
+    settingsTab,
+    setSettingsTab,
+    toast,
+    showToast,
+    workbenchRef,
+    resizeCleanupRef,
+  } = useDesktopLayout();
   const [exportingDxf, setExportingDxf] = useState(false);
-
-  const workbenchRef = useRef<HTMLDivElement | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const initialApiPromptShownRef = useRef(false);
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem(THEME_KEY, theme);
-  }, [theme]);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      resizeCleanupRef.current?.();
-    };
-  }, []);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
-  }, []);
 
   // Backend & capabilities
   const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
@@ -213,8 +199,7 @@ export const App: React.FC = () => {
   // Clear deleted selectedModelConfigId so composer select never drifts from state
   useEffect(() => {
     if (!modelConfigsLoaded || !selectedModelConfigId) return;
-    const sep = selectedModelConfigId.indexOf('::');
-    const cfgId = sep >= 0 ? selectedModelConfigId.slice(0, sep) : selectedModelConfigId;
+    const { configId: cfgId } = parseModelSelection(selectedModelConfigId);
     if (!modelConfigs.some((c) => c.id === cfgId)) {
       setSelectedModelConfigId(null);
     }

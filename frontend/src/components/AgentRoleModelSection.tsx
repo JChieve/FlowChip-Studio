@@ -5,36 +5,20 @@ import type { AgentModels, AgentRole, ModelConfigPublic, ModelTestResult } from 
 import { AGENT_ROLE_META, AGENT_ROLE_ORDER } from '../utils/agentBoardState';
 import {
   formatHealthOptionTag,
+  formatProbeFailureReason,
+  formatQuotaExhaustedHint,
   formatRelativeTime,
   getHealthIntervalMin,
   getModelHealthSnapshot,
   isTimeoutError,
+  PerConfigProbeScheduler,
   recordModelHealth,
   setHealthIntervalMin,
   subscribeModelHealth,
   type ModelHealthMap,
 } from '../utils/modelHealth';
 
-type ModelProfile = {
-  isFast: boolean;
-  isStrong: boolean;
-  isHeavyThinking: boolean;
-  isVision: boolean;
-  badge: string;
-};
-
-function classifyModel(modelId: string): ModelProfile {
-  const m = (modelId || '').trim().toLowerCase();
-  const isFast = /(flash|mini|haiku|lite|air|turbo|nano|small|deepseek-chat|qwen-turbo|qwen-plus|glm-4-air|glm-4-flash)/.test(m);
-  const isHeavyThinking = /(reasoner|(^|[-_/])r1($|[-_/])|(^|[-_/])o[134]($|[-_/])|thinking|qwq)/.test(m);
-  const isStrong = !isFast && (isHeavyThinking || /(opus|sonnet|gpt-5|gpt-4\.1|gpt-4o|gemini-2\.5-pro|gemini-3|glm-5|deepseek-v3|deepseek-v4|qwen-max|qwen3-coder)/.test(m));
-  const isVision = /(vl|vision|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|sonnet|opus|haiku|glm-4v|glm-4\.5v|glm-5)/.test(m);
-  const tags: string[] = [];
-  if (isFast) tags.push('⚡快速');
-  else if (isStrong) tags.push('🧠深度');
-  if (isVision) tags.push('👁视觉');
-  return { isFast, isStrong, isHeavyThinking, isVision, badge: tags.length > 0 ? ` [${tags.join(' ')}]` : '' };
-}
+import { classifyModel, parseModelSelection, type ModelProfile } from '../utils/modelSelection';
 
 export interface AgentRoleModelSectionProps {
   agentRoles: AgentRole[];
@@ -84,8 +68,8 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
   if (orderedRoles.length === 0) return null;
   const validConfigIds = new Set(modelConfigs.map((c) => c.id));
-  const extractConfigId = (sel: string) => (sel.includes('::') ? sel.slice(0, sel.indexOf('::')) : sel);
-  const extractModelOverride = (sel: string) => (sel.includes('::') ? sel.slice(sel.indexOf('::') + 2) : undefined);
+  const extractConfigId = (sel: string) => parseModelSelection(sel).configId;
+  const extractModelOverride = (sel: string) => parseModelSelection(sel).modelOverride;
 
   const handleTestRole = async (role: AgentRole, selectedVal: string) => {
     const cid = extractConfigId(selectedVal);
@@ -292,50 +276,47 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         ])
       : [];
 
+    const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 250, retryBackoffMs: 1200 });
     const probeCache = new Map<string, Promise<ModelTestResult>>();
     const skippedKeys = new Set<string>();
+    const failureReasons = new Set<string>();
     let testedCount = 0;
 
     const probeCandidate = (c: Candidate, vision: boolean): Promise<ModelTestResult> => {
       const key = `${c.value}|${vision ? 'v' : 't'}`;
       const existing = probeCache.get(key);
       if (existing) return existing;
-      const p = (async (): Promise<ModelTestResult> => {
-        testedCount += 1;
-        setSmartProgress(`正在实测 ${c.modelId}${vision ? '（视觉）' : ''}（已测 ${testedCount} 项）…`);
-        try {
-          const res = await testModelConfig(c.configId, {
-            model: c.modelOverride,
-            vision,
-            timeout: 12,
-            signal: controller.signal,
-          });
-          recordModelHealth(c.value, res, vision);
-          return res;
-        } catch (err) {
-          const failRes: ModelTestResult = {
-            ok: false,
-            error: err instanceof Error ? err.message : '请求失败或超时',
-          };
-          if (!controller.signal.aborted) {
-            recordModelHealth(c.value, failRes, vision);
+      const p = scheduler.run(
+        c.configId,
+        async (): Promise<ModelTestResult> => {
+          testedCount += 1;
+          setSmartProgress(`正在实测 ${c.modelId}${vision ? '（视觉）' : ''}（已测 ${testedCount} 项）…`);
+          try {
+            const res = await testModelConfig(c.configId, {
+              model: c.modelOverride,
+              vision,
+              timeout: 12,
+              signal: controller.signal,
+            });
+            recordModelHealth(c.value, res, vision);
+            return res;
+          } catch (err) {
+            const failRes: ModelTestResult = {
+              ok: false,
+              error: err instanceof Error ? err.message : '请求失败或超时',
+            };
+            if (!controller.signal.aborted) {
+              recordModelHealth(c.value, failRes, vision);
+            }
+            return failRes;
           }
-          return failRes;
-        }
-      })();
+        },
+        controller.signal,
+        c.modelId
+      );
       probeCache.set(key, p);
       return p;
     };
-
-    const sleepBrief = (ms: number) =>
-      new Promise<void>((resolve) => {
-        if (controller.signal.aborted) return resolve();
-        const t = window.setTimeout(resolve, ms);
-        controller.signal.addEventListener('abort', () => {
-          window.clearTimeout(t);
-          resolve();
-        }, { once: true });
-      });
 
     const pickBestPassing = async (
       queue: Candidate[],
@@ -348,13 +329,20 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
       for (let idx = 0; idx < queue.length; idx++) {
         if (controller.signal.aborted) return null;
-        if (testedCount > 0) await sleepBrief(250);
-        if (controller.signal.aborted) return null;
         const c = queue[idx];
+        // Short-circuit immediately if this config already hit an account-level quota limit.
+        const exhaustedDetail = scheduler.getExhaustedDetail(c.configId);
+        if (exhaustedDetail !== undefined) {
+          skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+          continue;
+        }
         const res = await probeCandidate(c, vision);
         if (controller.signal.aborted) return null;
         if (!res.ok) {
           skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+          if (res.error !== 'ABORTED') {
+            failureReasons.add(formatProbeFailureReason(res.error, res.detail));
+          }
           continue;
         }
         const lat = typeof res.latency_ms === 'number' ? res.latency_ms : 5000;
@@ -375,10 +363,13 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     };
 
     try {
-      // Probe categories sequentially (with brief spacing) so we never trigger gateway 429 concurrency rate limits.
-      const fastWin = await pickBestPassing(fastQueue, false, false);
-      const strongWin = await pickBestPassing(strongQueue, false, true);
-      const visionWin = await pickBestPassing(visionQueue, true, true);
+      // Probe categories in parallel across distinct configs; PerConfigProbeScheduler automatically
+      // serializes requests sharing the same configId (with spacing + 429 retry + quota circuit breaker).
+      const [fastWin, strongWin, visionWin] = await Promise.all([
+        pickBestPassing(fastQueue, false, false),
+        pickBestPassing(strongQueue, false, true),
+        pickBestPassing(visionQueue, true, true),
+      ]);
 
       if (controller.signal.aborted) return;
 
@@ -427,10 +418,17 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       }
 
       const parts: string[] = [];
+      const exhaustedDetails = scheduler.getAllExhaustedDetails();
       if (assigned.length > 0) parts.push(`已实测并分配：${assigned.join('；')}`);
       if (aiReason) parts.push(`推荐说明：${aiReason}`);
+      if (exhaustedDetails.length > 0) {
+        parts.push(formatQuotaExhaustedHint(exhaustedDetails[0]));
+      }
       if (missing.length > 0) parts.push(`${missing.join('、')}未找到通过测试的可用模型（已保持原设置）`);
-      if (skippedKeys.size > 0) parts.push(`已自动跳过 ${skippedKeys.size} 个超时或测试失败的候选`);
+      if (missing.length > 0 && exhaustedDetails.length === 0 && failureReasons.size > 0) {
+        parts.push(`失败原因：${Array.from(failureReasons).slice(0, 3).join('；')}`);
+      }
+      if (skippedKeys.size > 0) parts.push(`已跳过 ${skippedKeys.size} 个不可用或额度受限的候选`);
       setSmartSummary({
         ok: assigned.length > 0 && missing.length === 0,
         text: parts.join('。') || '没有可测试的候选模型。',
@@ -459,7 +457,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
             <button
               type="button"
               onClick={() => void handleSmartAssign()}
-              title="先实测候选模型连通性与视觉能力（15 秒超时），仅将测试通过的模型分配给对应角色"
+              title="按接口分组并行实测候选模型连通性与视觉能力（12 秒超时，同接口自动防限流）"
               className="fc-btn fc-btn-secondary h-6 px-2 text-[11.5px]"
             >
               <Sparkles className="h-3 w-3" />
@@ -716,8 +714,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                           : isVisionRole
                           ? '视觉测试未通过'
                           : '测试失败'}
-                        ：{res.error}
-                        {res.detail && ' — ' + res.detail}
+                        ：{formatProbeFailureReason(res.error, res.detail)}
                       </span>
                     </>
                   )}

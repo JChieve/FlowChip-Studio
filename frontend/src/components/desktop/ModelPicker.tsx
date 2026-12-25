@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Cpu, Settings2 } from 'lucide-react';
+import { parseModelSelection } from '../../utils/modelSelection';
 import type { ModelConfigPublic } from '../../types';
 
 export interface ModelPickerProps {
@@ -46,11 +47,11 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
     if (!value) {
       return defaultConfig ? defaultConfig.model : '未配置模型';
     }
-    const sep = value.indexOf('::');
-    if (sep >= 0) {
-      return value.slice(sep + 2) || defaultConfig?.model || '默认模型';
+    const { configId, modelOverride } = parseModelSelection(value);
+    if (modelOverride) {
+      return modelOverride;
     }
-    const cfg = modelConfigs.find((c) => c.id === value);
+    const cfg = modelConfigs.find((c) => c.id === configId);
     return cfg ? cfg.model : defaultConfig?.model || '默认模型';
   }, [value, defaultConfig, modelConfigs]);
 

@@ -39,10 +39,8 @@ def test_solver_threshold(monkeypatch):
     assert validate_solver_result(result, "v") is result
 
 
-@pytest.mark.parametrize("engine", ["pi", "legacy"])
 @pytest.mark.parametrize("alias", [False, True])
-def test_vision_handoff_preserves_workspace(client, monkeypatch, engine, alias):
-    monkeypatch.setenv("FLOWCHIP_SCHEDULER", engine)
+def test_vision_handoff_preserves_workspace(client, monkeypatch, alias):
     create(client)
     vision = create(client, provider="deepseek" if alias else "openai", model="gpt-4o", max_tokens=1024)
     selection = vision["id"] + ("::qwen-plus-gateway" if alias else "")

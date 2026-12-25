@@ -1,5 +1,12 @@
 import test from 'node:test';
 import { buildTrace, type TraceEvent } from '../src/utils/agentTrace';
+import {
+  formatProbeFailureReason,
+  formatQuotaExhaustedHint,
+  isQuotaExhaustedError,
+  isTransientRateLimitError,
+  PerConfigProbeScheduler,
+} from '../src/utils/modelHealth';
 import assert from 'node:assert/strict';
 import {
   ApiError,
@@ -1001,4 +1008,128 @@ test('deriveViewportBuffers shows CAD and simulation buffers during planning/eng
   });
   assert.equal(failed.cad, null);
   assert.equal(failed.sim, null);
+});
+
+test('modelHealth distinguishes weekly quota exhaustion from transient 429 and formats hints', () => {
+  const quotaDetail =
+    "Error code: 429 - You've reached your weekly usage limit for your plan. Your limit resets at 2026-12-28T16:13:32.859Z.";
+  assert.equal(isQuotaExhaustedError('MODEL_RATE_LIMITED', quotaDetail), true);
+  assert.equal(isTransientRateLimitError('MODEL_RATE_LIMITED', quotaDetail), false);
+
+  assert.equal(isQuotaExhaustedError('MODEL_RATE_LIMITED', 'Error code: 429 - Too many requests'), false);
+  assert.equal(isTransientRateLimitError('MODEL_RATE_LIMITED', 'Error code: 429 - Too many requests'), true);
+
+  const hint = formatQuotaExhaustedHint(quotaDetail);
+  assert.ok(hint.includes('当前接口套餐额度已用尽') && hint.includes('重置'));
+  assert.ok(
+    formatProbeFailureReason(
+      'MODEL_BAD_REQUEST',
+      'Model "claude-sonnet-5-6" must be called via /provider/v1/messages (Anthropic Messages shape).'
+    ).includes('Anthropic')
+  );
+  assert.ok(formatProbeFailureReason('MODEL_AUTH_FAILED', 'Error code: 403 - MODEL_NOT_IN_PLAN').includes('套餐权限'));
+});
+
+test('PerConfigProbeScheduler parallelizes across configs, serializes same config, retries transient 429, and trips quota breaker', async () => {
+  const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 0, retryBackoffMs: 10 });
+  let activeA = 0;
+  let maxActiveA = 0;
+  let activeTotal = 0;
+  let maxActiveTotal = 0;
+
+  const makeJob = (cfg: string, delayMs: number) =>
+    scheduler.run(cfg, async () => {
+      activeTotal += 1;
+      maxActiveTotal = Math.max(maxActiveTotal, activeTotal);
+      if (cfg === 'cfgA') {
+        activeA += 1;
+        maxActiveA = Math.max(maxActiveA, activeA);
+      }
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (cfg === 'cfgA') activeA -= 1;
+      activeTotal -= 1;
+      return { ok: true, model: 'm', tool_calling: true, latency_ms: delayMs };
+    });
+
+  await Promise.all([makeJob('cfgA', 25), makeJob('cfgA', 25), makeJob('cfgB', 25)]);
+  assert.equal(maxActiveA, 1);
+  assert.equal(maxActiveTotal, 2);
+
+  // Transient 429 auto-retries once
+  let calls = 0;
+  const retryRes = await scheduler.run('cfgRetry', async () => {
+    calls += 1;
+    if (calls === 1) {
+      return { ok: false, error: 'MODEL_RATE_LIMITED', detail: 'Too many requests' };
+    }
+    return { ok: true, model: 'fast', tool_calling: true, latency_ms: 100 };
+  });
+  assert.equal(retryRes.ok, true);
+  assert.equal(calls, 2);
+
+  // Hard quota exhaustion trips per-config breaker immediately
+  let callsExhausted1 = 0;
+  let callsExhausted2 = 0;
+  const [r1, r2] = await Promise.all([
+    scheduler.run('cfgQuota', async () => {
+      callsExhausted1 += 1;
+      return {
+        ok: false,
+        error: 'MODEL_RATE_LIMITED',
+        detail: "Error code: 429 - You've reached your weekly usage limit for your plan.",
+      };
+    }),
+    scheduler.run('cfgQuota', async () => {
+      callsExhausted2 += 1;
+      return { ok: true, model: 'm2', tool_calling: true, latency_ms: 50 };
+    }),
+  ]);
+  assert.equal(r1.ok, false);
+  assert.equal(r2.ok, false);
+  assert.equal(callsExhausted1, 1);
+  assert.equal(callsExhausted2, 0);
+  assert.ok((scheduler.getExhaustedDetail('cfgQuota') || '').includes('weekly usage limit'));
+
+  // Claude Anthropic protocol mismatch short-circuits remaining claude-* models on the same configId
+  let claudeCalls = 0;
+  let gptCalls = 0;
+  const [c1, c2, g1] = await Promise.all([
+    scheduler.run(
+      'cfgOpenAI',
+      async () => {
+        claudeCalls += 1;
+        return {
+          ok: false,
+          error: 'MODEL_BAD_REQUEST',
+          detail: 'Model "claude-sonnet-5-6" must be called via /provider/v1/messages (Anthropic Messages shape).',
+        };
+      },
+      undefined,
+      'claude-sonnet-5-6'
+    ),
+    scheduler.run(
+      'cfgOpenAI',
+      async () => {
+        claudeCalls += 1;
+        return { ok: true, model: 'claude-opus-5', tool_calling: true, latency_ms: 80 };
+      },
+      undefined,
+      'claude-opus-5'
+    ),
+    scheduler.run(
+      'cfgOpenAI',
+      async () => {
+        gptCalls += 1;
+        return { ok: true, model: 'gpt-4o-mini', tool_calling: true, latency_ms: 80 };
+      },
+      undefined,
+      'gpt-4o-mini'
+    ),
+  ]);
+  assert.equal(c1.ok, false);
+  assert.equal(c2.ok, false);
+  assert.equal(g1.ok, true);
+  assert.equal(claudeCalls, 1);
+  assert.equal(gptCalls, 1);
+  assert.equal(scheduler.hasAnthropicMismatch('cfgOpenAI'), true);
 });

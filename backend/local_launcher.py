@@ -174,8 +174,8 @@ def main() -> int:
         for proc in workers:
             if proc.poll() is None:
                 try:
-                    from engineering.comsol.solver import _terminate_process_tree
-                    _terminate_process_tree(proc)
+                    from engineering.process_utils import terminate_process_tree
+                    terminate_process_tree(proc)
                 except Exception:
                     pass
         deadline = time.time() + 4.0

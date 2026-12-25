@@ -16,6 +16,20 @@ const DEFAULT_PORT = resolvePort(process.env.FLOWCHIP_PORT);
 const BACKEND_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 const DEV_URL = app.isPackaged ? '' : (process.env.ELECTRON_DEV_URL || '').trim();
 const smoke = process.argv.includes('--desktop-smoke');
+if (!smoke) {
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', () => {
+      const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      if (win) {
+        if (win.isMinimized()) win.restore();
+        win.focus();
+      }
+    });
+  }
+}
 if (smoke) {
   const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'flowchip-smoke-'));
   app.setPath('userData', dir);
@@ -66,9 +80,15 @@ function staticAssets() {
   });
 }
 
-ipcMain.handle('fc:local', (event, frame) => {
-  if (!IPC || !pipe) throw Error('Unauthorized desktop request');
+ipcMain.handle('fc:local', async (event, frame) => {
+  if (!IPC) throw Error('Unauthorized desktop request');
   assertTrustedIpc(event);
+  if (!pipe || (typeof pipe.isClosed === 'function' && pipe.isClosed())) {
+    const recovered = await ensureLocalBackend();
+    if (!recovered || !pipe) {
+      throw Error('Service unavailable');
+    }
+  }
   return pipe.request(frame);
 });
 
@@ -834,7 +854,10 @@ function saveDataDirPref(nextDir) {
   fs.writeFileSync(prefsPath, JSON.stringify(current, null, 2), 'utf8');
 }
 
-ipcMain.handle('fc:get-data-dir', () => resolveDataDir());
+ipcMain.handle('fc:get-data-dir', (event) => {
+  assertTrustedIpc(event);
+  return resolveDataDir();
+});
 
 ipcMain.handle('fc:open-data-dir', async (event) => {
   assertTrustedIpc(event);
@@ -884,8 +907,10 @@ ipcMain.handle('fc:choose-data-dir', async (event) => {
       if (fs.existsSync(src) && !fs.existsSync(dst)) {
         try {
           fs.copyFileSync(src, dst);
-        } catch {
-          // ignore non-fatal copy error
+        } catch (copyErr) {
+          if (fname === 'flowchip.sqlite3' || fname === 'llm.key') {
+            throw Error(`迁移关键文件 ${fname} 失败: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`);
+          }
         }
       }
     }

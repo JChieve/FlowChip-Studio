@@ -7,9 +7,7 @@ from test_flow import client, project, send, approve, DESIGN, SIMULATION
 from test_models import create
 
 
-@pytest.mark.parametrize("engine", ["legacy", "pi"])
-def test_round_and_job_trace(client, monkeypatch, engine):
-    monkeypatch.setenv("FLOWCHIP_SCHEDULER", engine)
+def test_round_and_job_trace(client, monkeypatch):
     create(client)
     def model(model, messages, stage):
         if stage == "analysis":
@@ -37,8 +35,7 @@ def test_round_and_job_trace(client, monkeypatch, engine):
     rid = send(client, f"/api/projects/{project(client)}/agent-runs", {"message": "T"})["id"]
     assert worker.tick()
     path = f"/api/runs/{rid}"
-    monkeypatch.setenv("FLOWCHIP_SCHEDULER", "legacy" if engine == "pi" else "pi")
-    assert worker.pi_runtime.scheduler(rid) == engine
+    assert worker.pi_runtime.scheduler(rid) == "pi"
     approve(client, client.get(path).json())
     assert worker.tick()
     with db() as conn:

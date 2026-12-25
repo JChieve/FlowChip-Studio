@@ -58,6 +58,10 @@ jobs:
       - name: Test backend with Pi
         run: python -m pytest tests -q
 
+      - name: Test Electron IPC bridge
+        working-directory: frontend
+        run: npm run test:ipc
+
       - name: Build FlowChipStudio.exe with PyInstaller
         run: |
           pyinstaller --noconfirm --clean FlowChipStudio.spec
