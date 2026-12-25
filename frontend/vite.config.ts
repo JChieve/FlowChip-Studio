@@ -1,6 +1,11 @@
+import fs from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+
+const pkgVersion: string = JSON.parse(
+  fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')
+).version || '2.0.0';
 
 const PROD_CSP = [
   "default-src 'self'",
@@ -30,6 +35,9 @@ function injectProductionCsp(): Plugin {
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(pkgVersion),
+  },
   plugins: [react(), tailwindcss(), injectProductionCsp()],
   resolve: {
     preserveSymlinks: true,

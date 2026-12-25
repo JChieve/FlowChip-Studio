@@ -50,6 +50,17 @@ def model(s, f):
                 bound = bound.with_max_tokens(int(requested_max_tokens))
             except Exception:
                 pass
+        requested_effort = f.get("reasoning_effort")
+        if requested_effort and hasattr(bound, "with_reasoning_effort"):
+            try:
+                bound = bound.with_reasoning_effort(str(requested_effort))
+            except Exception:
+                pass
+        if f.get("disable_thinking") and hasattr(bound, "with_disable_thinking"):
+            try:
+                bound = bound.with_disable_thinking(True)
+            except Exception:
+                pass
         if f["force"] and s.tools and hasattr(bound, "bind_tools"):
             try:
                 bound = bound.bind_tools(list(s.tools.values()), tool_choice="required")
@@ -59,7 +70,7 @@ def model(s, f):
             reply = s.team.budget.invoke(bound, s.provider)
         except Exception as exc:
             status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-            if (f["force"] or requested_max_tokens is not None) and status in (400, 422):
+            if (f["force"] or requested_max_tokens is not None or requested_effort or f.get("disable_thinking")) and status in (400, 422):
                 return {"unsupported": True}
             raise
     s.progress("running")
@@ -69,6 +80,8 @@ def model(s, f):
     s.pending = calls[0] if calls else None
     return dict(text=reply.text or "", calls=calls, invalid=bool(reply.invalid_tool_calls),
                 truncated=(meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"),
+                reasoning_runaway=bool(meta.get("reasoning_runaway")),
+                reasoning_effort_unsupported=bool(meta.get("reasoning_effort_unsupported")),
                 max_tokens=getattr(bound, "max_tokens", None),
                 usage=llm.extract_token_usage(reply))
 

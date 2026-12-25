@@ -50,18 +50,26 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         content:feedback.map((x:Frame)=>x.text).join("").slice(0,1500) || "请修正工具参数"});
       let force = false, truncations = 0;
       let boostedMaxTokens: number | undefined;
+      let reasoningEffort: string | undefined;
+      let disableThinking = false;
       const partialChunks: string[] = [];
       for (;;) {
         if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
         const request: Frame = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
         if (boostedMaxTokens !== undefined) request.max_tokens = boostedMaxTokens;
         else if (["review","audit"].includes(role)) request.max_tokens = 4096;
+        if (disableThinking) request.disable_thinking = true;
+        else if (reasoningEffort) request.reasoning_effort = reasoningEffort;
         let r = await rpc("model.request", request);
         if (r.unsupported) {
           force = false;
           boostedMaxTokens = undefined;
+          reasoningEffort = undefined;
+          disableThinking = false;
           const fallbackReq: Frame = { ...request, force, fallback:true };
           delete fallbackReq.max_tokens;
+          delete fallbackReq.reasoning_effort;
+          delete fallbackReq.disable_thinking;
           r = await rpc("model.request", fallbackReq);
         }
         extracted = false;
@@ -98,16 +106,32 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        if (r.truncated && !["review","audit"].includes(role)) {
+        const reasoningRunaway = Boolean(r.reasoning_runaway) || (
+          Boolean(r.truncated) && !(r.text || "").trim() && !r.calls.length && !r.invalid
+        );
+        if (reasoningRunaway) {
+          if (r.reasoning_effort_unsupported || reasoningEffort === "low") {
+            disableThinking = true;
+            reasoningEffort = undefined;
+          } else {
+            reasoningEffort = "low";
+          }
+          if (tools.length) force = true;
+        } else if (r.truncated && !["review","audit"].includes(role)) {
           const baseMax = Number(r.max_tokens) || 16384;
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }
-        await rpc("progress",{...ref,stage:"retry",note:cut?"输出截断，扩容并改用续写/分段编辑":"正在修正输出"});
+        const retryNote = reasoningRunaway
+          ? (disableThinking ? "模型持续纯思考无输出，已自动关闭深度思考直接生成代码" : "思考超长，已自动降档思考并直接调用工具")
+          : cut ? "输出截断，扩容并改用续写/分段编辑" : "正在修正输出";
+        await rpc("progress",{...ref,stage:"retry",note:retryNote});
         if (reason==="missing_tool_call") force=true;
         let content: string;
         const partialText = (r.text || "").trim();
         const hasPartialCode = cut && tools.includes("propose_cad_script") && !!partialText && /def build|\x60{3}python|chip\./.test(partialText);
-        if (hasPartialCode) {
+        if (reasoningRunaway) {
+          content = "上轮在内部思考阶段耗尽了时间/长度预算，未输出任何工具调用（已自动降低或关闭深度思考）。请立即停止冗长推导，直接调用授权工具输出核心骨架（使用循环与参数化函数，先建整体主干再局部细化）。";
+        } else if (hasPartialCode) {
           partialChunks.push(r.text || "");
           messages.push({role:"assistant", content:r.text || ""});
           content = "上轮输出在编写代码途中达到 max_tokens 上限被截断（已自动扩容）。请从断点处无缝续写剩余的 Python 代码直到 `def build(chip)` 结束并闭合 ``` 代码块（不要重复已写代码，不要删减任何几何细节）。";

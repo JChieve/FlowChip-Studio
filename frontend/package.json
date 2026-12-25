@@ -1,7 +1,7 @@
 {
   "name": "flowchip-studio-desktop",
   "private": true,
-  "version": "2.3.4",
+  "version": "2.3.5",
   "description": "FlowChip Studio Desktop — AI-Assisted Microfluidic Chip CAD & Simulation Workbench",
   "author": "JChieve",
   "license": "AGPL-3.0-only",

@@ -422,7 +422,7 @@ function buildLoadingHtml() {
     </div>
     <div class="brand">
       <span class="name">FlowChip Studio</span>
-      <span class="ver">v2.3.0</span>
+      <span class="ver">v${escapeHtml(app.getVersion())}</span>
     </div>
     <div class="status">
       <span class="spin"></span>

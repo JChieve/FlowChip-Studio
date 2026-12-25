@@ -22,6 +22,10 @@ from pydantic import BaseModel, create_model
 
 LOG = logging.getLogger("flowchip.llm_client")
 
+# Remember (base_url, model) pairs whose gateway rejects OpenAI `reasoning_effort` with HTTP 400/422
+# so we don't waste round-trips and can jump straight to `disable_thinking` on runaway reasoning.
+_UNSUPPORTED_REASONING_EFFORT: set[tuple[str, str]] = set()
+
 
 @dataclass
 class LLMMessage:
@@ -268,6 +272,7 @@ class NativeChatModel:
         tools: list[Any] | None = None,
         tool_choice: str | None = None,
         reasoning_effort: str | None = None,
+        disable_thinking: bool = False,
     ):
         self.protocol = protocol
         self.model = model
@@ -282,6 +287,7 @@ class NativeChatModel:
         self._tools: list[Any] = list(tools or [])
         self._tool_choice: str | None = tool_choice
         self.reasoning_effort: str | None = reasoning_effort
+        self.disable_thinking: bool = bool(disable_thinking)
         self.client: Any = None  # Allows test transport injection
         self._client: Any = None  # Allows Anthropic test transport injection
 
@@ -304,6 +310,7 @@ class NativeChatModel:
             tools=list(tools),
             tool_choice=tool_choice,
             reasoning_effort=self.reasoning_effort,
+            disable_thinking=self.disable_thinking,
         )
         clone.client = self.client
         clone._client = self._client
@@ -324,6 +331,7 @@ class NativeChatModel:
             tools=list(self._tools),
             tool_choice=self._tool_choice,
             reasoning_effort=self.reasoning_effort,
+            disable_thinking=self.disable_thinking,
         )
         clone.client = self.client
         clone._client = self._client
@@ -344,6 +352,28 @@ class NativeChatModel:
             tools=list(self._tools),
             tool_choice=self._tool_choice,
             reasoning_effort=reasoning_effort,
+            disable_thinking=self.disable_thinking,
+        )
+        clone.client = self.client
+        clone._client = self._client
+        return clone
+
+    def with_disable_thinking(self, disable: bool = True) -> "NativeChatModel":
+        clone = NativeChatModel(
+            protocol=self.protocol,
+            model=self.model,
+            api_key=self.api_key,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            default_headers=self.default_headers,
+            http_client=self.http_client,
+            tools=list(self._tools),
+            tool_choice=self._tool_choice,
+            reasoning_effort=None if disable else self.reasoning_effort,
+            disable_thinking=bool(disable),
         )
         clone.client = self.client
         clone._client = self._client
@@ -423,9 +453,16 @@ class NativeChatModel:
             "messages": payload_msgs,
             "max_tokens": self.max_tokens,
         }
+        endpoint_key = (str(self.base_url or ""), str(self.model or ""))
         if self.temperature is not None:
             req["temperature"] = self.temperature
-        if self.reasoning_effort:
+        if self.disable_thinking:
+            m_low = (self.model or "").lower()
+            if "glm" in m_low:
+                req["extra_body"] = {"thinking": {"type": "disabled"}}
+            else:
+                req["extra_body"] = {"enable_thinking": False}
+        elif self.reasoning_effort and endpoint_key not in _UNSUPPORTED_REASONING_EFFORT:
             req["reasoning_effort"] = self.reasoning_effort
         if self._tools:
             req["tools"] = [tool_to_openai_schema(t) for t in self._tools]
@@ -446,8 +483,11 @@ class NativeChatModel:
                     status = getattr(stream_exc, "status_code", None)
                     if status is None and getattr(stream_exc, "response", None) is not None:
                         status = getattr(stream_exc.response, "status_code", None)
-                    if status in {400, 422} and "reasoning_effort" in req:
-                        req.pop("reasoning_effort", None)
+                    if status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
+                        if "reasoning_effort" in req:
+                            _UNSUPPORTED_REASONING_EFFORT.add(endpoint_key)
+                            req.pop("reasoning_effort", None)
+                        req.pop("extra_body", None)
                         try:
                             return self._stream_openai(completions, req, on_text_delta)
                         except Exception as retry_exc:
@@ -466,8 +506,11 @@ class NativeChatModel:
                 s_status = getattr(sync_exc, "status_code", None)
                 if s_status is None and getattr(sync_exc, "response", None) is not None:
                     s_status = getattr(sync_exc.response, "status_code", None)
-                if s_status in {400, 422} and "reasoning_effort" in req:
-                    req.pop("reasoning_effort", None)
+                if s_status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
+                    if "reasoning_effort" in req:
+                        _UNSUPPORTED_REASONING_EFFORT.add(endpoint_key)
+                        req.pop("reasoning_effort", None)
+                    req.pop("extra_body", None)
                     resp = completions.create(**req)
                 else:
                     raise
@@ -646,6 +689,8 @@ class NativeChatModel:
                 invalid_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": raw_args, "error": str(exc)})
 
         resp_meta: dict[str, Any] = {"finish_reason": finish_reason}
+        if (str(self.base_url or ""), str(self.model or "")) in _UNSUPPORTED_REASONING_EFFORT:
+            resp_meta["reasoning_effort_unsupported"] = True
         if reasoning_runaway:
             resp_meta["reasoning_runaway"] = True
             resp_meta["reasoning_chars"] = reasoning_chars
