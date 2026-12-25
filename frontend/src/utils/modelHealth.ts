@@ -98,6 +98,10 @@ export function recordModelHealth(
         vision,
         checkedAt: Date.now(),
       };
+  // Never poison persistent health cache with transient HTTP 429 rate-limit bursts.
+  if (!result.ok && result.error === 'MODEL_RATE_LIMITED') {
+    return entry;
+  }
   const next = { ...loadMap(), [selectionKey]: entry };
   saveMap(next);
   return entry;

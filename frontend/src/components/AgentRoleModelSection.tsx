@@ -244,7 +244,8 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         if (!seen.has(c.value)) {
           seen.add(c.value);
           const h = healthMap[c.value];
-          if (h && h.status !== 'ok' && nowMs - h.checkedAt < 10 * 60 * 1000) {
+          const isRateLimit = h?.error === 'MODEL_RATE_LIMITED';
+          if (h && h.status !== 'ok' && !isRateLimit && nowMs - h.checkedAt < 10 * 60 * 1000) {
             recentlyBad.push(c);
           } else {
             healthyOrUnknown.push(c);
@@ -326,68 +327,58 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       return p;
     };
 
+    const sleepBrief = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) return resolve();
+        const t = window.setTimeout(resolve, ms);
+        controller.signal.addEventListener('abort', () => {
+          window.clearTimeout(t);
+          resolve();
+        }, { once: true });
+      });
+
     const pickBestPassing = async (
       queue: Candidate[],
       vision: boolean,
       preferQualityOrder: boolean
     ): Promise<{ candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } | null> => {
       if (queue.length === 0) return null;
-      const topBatch = queue.slice(0, 3);
-      const batchResults = await Promise.all(
-        topBatch.map(async (c, idx) => {
-          if (controller.signal.aborted) return null;
-          const res = await probeCandidate(c, vision);
-          if (controller.signal.aborted) return null;
-          if (!res.ok) {
-            skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
-            return null;
-          }
-          return { candidate: c, result: res, rank: idx };
-        })
-      );
-      if (controller.signal.aborted) return null;
-      const passing = batchResults.filter(
-        (x): x is { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }>; rank: number } => x !== null
-      );
-      if (passing.length > 0) {
-        if (preferQualityOrder) {
-          // For critical roles (CAD / simulation / vision), preserve quality rank (#1 -> #2 -> #3);
-          // only demote a higher-ranked model if its simple probe was severely slow (>8s) while a faster one passed.
-          passing.sort((a, b) => {
-            const aSlow = (a.result.latency_ms ?? 0) > 8000 ? 1 : 0;
-            const bSlow = (b.result.latency_ms ?? 0) > 8000 ? 1 : 0;
-            if (aSlow !== bSlow) return aSlow - bSlow;
-            return a.rank - b.rank;
-          });
-        } else {
-          // For fast roles (main / review / audit), pick the fastest responsive passing model.
-          const score = (item: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> }) => {
-            const lat = typeof item.result.latency_ms === 'number' ? item.result.latency_ms : 5000;
-            const slowPenalty = lat > 8000 ? 6000 : 0;
-            const heavyPenalty = item.candidate.profile.isHeavyThinking ? 3500 : 0;
-            return lat + slowPenalty + heavyPenalty;
-          };
-          passing.sort((a, b) => score(a) - score(b));
-        }
-        return { candidate: passing[0].candidate, result: passing[0].result };
-      }
-      // Fallback: probe remaining candidates sequentially
-      for (const c of queue.slice(3)) {
+      const fastEnoughMs = preferQualityOrder ? 8000 : 3500;
+      let best: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }>; rank: number } | null = null;
+
+      for (let idx = 0; idx < queue.length; idx++) {
         if (controller.signal.aborted) return null;
+        if (testedCount > 0) await sleepBrief(250);
+        if (controller.signal.aborted) return null;
+        const c = queue[idx];
         const res = await probeCandidate(c, vision);
         if (controller.signal.aborted) return null;
-        if (res.ok) return { candidate: c, result: res };
-        skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+        if (!res.ok) {
+          skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+          continue;
+        }
+        const lat = typeof res.latency_ms === 'number' ? res.latency_ms : 5000;
+        // Early stop: if our top-ranked candidate is responsive, accept immediately without blasting extra probes.
+        if (lat <= fastEnoughMs) {
+          if (!best || (preferQualityOrder ? idx < best.rank : lat < (best.result.latency_ms ?? 99999))) {
+            best = { candidate: c, result: res, rank: idx };
+          }
+          break;
+        }
+        // Passed, but slow (> fastEnoughMs): keep as fallback and check at most 1-2 more candidates.
+        if (!best || lat < (best.result.latency_ms ?? 99999)) {
+          best = { candidate: c, result: res, rank: idx };
+        }
+        if (idx >= 2) break;
       }
-      return null;
+      return best ? { candidate: best.candidate, result: best.result } : null;
     };
 
     try {
-      const [fastWin, strongWin, visionWin] = await Promise.all([
-        pickBestPassing(fastQueue, false, false),
-        pickBestPassing(strongQueue, false, true),
-        pickBestPassing(visionQueue, true, true),
-      ]);
+      // Probe categories sequentially (with brief spacing) so we never trigger gateway 429 concurrency rate limits.
+      const fastWin = await pickBestPassing(fastQueue, false, false);
+      const strongWin = await pickBestPassing(strongQueue, false, true);
+      const visionWin = await pickBestPassing(visionQueue, true, true);
 
       if (controller.signal.aborted) return;
 

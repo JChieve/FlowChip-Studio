@@ -131,6 +131,9 @@ def _save_model_health(
 ) -> None:
     if not selection_key:
         return
+    if not result.get("ok") and result.get("error") == "MODEL_RATE_LIMITED":
+        # Transient 429 rate limit is not a broken model; do not poison persistent health table.
+        return
     if result.get("ok"):
         status = "ok"
     else:
@@ -176,6 +179,8 @@ def _load_model_health(owner_id: str) -> dict[str, dict]:
             ).fetchall()
         out: dict[str, dict] = {}
         for r in rows:
+            if r["error"] == "MODEL_RATE_LIMITED":
+                continue
             out[r["selection_key"]] = {
                 "status": r["status"],
                 "latencyMs": r["latency_ms"],
