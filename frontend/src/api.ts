@@ -957,6 +957,37 @@ export async function testModelConfig(
   });
 }
 
+export interface RoleRecommendResponse {
+  ok: boolean;
+  fallback?: boolean;
+  advisor_model?: string;
+  fast?: string[];
+  strong?: string[];
+  vision?: string[];
+  reason?: string;
+}
+
+export async function recommendRoleModels(
+  payload: {
+    roles: string[];
+    candidates: Array<{
+      value: string;
+      model_id: string;
+      provider: string;
+      is_default: boolean;
+      health_status?: string;
+      latency_ms?: number;
+    }>;
+  },
+  signal?: AbortSignal
+): Promise<RoleRecommendResponse> {
+  return requestJson<RoleRecommendResponse>('/api/model-configs/recommend-roles', {
+    method: 'POST',
+    body: payload,
+    signal,
+  });
+}
+
 export async function fetchModelConfigModels(configId: string): Promise<ModelDiscoveryResult> {
   return requestJson<ModelDiscoveryResult>(`/api/model-configs/${configId}/models`);
 }

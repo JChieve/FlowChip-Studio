@@ -29,6 +29,20 @@ class TestModelInput(BaseModel):
     timeout: float | None = Field(default=None, ge=3.0, le=60.0)
 
 
+class RecommendCandidateItem(BaseModel):
+    value: str = Field(max_length=300)
+    model_id: str = Field(max_length=200)
+    provider: str = Field(default="", max_length=60)
+    is_default: bool = False
+    health_status: str | None = Field(default=None, max_length=20)
+    latency_ms: int | None = None
+
+
+class RecommendRolesInput(BaseModel):
+    roles: list[str] = Field(default_factory=list, max_length=16)
+    candidates: list[RecommendCandidateItem] = Field(default_factory=list, max_length=120)
+
+
 # 256 x 256 solid blue PNG. Never send a user artifact for a connection test.
 _TINY_VISION_PROBE_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEAAQMAAABmvDolAAAABlBMVEUAAP////973JksAAAAH0lEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAvg0hAAAB8Wch7gAAAABJRU5ErkJggg=="
@@ -248,6 +262,79 @@ def register_routes(app, owner):
             if code == "INTERNAL_ERROR":
                 return {"ok": False, "error": code}
             return {"ok": False, "error": code, "detail": detail}
+
+    @app.post("/api/model-configs/recommend-roles")
+    def recommend_roles(body: RecommendRolesInput, identity: str = Depends(owner)):
+        if not body.candidates:
+            return {"ok": False, "fallback": True, "reason": "无可用候选模型"}
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM model_configs WHERE owner=? ORDER BY is_default DESC, created_at, id",
+                (identity,),
+            ).fetchall()
+        if not rows:
+            return {"ok": False, "fallback": True, "reason": "尚未配置模型连接"}
+        advisor_cfg = llm.decrypt(rows[0]["config"])
+        probe_cfg = advisor_cfg | {
+            "timeout": 15.0,
+            "max_retries": 0,
+            "max_tokens": 1024,
+        }
+        valid_values = {c.value for c in body.candidates}
+        compact_list = [
+            {
+                "value": c.value,
+                "model_id": c.model_id,
+                "provider": c.provider,
+                "is_default": c.is_default,
+                **({"health": c.health_status} if c.health_status else {}),
+                **({"latency_ms": c.latency_ms} if c.latency_ms is not None else {}),
+            }
+            for c in body.candidates[:80]
+        ]
+        prompt = (
+            "你是微流控 CAD 多 Agent 系统的模型调度顾问。请根据下面用户已配置的模型列表，为 3 类角色各推荐最多 3 个最合适的候选（按优先顺序排列）：\n"
+            "1. fast（设计总控 / 工程审查）：需要响应快、JSON 工具调用稳定、不要超长推理卡顿；\n"
+            "2. strong（CAD 几何建模 / COMSOL 仿真）：需要极强的 Python 几何编程与空间推理能力，优先选择响应干脆的强编程模型，尽量避开容易陷入无限思考循环的慢模型；\n"
+            "3. vision（CAD 视觉质检 / 仿真视觉诊断）：必须真正支持图像多模态输入（VLM），并兼顾速度。\n"
+            "规则：\n"
+            "- 只能从候选列表的 `value` 字段原样挑选；\n"
+            "- 若某候选已标明 `health: \"timeout\"` 或 `health: \"error\"`，尽量避开（排在最后或不选）；\n"
+            "- 严格只输出一个 JSON 对象，不要 markdown 代码块或额外解释，格式如下：\n"
+            "{\"fast\": [\"value1\", \"value2\"], \"strong\": [\"value1\", \"value2\"], \"vision\": [\"value1\", \"value2\"], \"reason\": \"一句话中文说明推荐依据\"}\n\n"
+            f"候选模型列表：\n{llm.encode(compact_list)}"
+        )
+        try:
+            advisor = llm.create_model(probe_cfg, strict_limits=True).with_reasoning_effort("low")
+            resp = advisor.invoke([LLMMessage(role="user", content=prompt)])
+            raw_text = (resp.text or "").strip()
+            m_json = re.search(r"\{[\s\S]*\}", raw_text)
+            if not m_json:
+                return {"ok": False, "fallback": True, "reason": "AI 推荐返回格式无法解析"}
+            import json as _json
+            parsed = _json.loads(m_json.group(0))
+            def _filter_vals(key: str) -> list[str]:
+                arr = parsed.get(key)
+                if not isinstance(arr, list):
+                    return []
+                out: list[str] = []
+                for v in arr:
+                    if isinstance(v, str) and v in valid_values and v not in out:
+                        out.append(v)
+                    if len(out) >= 4:
+                        break
+                return out
+            return {
+                "ok": True,
+                "advisor_model": advisor_cfg.get("model", ""),
+                "fast": _filter_vals("fast"),
+                "strong": _filter_vals("strong"),
+                "vision": _filter_vals("vision"),
+                "reason": str(parsed.get("reason") or "").strip()[:200],
+            }
+        except Exception as exc:
+            LOG.warning("AI role recommendation failed (falling back to local heuristic): %s", exc)
+            return {"ok": False, "fallback": True, "reason": "AI 顾问调用失败，已自动回退本地规则"}
 
     @app.post("/api/model-configs/discover")
     def discover_draft(body: DiscoverModelsInput, identity: str = Depends(owner)):

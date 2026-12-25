@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, Loader2, RefreshCw, RotateCcw, Sparkles, Users, X, XCircle, Zap } from 'lucide-react';
-import { testModelConfig } from '../api';
+import { recommendRoleModels, testModelConfig } from '../api';
 import type { AgentModels, AgentRole, ModelConfigPublic, ModelTestResult } from '../types';
 import { AGENT_ROLE_META, AGENT_ROLE_ORDER } from '../utils/agentBoardState';
 import {
@@ -18,6 +18,7 @@ import {
 type ModelProfile = {
   isFast: boolean;
   isStrong: boolean;
+  isHeavyThinking: boolean;
   isVision: boolean;
   badge: string;
 };
@@ -25,13 +26,14 @@ type ModelProfile = {
 function classifyModel(modelId: string): ModelProfile {
   const m = (modelId || '').trim().toLowerCase();
   const isFast = /(flash|mini|haiku|lite|air|turbo|nano|small|deepseek-chat|qwen-turbo|qwen-plus|glm-4-air|glm-4-flash)/.test(m);
-  const isStrong = !isFast && /(reasoner|(^|[-_/])r1($|[-_/])|(^|[-_/])o[134]($|[-_/])|thinking|opus|sonnet|gpt-5|gpt-4\.1|gpt-4o|gemini-2\.5-pro|gemini-3|glm-5|deepseek-v3|qwen-max)/.test(m);
+  const isHeavyThinking = /(reasoner|(^|[-_/])r1($|[-_/])|(^|[-_/])o[134]($|[-_/])|thinking|qwq)/.test(m);
+  const isStrong = !isFast && (isHeavyThinking || /(opus|sonnet|gpt-5|gpt-4\.1|gpt-4o|gemini-2\.5-pro|gemini-3|glm-5|deepseek-v3|deepseek-v4|qwen-max|qwen3-coder)/.test(m));
   const isVision = /(vl|vision|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|sonnet|opus|haiku|glm-4v|glm-4\.5v|glm-5)/.test(m);
   const tags: string[] = [];
   if (isFast) tags.push('⚡快速');
   else if (isStrong) tags.push('🧠深度');
   if (isVision) tags.push('👁视觉');
-  return { isFast, isStrong, isVision, badge: tags.length > 0 ? ` [${tags.join(' ')}]` : '' };
+  return { isFast, isStrong, isHeavyThinking, isVision, badge: tags.length > 0 ? ` [${tags.join(' ')}]` : '' };
 }
 
 export interface AgentRoleModelSectionProps {
@@ -157,17 +159,18 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
   const hasOverrides = orderedRoles.some((role) => Boolean(agentModels[role]));
   const hasAnyInvalid = invalidSet.size > 0;
 
-  type Candidate = { value: string; configId: string; modelOverride?: string; modelId: string; profile: ModelProfile; isDefaultCfg: boolean };
+  type Candidate = { value: string; configId: string; provider: string; modelOverride?: string; modelId: string; profile: ModelProfile; isDefaultCfg: boolean };
 
   const allCandidates: Candidate[] = modelConfigs.flatMap((cfg) => {
     const items: Candidate[] = [
-      { value: cfg.id, configId: cfg.id, modelId: cfg.model, profile: classifyModel(cfg.model), isDefaultCfg: cfg.is_default },
+      { value: cfg.id, configId: cfg.id, provider: cfg.provider, modelId: cfg.model, profile: classifyModel(cfg.model), isDefaultCfg: cfg.is_default },
     ];
     for (const mid of cfg.available_models || []) {
       if (mid && mid !== cfg.model) {
         items.push({
           value: `${cfg.id}::${mid}`,
           configId: cfg.id,
+          provider: cfg.provider,
           modelOverride: mid,
           modelId: mid,
           profile: classifyModel(mid),
@@ -193,7 +196,42 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     smartAbortRef.current = controller;
     setSmartAssigning(true);
     setSmartSummary(null);
-    setSmartProgress('正在筛选候选模型…');
+    setSmartProgress('正在请 AI 分析你的模型列表并规划角色分工…');
+
+    const byValue = new Map(allCandidates.map((c) => [c.value, c]));
+    let aiReason = '';
+    let aiFast: Candidate[] = [];
+    let aiStrong: Candidate[] = [];
+    let aiVision: Candidate[] = [];
+    try {
+      const rec = await recommendRoleModels(
+        {
+          roles: orderedRoles,
+          candidates: allCandidates.slice(0, 80).map((c) => {
+            const h = healthMap[c.value];
+            return {
+              value: c.value,
+              model_id: c.modelId,
+              provider: c.provider,
+              is_default: c.isDefaultCfg,
+              health_status: h?.status,
+              latency_ms: h?.latencyMs,
+            };
+          }),
+        },
+        controller.signal
+      );
+      if (rec.ok) {
+        aiReason = rec.reason || '';
+        aiFast = (rec.fast || []).map((v) => byValue.get(v)).filter((x): x is Candidate => Boolean(x));
+        aiStrong = (rec.strong || []).map((v) => byValue.get(v)).filter((x): x is Candidate => Boolean(x));
+        aiVision = (rec.vision || []).map((v) => byValue.get(v)).filter((x): x is Candidate => Boolean(x));
+      }
+    } catch {
+      // Graceful fallback to local heuristic ordering
+    }
+    if (controller.signal.aborted) return;
+    setSmartProgress('AI 规划完成，正在实测候选模型连通性与速度…');
 
     const dedupe = (list: Candidate[], limit = 6): Candidate[] => {
       const seen = new Set<string>();
@@ -220,6 +258,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     const fastQueue = fastRoles.length > 0
       ? dedupe([
+          ...aiFast,
           ...allCandidates.filter((c) => c.profile.isFast && c.isDefaultCfg),
           ...allCandidates.filter((c) => c.profile.isFast && !c.isDefaultCfg),
           ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
@@ -230,8 +269,11 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     const strongQueue = strongRoles.length > 0
       ? dedupe([
-          ...allCandidates.filter((c) => c.profile.isStrong && c.isDefaultCfg),
-          ...allCandidates.filter((c) => c.profile.isStrong && !c.isDefaultCfg),
+          ...aiStrong,
+          ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isHeavyThinking && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isHeavyThinking && !c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isHeavyThinking && c.isDefaultCfg),
+          ...allCandidates.filter((c) => c.profile.isHeavyThinking && !c.isDefaultCfg),
           ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
           ...allCandidates,
         ])
@@ -239,6 +281,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     const visionQueue = visionRoles.length > 0
       ? dedupe([
+          ...aiVision,
           ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast && c.isDefaultCfg),
           ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast),
           ...allCandidates.filter((c) => c.profile.isVision && c.isDefaultCfg),
@@ -261,7 +304,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           const res = await testModelConfig(c.configId, {
             model: c.modelOverride,
             vision,
-            timeout: 15,
+            timeout: 12,
             signal: controller.signal,
           });
           recordModelHealth(c.value, res, vision);
@@ -281,11 +324,42 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       return p;
     };
 
-    const pickFirstPassing = async (
+    const pickBestPassing = async (
       queue: Candidate[],
       vision: boolean
     ): Promise<{ candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } | null> => {
-      for (const c of queue) {
+      if (queue.length === 0) return null;
+      // Probe top 3 candidates in parallel and pick the fastest responsive passing model
+      // (penalizing heavy-thinking or slow >8s probe responses so sluggish nodes aren't chosen first).
+      const topBatch = queue.slice(0, 3);
+      const batchResults = await Promise.all(
+        topBatch.map(async (c) => {
+          if (controller.signal.aborted) return null;
+          const res = await probeCandidate(c, vision);
+          if (controller.signal.aborted) return null;
+          if (!res.ok) {
+            skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
+            return null;
+          }
+          return { candidate: c, result: res };
+        })
+      );
+      if (controller.signal.aborted) return null;
+      const passing = batchResults.filter(
+        (x): x is { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } => x !== null
+      );
+      if (passing.length > 0) {
+        const score = (item: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> }) => {
+          const lat = typeof item.result.latency_ms === 'number' ? item.result.latency_ms : 5000;
+          const slowPenalty = lat > 8000 ? 6000 : 0;
+          const heavyPenalty = item.candidate.profile.isHeavyThinking ? 3500 : 0;
+          return lat + slowPenalty + heavyPenalty;
+        };
+        passing.sort((a, b) => score(a) - score(b));
+        return passing[0];
+      }
+      // Fallback: probe remaining candidates sequentially
+      for (const c of queue.slice(3)) {
         if (controller.signal.aborted) return null;
         const res = await probeCandidate(c, vision);
         if (controller.signal.aborted) return null;
@@ -297,9 +371,9 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     try {
       const [fastWin, strongWin, visionWin] = await Promise.all([
-        pickFirstPassing(fastQueue, false),
-        pickFirstPassing(strongQueue, false),
-        pickFirstPassing(visionQueue, true),
+        pickBestPassing(fastQueue, false),
+        pickBestPassing(strongQueue, false),
+        pickBestPassing(visionQueue, true),
       ]);
 
       if (controller.signal.aborted) return;
@@ -350,6 +424,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
       const parts: string[] = [];
       if (assigned.length > 0) parts.push(`已实测并分配：${assigned.join('；')}`);
+      if (aiReason) parts.push(`AI 建议：${aiReason}`);
       if (missing.length > 0) parts.push(`${missing.join('、')}未找到通过测试的可用模型（已保持原设置）`);
       if (skippedKeys.size > 0) parts.push(`已自动跳过 ${skippedKeys.size} 个超时或测试失败的候选`);
       setSmartSummary({

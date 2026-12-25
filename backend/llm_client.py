@@ -598,14 +598,18 @@ class NativeChatModel:
         reasoning_chars = 0
         reasoning_runaway = False
         stream_started = time.monotonic()
+        default_r_chars = 65000 if self.disable_thinking else 40000
+        default_r_secs = 240.0 if self.disable_thinking else 180.0
         try:
-            max_r_chars = int(os.getenv("FLOWCHIP_MAX_REASONING_CHARS", "24000") or "24000")
+            env_chars = os.getenv("FLOWCHIP_MAX_REASONING_CHARS", "").strip()
+            max_r_chars = int(env_chars) if env_chars else default_r_chars
         except ValueError:
-            max_r_chars = 24000
+            max_r_chars = default_r_chars
         try:
-            max_r_secs = float(os.getenv("FLOWCHIP_MAX_REASONING_SECONDS", "110") or "110")
+            env_secs = os.getenv("FLOWCHIP_MAX_REASONING_SECONDS", "").strip()
+            max_r_secs = float(env_secs) if env_secs else default_r_secs
         except ValueError:
-            max_r_secs = 110.0
+            max_r_secs = default_r_secs
 
         try:
             stream_iter = completions.create(**stream_req)
