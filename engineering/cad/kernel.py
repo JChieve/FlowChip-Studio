@@ -160,6 +160,29 @@ def _adaptive_fillet_ring(
         return pts
 
     min_turn_rad = math.radians(min_turn_deg)
+    # Precompute signed turn angles and edge lengths so we never re-fillet vertices
+    # that already lie on a smooth sampled circular/bezier arc.
+    edge_lens: list[float] = [
+        math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1])
+        for i in range(n)
+    ]
+    signed_turns: list[float] = []
+    for i in range(n):
+        p_prev = pts[(i - 1) % n]
+        p_cur = pts[i]
+        p_next = pts[(i + 1) % n]
+        d1x, d1y = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+        d2x, d2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        l1 = math.hypot(d1x, d1y)
+        l2 = math.hypot(d2x, d2y)
+        if l1 < 1e-6 or l2 < 1e-6:
+            signed_turns.append(0.0)
+        else:
+            cross = (d1x * d2y - d1y * d2x) / (l1 * l2)
+            dot_f = max(-1.0, min(1.0, (d1x * d2x + d1y * d2y) / (l1 * l2)))
+            signed_turns.append(math.atan2(cross, dot_f))
+
+    smooth_arc_rad = math.radians(36.0)
     out: list[tuple[float, float]] = []
     for i in range(n):
         p_prev = pts[(i - 1) % n]
@@ -179,6 +202,31 @@ def _adaptive_fillet_ring(
         if turn < min_turn_rad or interior < 0.08:
             out.append(p_cur)
             continue
+
+        # Skip vertices that are already part of a sampled smooth arc (e.g. circles, round bends)
+        st_cur = signed_turns[i]
+        if abs(st_cur) < smooth_arc_rad:
+            st_prev = signed_turns[(i - 1) % n]
+            st_next = signed_turns[(i + 1) % n]
+            l_prev_prev = edge_lens[(i - 2) % n]
+            l_next_next = edge_lens[(i + 1) % n]
+            same_prev = (
+                st_cur * st_prev > 0
+                and abs(st_prev) < smooth_arc_rad
+                and abs(st_cur - st_prev) < math.radians(12.0)
+                and min(len1, l_prev_prev) > 1e-6
+                and max(len1, l_prev_prev) <= min(len1, l_prev_prev) * 1.6
+            )
+            same_next = (
+                st_cur * st_next > 0
+                and abs(st_next) < smooth_arc_rad
+                and abs(st_cur - st_next) < math.radians(12.0)
+                and min(len2, l_next_next) > 1e-6
+                and max(len2, l_next_next) <= min(len2, l_next_next) * 1.6
+            )
+            if same_prev or same_next:
+                out.append(p_cur)
+                continue
 
         # Tangent distance along each edge is capped by the SHORTER of the two incident edges
         half_ang = interior / 2.0
@@ -820,7 +868,7 @@ class ChipBuilder:
         width_start: float,
         width_end: float,
         *,
-        cap: str = "round",
+        cap: str = "flat",
         add: bool = True,
     ) -> ShapeRef:
         x1, y1 = _as_xy(p1)
@@ -856,15 +904,18 @@ class ChipBuilder:
         width: float,
         *,
         rounded: bool = True,
+        cap: str = "flat",
         add: bool = True,
     ) -> ShapeRef:
         pts = [_as_xy(p) for p in points]
         if len(pts) < 2:
             raise ValueError("polyline_channel requires at least 2 points")
         line = LineString(pts)
+        cap_map = {"round": 1, "flat": 2, "square": 3}
+        cap_style = cap_map.get(str(cap).strip().lower(), 2)
         poly = line.buffer(
             float(width) / 2.0,
-            cap_style=1 if rounded else 3,
+            cap_style=cap_style,
             join_style=1 if rounded else 2,
             quad_segs=12,
         )

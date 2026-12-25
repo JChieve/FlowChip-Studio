@@ -110,6 +110,26 @@ def run_physics_preflight(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _invoke_vision(cfg: dict[str, Any], messages: list[LLMMessage], invoke=None):
+    model = llm.create_model(cfg)
+    if hasattr(model, "with_max_tokens"):
+        model = model.with_max_tokens(4096)
+    if hasattr(model, "with_reasoning_effort"):
+        model = model.with_reasoning_effort("low")
+    try:
+        return invoke(model, messages) if invoke else model.invoke(messages)
+    except RuntimeError as exc:
+        if "MODEL_MAX_TOKENS" in str(exc):
+            LOG.warning("Vision supervisor hit MODEL_MAX_TOKENS; retrying with disable_thinking=True and max_tokens=16384")
+            retry_model = model
+            if hasattr(retry_model, "with_max_tokens"):
+                retry_model = retry_model.with_max_tokens(16384)
+            if hasattr(retry_model, "with_disable_thinking"):
+                retry_model = retry_model.with_disable_thinking(True)
+            return invoke(retry_model, messages) if invoke else retry_model.invoke(messages)
+        raise
+
+
 def run_cad_vision_supervision(
     *,
     user_request: str,
@@ -163,12 +183,11 @@ def run_cad_vision_supervision(
     )
 
     try:
-        model = llm.create_model(cfg)
         messages = [
             LLMMessage(role="system", content=_load_prompt("cad_vision")),
             LLMMessage(role="user", content=user_prompt, images_b64=images),
         ]
-        reply = invoke(model, messages) if invoke else model.invoke(messages)
+        reply = _invoke_vision(cfg, messages, invoke)
         llm.record_usage(reply, "cad_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed:
@@ -234,12 +253,11 @@ def run_comsol_vision_supervision(
     )
 
     try:
-        model = llm.create_model(cfg)
         messages = [
             LLMMessage(role="system", content=_load_prompt("comsol_vision")),
             LLMMessage(role="user", content=user_prompt, images_b64=images_b64),
         ]
-        reply = invoke(model, messages) if invoke else model.invoke(messages)
+        reply = _invoke_vision(cfg, messages, invoke)
         llm.record_usage(reply, "comsol_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
         if not parsed:

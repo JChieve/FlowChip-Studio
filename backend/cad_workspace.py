@@ -12,9 +12,10 @@ from backend.storage import db, encode
 def cad_workspace(action: Literal["create", "read", "append", "patch", "validate", "inspect",
                                  "save", "restore", "finalize"],
                   code: str = "", search: str = "", height: float | None = None,
+                  fillet_radius_um: float | None = None,
                   summary: str = "", offset: int = 0,
                   key_params: dict[str, str | int | float] | None = None) -> str:
-    """Incremental CAD. create defines build(chip) with height in um, summary, and optional key_params.
+    """Incremental CAD. create defines build(chip) with height in um, optional fillet_radius_um (0=sharp, null=adaptive), summary, and optional key_params.
     append adds indented code. patch replaces one exact search with code. read returns a page
     at character offset. validate/inspect checks geometry. save validates a checkpoint.
     restore reverts to last validated script. finalize validates and submits for review (accepts key_params)."""
@@ -109,7 +110,12 @@ class Workspace:
         op = cad_workspace.get_input_schema().model_validate(args)
         if op.action == "create":
             kp = _auto_extract_key_params(op.code, spec, op.key_params)
+            fillet = op.fillet_radius_um
+            if fillet is None and spec.get("fillet_radius_um") is not None:
+                sf = float(spec["fillet_radius_um"])
+                fillet = 0.0 if sf <= 0 else sf
             return self.replace(dict(channel_height=op.height or spec.get("channel_height_um"),
+                                     fillet_radius_um=fillet,
                                      script_code=op.code, script_summary=op.summary or "参数化草稿",
                                      key_params=kp))
         if op.action == "restore":
@@ -140,8 +146,10 @@ class Workspace:
                     raise ValueError("search 必须唯一匹配原文，请先 read 定位代码")
                 source = source.replace(op.search, op.code, 1)
             kp = _auto_extract_key_params(source, spec, op.key_params or self.current.get("key_params"))
+            updated_fillet = op.fillet_radius_um if op.fillet_radius_um is not None else self.current.get("fillet_radius_um")
             return self.replace(self.current | {"script_code": source, "key_params": kp,
                                                 "channel_height": op.height or self.current["channel_height"],
+                                                "fillet_radius_um": updated_fillet,
                                                 "script_summary": op.summary or self.current["script_summary"]})
         if op.action == "finalize" and op.key_params:
             self.current = self.current | {"key_params": _auto_extract_key_params(self.current["script_code"], spec, op.key_params)}
@@ -157,6 +165,39 @@ class Workspace:
         self.issue = ""
         return design
 
+    def _live_geometry_snapshot(self) -> str:
+        """Return a compact measured Shapely summary even when lint has not passed yet."""
+        if not self.current or not self.current.get("script_code"):
+            return ""
+        try:
+            from engineering.cad import layout_full
+            from backend.schema import Design
+            d = Design.model_validate({
+                "chip_type": "script",
+                "geometry": {
+                    "unit": "um",
+                    "channel_height": self.current["channel_height"],
+                    "fillet_radius_um": self.current.get("fillet_radius_um"),
+                    "script_code": self.current["script_code"],
+                    "script_summary": self.current.get("script_summary") or "draft",
+                },
+                "simulation": None,
+            })
+            shapes, ports, annotations = layout_full(d)
+            fluid = [s for s in shapes if s.get("kind", "fluid") == "fluid"]
+            holes = sum(len(s.get("holes") or []) for s in fluid)
+            xs = [pt[0] for s in fluid for pt in (s.get("exterior") or [])]
+            ys = [pt[1] for s in fluid for pt in (s.get("exterior") or [])]
+            bbox_txt = f"{round(max(xs)-min(xs))}×{round(max(ys)-min(ys))} μm" if xs and ys else "empty"
+            port_names = [str(p.get("name") or "?") for p in ports]
+            layers = sorted({str(s.get("layer") or "main") for s in shapes})
+            return (
+                f"[实测草稿几何: 流体域={len(fluid)}, bbox={bbox_txt}, 孔洞/微柱={holes}, "
+                f"端口={port_names}, 标注={len(annotations)}, 图层={layers}] "
+            )
+        except Exception:
+            return ""
+
     def quick_check(self, spec) -> str:
         """Run fast inline validation after create/append/patch so the agent saves validate turns."""
         if not self.current:
@@ -167,4 +208,5 @@ class Workspace:
         except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
             hint = agent._format_constraint_hint(exc)[:600]
             self.issue = hint[:500]
-            return f"即时校验提示（可继续 append 补全或 patch 修正）: {hint}"
+            snap = self._live_geometry_snapshot()
+            return f"{snap}即时校验提示（可继续 append 补全或 patch 修正）: {hint}"

@@ -158,7 +158,7 @@ export function buildTrace(events: TraceEvent[]) {
         n.ended = time;
         n.activity = note || statuses[stage] || stage;
       }
-      log(n.activity, n.revision ? '草稿 v' + n.revision : '', stage);
+      log(n.activity, n.revision ? '草稿 #' + n.revision : '', stage);
     } else if (phase === 'vision_skipped') {
       log('视觉监督已跳过', '当前模型不支持图像输入', 'needs_input');
     } else if (phase === 'start') {

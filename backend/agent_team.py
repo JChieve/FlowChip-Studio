@@ -48,18 +48,32 @@ def profile(role, payload, tools, rules):
         # First-principles Code-as-CAD is the primary engine for all new and script-based chips.
         # Drop legacy `propose_design`/`patch_blocks` so 400+ lines of unused JSON schema are not sent to the LLM.
         selected = {k: v for k, v in selected.items() if k in {"propose_cad_script", "cad_workspace"}}
-        if (any(k in text for k in ("murray", "默里定律", "穆雷定律"))
-                or (any(k in text for k in ("分叉", "分形", "bifurcat", "fractal"))
-                    and any(k in text for k in ("环形", "集流", "annular", "radial")))):
+        is_complex_multi = "cad_workspace" in selected and (
+            any(k in text for k in (
+                "murray", "默里定律", "穆雷定律", "分叉", "分形", "bifurcat", "fractal",
+                "阵列", "并联", "微柱", "柱阵", "障碍", "楔形", "多层", "双层", "多孔膜", "过孔",
+                "multilayer", "membrane", "pillar_array", "dld", "gradient", "梯度", "标注", "annotate",
+                "挤压", "碰撞", "对准", "alignment",
+            ))
+            or len(text) > 1200
+        )
+        if is_complex_multi:
+            # Force incremental workspace protocol so reasoning models build in 2-3 fast feedback-driven
+            # steps instead of mentally simulating the entire chip in one 3-minute CoT shot.
+            selected = {"cad_workspace": selected["cad_workspace"]}
             prompt += (
-                "\nFor this branching network use propose_cad_script or cad_workspace. "
-                "Generate branches by level in loops, rotating a shared sector for radial symmetry. "
-                "Compute widths from the requested law, connect leaves to the requested collector, "
-                "and keep all dimensions and ports. Never enumerate leaf coordinates or repeat a parameter table."
+                "\n[Incremental CAD Protocol] This is a multi-structure design. Use `cad_workspace` in 2–3 fast steps: "
+                "(1) `create` a clean <=45-line parametric skeleton (main trunk/tree + ports) first to receive instant Shapely feedback; "
+                "(2) `append` sub-structures/arrays/obstacles/annotations using loops and helper functions; "
+                "(3) `finalize` once quick_check passes. Do NOT mentally simulate every coordinate before calling `cad_workspace(create)`."
             )
     for path in sorted((ROOT / "skills").glob("*/SKILL.md")):
         info, body = markdown(path)
-        script_only = "propose_design" not in selected and "propose_cad_script" in selected and path.parent.name == "script"
+        script_only = (
+            "propose_design" not in selected
+            and ("propose_cad_script" in selected or "cad_workspace" in selected)
+            and path.parent.name == "script"
+        )
         if role in info["roles"] and (script_only or any(k.casefold() in text for k in info["keywords"])):
             skills.append(path.parent.name)
             prompt += "\n\n" + body
@@ -169,7 +183,16 @@ class Team:
         if role == "principle_distiller":
             stage, note = "completed", "新经验待审核" if result else "未新增经验"
         elif result.get("skipped"):
-            stage, note = "completed", "视觉审核已跳过 · " + result.get("reason", "skipped")
+            _skip_labels = {
+                "text_only_model": "当前为纯文本模型",
+                "budget": "调用预算不足",
+                "render_failed": "预览图渲染失败",
+                "non_json": "审核结果格式异常",
+                "invalid_verdict": "审核结论无效",
+                "no_images": "未生成仿真云图",
+            }
+            raw_reason = str(result.get("reason") or "skipped")
+            stage, note = "completed", "视觉质检已跳过 · " + _skip_labels.get(raw_reason, "模型响应超时或异常")
         elif status == "revise_main":
             stage, note = "needs_input", "待用户确认"
         elif status in ("revise_cad", "revise_sim", "warn"):

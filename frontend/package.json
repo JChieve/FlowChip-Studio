@@ -1,9 +1,9 @@
 {
   "name": "flowchip-studio-desktop",
   "private": true,
-  "version": "2.3.7",
+  "version": "3.0.0",
   "description": "FlowChip Studio Desktop — AI-Assisted Microfluidic Chip CAD & Simulation Workbench",
-  "author": "JChieve, newyi",
+  "author": "JChieve, Newyi",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "electron/main.cjs",
@@ -20,7 +20,7 @@
   "build": {
     "appId": "com.flowchip.studio",
     "productName": "FlowChip Studio",
-    "copyright": "Copyright © 2026 JChieve, newyi",
+    "copyright": "Copyright © 2026 JChieve, Newyi",
     "directories": {
       "output": "../release"
     },

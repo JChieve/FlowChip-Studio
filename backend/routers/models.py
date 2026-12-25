@@ -122,6 +122,73 @@ def connection_probe(value: str) -> str:
     return value
 
 
+def _save_model_health(
+    owner_id: str,
+    selection_key: str,
+    result: dict,
+    *,
+    vision: bool = False,
+) -> None:
+    if not selection_key:
+        return
+    if result.get("ok"):
+        status = "ok"
+    else:
+        combined = f"{result.get('error', '')} {result.get('detail', '')}".lower()
+        status = (
+            "timeout"
+            if any(k in combined for k in ("model_timeout", "timeout", "timed out", "524", "504"))
+            else "error"
+        )
+    try:
+        with db(write=True) as conn:
+            conn.execute(
+                """INSERT INTO model_health(owner, selection_key, status, latency_ms, error, detail, vision, checked_at)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(owner, selection_key) DO UPDATE SET
+                     status=excluded.status,
+                     latency_ms=excluded.latency_ms,
+                     error=excluded.error,
+                     detail=excluded.detail,
+                     vision=excluded.vision,
+                     checked_at=excluded.checked_at""",
+                (
+                    owner_id,
+                    selection_key,
+                    status,
+                    result.get("latency_ms"),
+                    result.get("error"),
+                    result.get("detail"),
+                    int(bool(vision)),
+                    time.time(),
+                ),
+            )
+    except Exception as exc:
+        LOG.debug("Failed to persist model_health for %s: %s", selection_key, exc)
+
+
+def _load_model_health(owner_id: str) -> dict[str, dict]:
+    try:
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT selection_key, status, latency_ms, error, detail, vision, checked_at FROM model_health WHERE owner=?",
+                (owner_id,),
+            ).fetchall()
+        out: dict[str, dict] = {}
+        for r in rows:
+            out[r["selection_key"]] = {
+                "status": r["status"],
+                "latencyMs": r["latency_ms"],
+                "error": r["error"],
+                "detail": r["detail"],
+                "vision": bool(r["vision"]),
+                "checkedAt": int(float(r["checked_at"]) * 1000),
+            }
+        return out
+    except Exception:
+        return {}
+
+
 def register_routes(app, owner):
     @app.get("/api/model-providers")
     def providers(identity: str = Depends(owner)):
@@ -133,6 +200,10 @@ def register_routes(app, owner):
         with db() as conn:
             return [llm.public_config(row) for row in conn.execute(
                 "SELECT * FROM model_configs WHERE owner=? ORDER BY created_at,id", (identity,))]
+
+    @app.get("/api/model-configs/health")
+    def get_health(identity: str = Depends(owner)):
+        return _load_model_health(identity)
 
     @app.post("/api/model-configs", status_code=201)
     def create(body: llm.ModelConfig, identity: str = Depends(owner)):
@@ -201,8 +272,15 @@ def register_routes(app, owner):
     def test(config_id: ID, body: TestModelInput | None = None, identity: str = Depends(owner)):
         with db() as conn:
             config = llm.decrypt(owned(conn, config_id, identity)["config"])
-        if body and body.model and body.model.strip():
-            config = config | {"model": body.model.strip()}
+        model_override = body.model.strip() if (body and body.model and body.model.strip()) else None
+        if model_override:
+            config = config | {"model": model_override}
+        elif not (config.get("model") or "").strip():
+            avail = config.get("available_models") or []
+            if avail:
+                config = config | {"model": str(avail[0]).strip()}
+        is_vision = bool(body and body.vision)
+        selection_key = f"{config_id}::{model_override}" if model_override else str(config_id)
         probe_timeout = (
             float(body.timeout)
             if body and body.timeout is not None
@@ -216,7 +294,7 @@ def register_routes(app, owner):
         started = time.monotonic()
         try:
             base_model = llm.create_model(probe_config, strict_limits=True).with_reasoning_effort("low")
-            if body and body.vision:
+            if is_vision:
                 resp = base_model.invoke([
                     LLMMessage(
                         role="user",
@@ -229,14 +307,18 @@ def register_routes(app, owner):
                     r"(?:(?:the )?(?:dominant colou?r|colou?r|image|it) is |(?:主色调|颜色)(?:是|为)?)?"
                     r"(?:blue|蓝色?)\s*[.!。！]?", answer
                 ):
-                    return {"ok": False, "error": "MODEL_VISION_UNCONFIRMED",
-                            "detail": "未能确认模型识别出测试图的颜色，请检查图片是否经接口转发。"}
-                return {
+                    res = {"ok": False, "error": "MODEL_VISION_UNCONFIRMED",
+                           "detail": "未能确认模型识别出测试图的颜色，请检查图片是否经接口转发。"}
+                    _save_model_health(identity, selection_key, res, vision=True)
+                    return res
+                res = {
                     "ok": True,
-                    "model": config["model"],
+                    "model": llm.effective_model_id(config),
                     "tool_calling": True,
                     "latency_ms": round((time.monotonic() - started) * 1000),
                 }
+                _save_model_health(identity, selection_key, res, vision=True)
+                return res
             probe_msg = [LLMMessage(role="user", content="Call connection_probe with value 'ok'.")]
             try:
                 response = base_model.bind_tools([connection_probe], tool_choice="connection_probe").invoke(probe_msg)
@@ -251,17 +333,21 @@ def register_routes(app, owner):
             valid = any(call["name"] == "connection_probe" and call["args"] == {"value": "ok"}
                         for call in response.tool_calls)
             if not valid:
-                return {"ok": False, "error": "MODEL_TOOL_CALLING_UNSUPPORTED"}
-            return {"ok": True, "model": config["model"], "tool_calling": True,
-                    "latency_ms": round((time.monotonic() - started) * 1000)}
+                res = {"ok": False, "error": "MODEL_TOOL_CALLING_UNSUPPORTED"}
+                _save_model_health(identity, selection_key, res, vision=False)
+                return res
+            res = {"ok": True, "model": llm.effective_model_id(config), "tool_calling": True,
+                   "latency_ms": round((time.monotonic() - started) * 1000)}
+            _save_model_health(identity, selection_key, res, vision=False)
+            return res
         except Exception as exc:
             code = llm.error_code(exc)
             detail = _safe_error_detail(exc, config.get("api_key", ""))
             LOG.warning("Model test failed provider=%s model=%s code=%s detail=%s",
-                        config.get("provider"), config.get("model"), code, detail)
-            if code == "INTERNAL_ERROR":
-                return {"ok": False, "error": code}
-            return {"ok": False, "error": code, "detail": detail}
+                        config.get("provider"), llm.effective_model_id(config), code, detail)
+            res = {"ok": False, "error": code} if code == "INTERNAL_ERROR" else {"ok": False, "error": code, "detail": detail}
+            _save_model_health(identity, selection_key, res, vision=is_vision)
+            return res
 
     @app.post("/api/model-configs/recommend-roles")
     def recommend_roles(body: RecommendRolesInput, identity: str = Depends(owner)):
@@ -273,29 +359,48 @@ def register_routes(app, owner):
                 (identity,),
             ).fetchall()
         if not rows:
-            return {"ok": False, "fallback": True, "reason": "尚未配置模型连接"}
-        advisor_cfg = llm.decrypt(rows[0]["config"])
+            return {"ok": False, "fallback": True, "reason": "尚未配置接口连接"}
+        db_health = _load_model_health(identity)
+        cfg_by_id = {row["id"]: llm.decrypt(row["config"]) for row in rows}
+        # Pick the fastest known-healthy model as the lightweight advisor; fall back to first available model
+        advisor_cfg = None
+        healthy_sorted = sorted(
+            [(k, v) for k, v in db_health.items() if v.get("status") == "ok"],
+            key=lambda kv: kv[1].get("latencyMs") if isinstance(kv[1].get("latencyMs"), (int, float)) else 99999,
+        )
+        for sel_key, _ in healthy_sorted:
+            cid, _, mid = sel_key.partition("::")
+            base_cfg = cfg_by_id.get(cid)
+            if base_cfg:
+                advisor_cfg = (base_cfg | {"model": mid}) if mid else base_cfg
+                if llm.effective_model_id(advisor_cfg):
+                    break
+        if advisor_cfg is None:
+            advisor_cfg = cfg_by_id[rows[0]["id"]]
         probe_cfg = advisor_cfg | {
             "timeout": 15.0,
             "max_retries": 0,
             "max_tokens": 1024,
+            "temperature": 0.0,
         }
         valid_values = {c.value for c in body.candidates}
-        compact_list = [
-            {
+        compact_list = []
+        for c in body.candidates[:80]:
+            h_db = db_health.get(c.value) or {}
+            h_status = c.health_status or h_db.get("status")
+            h_lat = c.latency_ms if c.latency_ms is not None else h_db.get("latencyMs")
+            compact_list.append({
                 "value": c.value,
                 "model_id": c.model_id,
                 "provider": c.provider,
                 "is_default": c.is_default,
-                **({"health": c.health_status} if c.health_status else {}),
-                **({"latency_ms": c.latency_ms} if c.latency_ms is not None else {}),
-            }
-            for c in body.candidates[:80]
-        ]
+                **({"health": h_status} if h_status else {}),
+                **({"latency_ms": h_lat} if h_lat is not None else {}),
+            })
         prompt = (
             "你是微流控 CAD 多 Agent 系统的模型调度顾问。请根据下面用户已配置的模型列表，为 3 类角色各推荐最多 3 个最合适的候选（按优先顺序排列）：\n"
             "1. fast（设计总控 / 工程审查）：需要响应快、JSON 工具调用稳定、不要超长推理卡顿；\n"
-            "2. strong（CAD 几何建模 / COMSOL 仿真）：需要极强的 Python 几何编程与空间推理能力，优先选择响应干脆的强编程模型，尽量避开容易陷入无限思考循环的慢模型；\n"
+            "2. strong（CAD 几何建模 / COMSOL 仿真）：这是最关键的核心角色，必须严格按 Python 几何编程、数学与空间推理能力从最强到次强排序，严禁把能力较弱的小模型排在旗舰强模型前面；\n"
             "3. vision（CAD 视觉质检 / 仿真视觉诊断）：必须真正支持图像多模态输入（VLM），并兼顾速度。\n"
             "规则：\n"
             "- 只能从候选列表的 `value` 字段原样挑选；\n"
@@ -310,7 +415,7 @@ def register_routes(app, owner):
             raw_text = (resp.text or "").strip()
             m_json = re.search(r"\{[\s\S]*\}", raw_text)
             if not m_json:
-                return {"ok": False, "fallback": True, "reason": "AI 推荐返回格式无法解析"}
+                return {"ok": False, "fallback": True, "reason": "智能推荐结果解析失败，已自动回退本地规则"}
             import json as _json
             parsed = _json.loads(m_json.group(0))
             def _filter_vals(key: str) -> list[str]:
@@ -334,7 +439,7 @@ def register_routes(app, owner):
             }
         except Exception as exc:
             LOG.warning("AI role recommendation failed (falling back to local heuristic): %s", exc)
-            return {"ok": False, "fallback": True, "reason": "AI 顾问调用失败，已自动回退本地规则"}
+            return {"ok": False, "fallback": True, "reason": "智能推荐暂不可用，已自动回退本地规则"}
 
     @app.post("/api/model-configs/discover")
     def discover_draft(body: DiscoverModelsInput, identity: str = Depends(owner)):

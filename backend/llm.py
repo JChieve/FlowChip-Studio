@@ -37,7 +37,7 @@ PROVIDERS = {
 class ModelConfig(Strict):
     name: str = Field(min_length=1, max_length=120)
     provider: str = Field(max_length=40)
-    model: str = Field(min_length=1, max_length=200)
+    model: str = Field(default="", max_length=200)
     base_url: str | None = Field(default=None, max_length=2000)
     api_key: SecretStr | None = None
     available_models: list[str] = Field(default_factory=list, max_length=500)
@@ -60,9 +60,12 @@ class ModelConfig(Strict):
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or
                 parsed.username or parsed.password or parsed.query or parsed.fragment):
             raise ValueError("Provide an HTTP(S) API base URL without credentials, query or fragment")
+        self.model = (self.model or "").strip()
         self.available_models = list(dict.fromkeys(
             m.strip() for m in self.available_models if isinstance(m, str) and m.strip()
         ))[:500]
+        if not self.model and not self.available_models:
+            raise ValueError("请先拉取模型列表或手动填写至少一个模型 ID")
         return self
 
     def private_dict(self):
@@ -125,6 +128,14 @@ def selected_config(conn, owner, config_id=None):
     return decrypt(row["config"]) if row else environment_config()
 
 
+def effective_model_id(config: dict) -> str:
+    m = (config.get("model") or "").strip()
+    if m:
+        return m
+    avail = config.get("available_models") or []
+    return str(avail[0]).strip() if avail else ""
+
+
 def selected_config_summary(conn, owner):
     row = conn.execute("SELECT * FROM model_configs WHERE owner=? AND is_default=1", (owner,)).fetchone()
     if row is not None:
@@ -132,7 +143,7 @@ def selected_config_summary(conn, owner):
         return {
             "name": config["name"],
             "provider": config["provider"],
-            "model": config["model"],
+            "model": effective_model_id(config),
             "source": "user",
         }
     env_cfg = environment_config()
@@ -289,7 +300,9 @@ def create_model(config=None, *, tier: str = "main", strict_limits: bool = False
     provider_info = PROVIDERS.get(config["provider"])
     if not provider_info:
         raise RuntimeError("MODEL_NOT_CONFIGURED")
-    model_name = config["model"]
+    model_name = effective_model_id(config)
+    if not model_name:
+        raise RuntimeError("MODEL_NOT_CONFIGURED")
     if config["provider"] == "gemini" and isinstance(model_name, str) and model_name.startswith("models/"):
         model_name = model_name[len("models/"):]
     if tier == "fast":

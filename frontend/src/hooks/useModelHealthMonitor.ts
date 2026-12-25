@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { testModelConfig } from '../api';
+import { fetchModelHealth, testModelConfig } from '../api';
 import type { AgentModels, ModelConfigPublic } from '../types';
 import {
   getHealthIntervalMin,
+  mergeModelHealthSnapshot,
   recordModelHealth,
   subscribeModelHealth,
 } from '../utils/modelHealth';
@@ -113,6 +114,13 @@ export function useModelHealthMonitor({
       setIsSweeping(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void fetchModelHealth()
+      .then((serverMap) => mergeModelHealthSnapshot(serverMap))
+      .catch(() => {});
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled || intervalMin <= 0 || modelConfigs.length === 0) return;

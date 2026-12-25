@@ -107,6 +107,24 @@ export function getModelHealthSnapshot(): ModelHealthMap {
   return loadMap();
 }
 
+export function mergeModelHealthSnapshot(incoming: ModelHealthMap): void {
+  if (!incoming || typeof incoming !== 'object') return;
+  const current = loadMap();
+  let changed = false;
+  const next: ModelHealthMap = { ...current };
+  for (const [key, entry] of Object.entries(incoming)) {
+    if (!entry || !entry.status) continue;
+    const prev = next[key];
+    if (!prev || (entry.checkedAt || 0) > (prev.checkedAt || 0)) {
+      next[key] = entry;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveMap(next);
+  }
+}
+
 export function getHealthIntervalMin(): number {
   try {
     const raw = typeof window !== 'undefined' ? window.localStorage.getItem(INTERVAL_STORAGE_KEY) : null;

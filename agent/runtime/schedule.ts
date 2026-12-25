@@ -122,8 +122,8 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }
         const retryNote = reasoningRunaway
-          ? (disableThinking ? "模型持续纯思考无输出，已自动关闭深度思考直接生成代码" : "思考超长，已自动降档思考并直接调用工具")
-          : cut ? "输出截断，扩容并改用续写/分段编辑" : "正在修正输出";
+          ? (disableThinking ? "思考耗时过长，已切换直出模式生成几何" : "推理耗时较长，已自动提速并继续生成")
+          : cut ? "输出达到上限，已自动扩容并续写" : "正在修正输出";
         await rpc("progress",{...ref,stage:"retry",note:retryNote});
         if (reason==="missing_tool_call") force=true;
         let content: string;
@@ -141,7 +141,11 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
             "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。" : "") :
             (r.truncated && ["review","audit"].includes(role)) ? "上轮复核思考过长触发输出上限（已自动扩容）。请立即停止冗长推导，直接调用 submit_review 给出简短结论（50字以内）。" :
             r.invalid ? "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。" :
-            role==="cad" && !r.calls.length ? "上轮未调用授权工具。请直接通过工具调用 propose_cad_script（复杂几何）或 propose_design（标准/积木几何），不要只输出纯文本。" :
+            role==="cad" && !r.calls.length ? (
+              tools.includes("cad_workspace") && !tools.includes("propose_cad_script")
+                ? "上轮未调用授权工具。请直接调用 cad_workspace（如 action=\"create\" / \"append\" / \"patch\" / \"finalize\"）输出代码，不要只输出纯文本。"
+                : "上轮未调用授权工具。请直接通过工具调用 cad_workspace 或 propose_cad_script，不要只输出纯文本。"
+            ) :
             "上轮输出无效或过长。请精简内容，只调用一个授权工具，提供完整 JSON。";
         }
         messages.push({role:"user",content});

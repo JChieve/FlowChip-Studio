@@ -913,6 +913,22 @@ export async function fetchModelConfigs(): Promise<ModelConfigPublic[]> {
   return requestJson<ModelConfigPublic[]>('/api/model-configs');
 }
 
+export async function fetchModelHealth(): Promise<
+  Record<
+    string,
+    {
+      status: 'ok' | 'timeout' | 'error';
+      latencyMs?: number;
+      error?: string;
+      detail?: string;
+      vision?: boolean;
+      checkedAt: number;
+    }
+  >
+> {
+  return requestJson('/api/model-configs/health');
+}
+
 export async function createModelConfig(payload: ModelConfigInput): Promise<ModelConfigPublic> {
   return requestJson<ModelConfigPublic>('/api/model-configs', {
     method: 'POST',

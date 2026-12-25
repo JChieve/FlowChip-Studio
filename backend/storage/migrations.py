@@ -11,7 +11,7 @@ import sqlite3
 from backend.storage.db import root
 
 LOG = logging.getLogger("flowchip.migrations")
-LATEST_SCHEMA_VERSION = 5
+LATEST_SCHEMA_VERSION = 6
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -161,12 +161,42 @@ def _migrate_v5(conn):
         engine TEXT NOT NULL CHECK(engine IN ('legacy','pi')))""")
 
 
+def _migrate_v6(conn: sqlite3.Connection) -> None:
+    """v3.0.0: Persist per-model health/timeout status & per-model parameter overrides in SQLite."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS model_health (
+            owner TEXT NOT NULL,
+            selection_key TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('ok', 'timeout', 'error')),
+            latency_ms INTEGER,
+            error TEXT,
+            detail TEXT,
+            vision INTEGER NOT NULL DEFAULT 0,
+            checked_at REAL NOT NULL,
+            PRIMARY KEY (owner, selection_key)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS model_overrides (
+            owner TEXT NOT NULL,
+            selection_key TEXT NOT NULL,
+            max_tokens INTEGER,
+            timeout REAL,
+            temperature REAL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner, selection_key)
+        )
+    """)
+
+
 MIGRATIONS = [
     (1, _migrate_v1),
     (2, _migrate_v2),
     (3, _migrate_v3),
     (4, _migrate_v4),
     (5, _migrate_v5),
+    (6, _migrate_v6),
 ]
 
 

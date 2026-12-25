@@ -291,8 +291,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   const handleSave = async (andTest: boolean) => {
     setFormError(null);
-    if (!name.trim() || !model.trim() || !baseUrl.trim()) {
-      setFormError('请完整填写连接名称、Base URL 和模型 ID');
+    const syncedModels = draftModels.length > 0 ? draftModels : editingConfig?.available_models || [];
+    if (!name.trim() || !baseUrl.trim()) {
+      setFormError('请完整填写接口名称和 Base URL');
+      return;
+    }
+    if (!model.trim() && syncedModels.length === 0) {
+      setFormError('请先点击「拉取可用模型」或手动填写至少一个模型 ID');
       return;
     }
     if (!editingId && !apiKey.trim() && provider !== 'ollama') {
@@ -310,6 +315,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       model: model.trim(),
       base_url: baseUrl.trim(),
       api_key: apiKey.trim() || null,
+      available_models: syncedModels,
       max_tokens: limit,
       timeout: 60,
       max_retries: 1,
@@ -605,7 +611,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             )}
                           </div>
                           <span className="mono truncate text-[10.5px] text-[var(--text-3)]">
-                            {cfg.model}
+                            {cfg.model ||
+                              (cfg.available_models?.length
+                                ? `已同步 ${cfg.available_models.length} 个模型`
+                                : cfg.provider)}
                           </span>
                         </button>
                       );
@@ -728,7 +737,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-[var(--text-2)]">默认模型 ID</span>
+                    <span className="text-[11px] text-[var(--text-2)]">
+                      可用模型（聚合网关拉取后可留空，私有单模型接口可手填）
+                    </span>
                     <button
                       type="button"
                       disabled={discovering}
@@ -743,7 +754,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="填完 URL 和 API Key 后会自动拉取，也可手动输入"
+                    placeholder="可选：留空则平权使用下方已拉取模型；不支持拉取时可手动输入模型 ID"
                     className="fc-input mono w-full"
                   />
                   {(() => {

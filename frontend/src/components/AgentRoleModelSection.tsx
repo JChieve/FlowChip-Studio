@@ -162,11 +162,13 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
   type Candidate = { value: string; configId: string; provider: string; modelOverride?: string; modelId: string; profile: ModelProfile; isDefaultCfg: boolean };
 
   const allCandidates: Candidate[] = modelConfigs.flatMap((cfg) => {
-    const items: Candidate[] = [
-      { value: cfg.id, configId: cfg.id, provider: cfg.provider, modelId: cfg.model, profile: classifyModel(cfg.model), isDefaultCfg: cfg.is_default },
-    ];
+    const items: Candidate[] = [];
+    const primary = (cfg.model || '').trim();
+    if (primary) {
+      items.push({ value: cfg.id, configId: cfg.id, provider: cfg.provider, modelId: primary, profile: classifyModel(primary), isDefaultCfg: cfg.is_default });
+    }
     for (const mid of cfg.available_models || []) {
-      if (mid && mid !== cfg.model) {
+      if (mid && mid !== primary) {
         items.push({
           value: `${cfg.id}::${mid}`,
           configId: cfg.id,
@@ -196,7 +198,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     smartAbortRef.current = controller;
     setSmartAssigning(true);
     setSmartSummary(null);
-    setSmartProgress('正在请 AI 分析你的模型列表并规划角色分工…');
+    setSmartProgress('正在分析可用模型并匹配最优角色方案…');
 
     const byValue = new Map(allCandidates.map((c) => [c.value, c]));
     let aiReason = '';
@@ -231,7 +233,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       // Graceful fallback to local heuristic ordering
     }
     if (controller.signal.aborted) return;
-    setSmartProgress('AI 规划完成，正在实测候选模型连通性与速度…');
+    setSmartProgress('正在实测候选模型连通性与响应速度…');
 
     const dedupe = (list: Candidate[], limit = 6): Candidate[] => {
       const seen = new Set<string>();
@@ -326,14 +328,13 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     const pickBestPassing = async (
       queue: Candidate[],
-      vision: boolean
+      vision: boolean,
+      preferQualityOrder: boolean
     ): Promise<{ candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } | null> => {
       if (queue.length === 0) return null;
-      // Probe top 3 candidates in parallel and pick the fastest responsive passing model
-      // (penalizing heavy-thinking or slow >8s probe responses so sluggish nodes aren't chosen first).
       const topBatch = queue.slice(0, 3);
       const batchResults = await Promise.all(
-        topBatch.map(async (c) => {
+        topBatch.map(async (c, idx) => {
           if (controller.signal.aborted) return null;
           const res = await probeCandidate(c, vision);
           if (controller.signal.aborted) return null;
@@ -341,22 +342,34 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
             skippedKeys.add(`${c.value}|${vision ? 'v' : 't'}`);
             return null;
           }
-          return { candidate: c, result: res };
+          return { candidate: c, result: res, rank: idx };
         })
       );
       if (controller.signal.aborted) return null;
       const passing = batchResults.filter(
-        (x): x is { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } => x !== null
+        (x): x is { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }>; rank: number } => x !== null
       );
       if (passing.length > 0) {
-        const score = (item: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> }) => {
-          const lat = typeof item.result.latency_ms === 'number' ? item.result.latency_ms : 5000;
-          const slowPenalty = lat > 8000 ? 6000 : 0;
-          const heavyPenalty = item.candidate.profile.isHeavyThinking ? 3500 : 0;
-          return lat + slowPenalty + heavyPenalty;
-        };
-        passing.sort((a, b) => score(a) - score(b));
-        return passing[0];
+        if (preferQualityOrder) {
+          // For critical roles (CAD / simulation / vision), preserve quality rank (#1 -> #2 -> #3);
+          // only demote a higher-ranked model if its simple probe was severely slow (>8s) while a faster one passed.
+          passing.sort((a, b) => {
+            const aSlow = (a.result.latency_ms ?? 0) > 8000 ? 1 : 0;
+            const bSlow = (b.result.latency_ms ?? 0) > 8000 ? 1 : 0;
+            if (aSlow !== bSlow) return aSlow - bSlow;
+            return a.rank - b.rank;
+          });
+        } else {
+          // For fast roles (main / review / audit), pick the fastest responsive passing model.
+          const score = (item: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> }) => {
+            const lat = typeof item.result.latency_ms === 'number' ? item.result.latency_ms : 5000;
+            const slowPenalty = lat > 8000 ? 6000 : 0;
+            const heavyPenalty = item.candidate.profile.isHeavyThinking ? 3500 : 0;
+            return lat + slowPenalty + heavyPenalty;
+          };
+          passing.sort((a, b) => score(a) - score(b));
+        }
+        return { candidate: passing[0].candidate, result: passing[0].result };
       }
       // Fallback: probe remaining candidates sequentially
       for (const c of queue.slice(3)) {
@@ -371,9 +384,9 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
     try {
       const [fastWin, strongWin, visionWin] = await Promise.all([
-        pickBestPassing(fastQueue, false),
-        pickBestPassing(strongQueue, false),
-        pickBestPassing(visionQueue, true),
+        pickBestPassing(fastQueue, false, false),
+        pickBestPassing(strongQueue, false, true),
+        pickBestPassing(visionQueue, true, true),
       ]);
 
       if (controller.signal.aborted) return;
@@ -424,7 +437,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
       const parts: string[] = [];
       if (assigned.length > 0) parts.push(`已实测并分配：${assigned.join('；')}`);
-      if (aiReason) parts.push(`AI 建议：${aiReason}`);
+      if (aiReason) parts.push(`推荐说明：${aiReason}`);
       if (missing.length > 0) parts.push(`${missing.join('、')}未找到通过测试的可用模型（已保持原设置）`);
       if (skippedKeys.size > 0) parts.push(`已自动跳过 ${skippedKeys.size} 个超时或测试失败的候选`);
       setSmartSummary({
@@ -625,19 +638,22 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       </option>
                     )}
                     {modelConfigs.map((cfg) => {
-                      const extras = (cfg.available_models || []).filter((m) => m && m !== cfg.model);
-                      if (extras.length === 0) {
+                      const primary = (cfg.model || '').trim();
+                      const extras = (cfg.available_models || []).filter((m) => m && m !== primary);
+                      if (extras.length === 0 && primary) {
                         return (
                           <option key={cfg.id} value={cfg.id}>
-                            {cfg.name} ({cfg.model}){classifyModel(cfg.model).badge}{formatHealthOptionTag(healthMap[cfg.id])}
+                            {cfg.name} ({primary}){classifyModel(primary).badge}{formatHealthOptionTag(healthMap[cfg.id])}
                           </option>
                         );
                       }
                       return (
                         <optgroup key={cfg.id} label={cfg.name}>
-                          <option value={cfg.id}>
-                            {cfg.model}（默认）{classifyModel(cfg.model).badge}{formatHealthOptionTag(healthMap[cfg.id])}
-                          </option>
+                          {primary && (
+                            <option value={cfg.id}>
+                              {primary}{classifyModel(primary).badge}{formatHealthOptionTag(healthMap[cfg.id])}
+                            </option>
+                          )}
                           {extras.slice(0, 80).map((mid) => {
                             const optKey = `${cfg.id}::${mid}`;
                             return (
