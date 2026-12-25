@@ -26,6 +26,7 @@ LOG = logging.getLogger("flowchip.llm_client")
 # Remember (base_url, model) pairs whose gateway rejects OpenAI `reasoning_effort` with HTTP 400/422
 # so we don't waste round-trips and can jump straight to `disable_thinking` on runaway reasoning.
 _UNSUPPORTED_REASONING_EFFORT: set[tuple[str, str]] = set()
+_ANTHROPIC_PROTOCOL_ENDPOINTS: set[tuple[str, str]] = set()
 _UNSUPPORTED_LOCK = threading.Lock()
 
 
@@ -37,6 +38,42 @@ def _is_reasoning_effort_unsupported(key: tuple[str, str]) -> bool:
 def _mark_reasoning_effort_unsupported(key: tuple[str, str]) -> None:
     with _UNSUPPORTED_LOCK:
         _UNSUPPORTED_REASONING_EFFORT.add(key)
+
+
+def _needs_anthropic_protocol(key: tuple[str, str]) -> bool:
+    with _UNSUPPORTED_LOCK:
+        return key in _ANTHROPIC_PROTOCOL_ENDPOINTS
+
+
+def _mark_needs_anthropic_protocol(key: tuple[str, str]) -> None:
+    with _UNSUPPORTED_LOCK:
+        _ANTHROPIC_PROTOCOL_ENDPOINTS.add(key)
+
+
+def _is_anthropic_messages_required(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status is None and getattr(exc, "response", None) is not None:
+        status = getattr(exc.response, "status_code", None)
+    if status not in {400, 404, 422}:
+        return False
+    msg = str(exc).lower()
+    return (
+        "anthropic messages" in msg
+        or "messages shape" in msg
+        or ("must be called via" in msg and "/messages" in msg)
+        or ("use" in msg and "/v1/messages" in msg)
+    )
+
+
+def _anthropic_base_url(base_url: str | None) -> str | None:
+    if not base_url:
+        return None
+    clean = base_url.strip().rstrip("/")
+    if clean.endswith("/chat/completions"):
+        clean = clean[: -len("/chat/completions")].rstrip("/")
+    if clean.endswith("/v1"):
+        clean = clean[:-3].rstrip("/")
+    return clean or None
 
 
 @dataclass
@@ -400,7 +437,32 @@ class NativeChatModel:
         norm = _normalize_messages(messages)
         if self.protocol == "anthropic":
             return self._invoke_anthropic(norm, on_text_delta=on_text_delta)
-        return self._invoke_openai(norm, on_text_delta=on_text_delta)
+        endpoint_key = (str(self.base_url or ""), str(self.model or ""))
+        if _needs_anthropic_protocol(endpoint_key) and self.client is None:
+            return self._invoke_anthropic(
+                norm,
+                on_text_delta=on_text_delta,
+                base_url_override=_anthropic_base_url(self.base_url),
+                include_bearer_auth=True,
+            )
+        try:
+            return self._invoke_openai(norm, on_text_delta=on_text_delta)
+        except Exception as exc:
+            if self.client is None and _is_anthropic_messages_required(exc):
+                _mark_needs_anthropic_protocol(endpoint_key)
+                anth_base = _anthropic_base_url(self.base_url)
+                LOG.info(
+                    "Gateway requires Anthropic Messages protocol for model=%s; auto-switching to %s/v1/messages",
+                    self.model,
+                    anth_base or "default",
+                )
+                return self._invoke_anthropic(
+                    norm,
+                    on_text_delta=on_text_delta,
+                    base_url_override=anth_base,
+                    include_bearer_auth=True,
+                )
+            raise
 
     def _invoke_openai(
         self,
@@ -723,23 +785,29 @@ class NativeChatModel:
         messages: list[LLMMessage],
         *,
         on_text_delta: Callable[[str], None] | None = None,
+        base_url_override: str | None = None,
+        include_bearer_auth: bool = False,
     ) -> LLMResponse:
         from anthropic import Anthropic
 
         owned_sdk_client: Any = None
         if self.client is not None:
             client = self.client
-        elif self._client is not None:
+        elif self._client is not None and base_url_override is None:
             client = self._client
         else:
+            effective_base = base_url_override if base_url_override is not None else self.base_url
             kwargs: dict[str, Any] = {
                 "api_key": self.api_key,
-                "base_url": self.base_url,
+                "base_url": effective_base,
                 "timeout": self.timeout,
                 "max_retries": self.max_retries,
             }
-            if self.default_headers:
-                kwargs["default_headers"] = self.default_headers
+            headers = dict(self.default_headers or {})
+            if include_bearer_auth and self.api_key and "Authorization" not in headers:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            if headers:
+                kwargs["default_headers"] = headers
             if self.http_client is not None:
                 kwargs["http_client"] = self.http_client
             owned_sdk_client = Anthropic(**kwargs)

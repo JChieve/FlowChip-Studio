@@ -429,9 +429,10 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         parts.push(`失败原因：${Array.from(failureReasons).slice(0, 3).join('；')}`);
       }
       if (skippedKeys.size > 0) parts.push(`已跳过 ${skippedKeys.size} 个不可用或额度受限的候选`);
+      const cleaned = parts.map((p) => p.replace(/[。]+$/g, '').trim()).filter(Boolean);
       setSmartSummary({
         ok: assigned.length > 0 && missing.length === 0,
-        text: parts.join('。') || '没有可测试的候选模型。',
+        text: cleaned.length > 0 ? `${cleaned.join('。')}。` : '没有可测试的候选模型。',
       });
     } finally {
       if (smartAbortRef.current === controller) {

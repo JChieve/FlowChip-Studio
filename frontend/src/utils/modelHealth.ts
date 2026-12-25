@@ -130,10 +130,10 @@ export function formatQuotaExhaustedHint(detail?: string): string {
     if (!Number.isNaN(dt.getTime())) {
       const pad = (n: number) => String(n).padStart(2, '0');
       const localStr = `${dt.getFullYear()}/${pad(dt.getMonth() + 1)}/${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-      return `当前接口套餐额度已用尽（将于 ${localStr} 重置），请等待重置、升级套餐或切换其他接口。`;
+      return `当前接口套餐额度已用尽（将于 ${localStr} 重置），请等待重置、升级套餐或切换其他接口`;
     }
   }
-  return '当前接口套餐额度已用尽，请升级套餐、开启按量计费或切换其他可用接口。';
+  return '当前接口套餐额度已用尽，请升级套餐、开启按量计费或切换其他可用接口';
 }
 
 export function formatProbeFailureReason(error?: string, detail?: string): string {

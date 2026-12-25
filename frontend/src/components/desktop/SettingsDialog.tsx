@@ -449,7 +449,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         else if (scheduler.hasAnthropicMismatch(editingConfig.id)) {
           parts.push('已自动跳过同接口不兼容 OpenAI 协议的 Claude 模型');
         }
-        setBatchSummary({ ok: passed > 0 && !exhausted, text: parts.join('。') });
+        const cleaned = parts.map((p) => p.replace(/[。]+$/g, '').trim()).filter(Boolean);
+        setBatchSummary({ ok: passed > 0 && !exhausted, text: `${cleaned.join('。')}。` });
       }
     } finally {
       if (batchAbortRef.current === controller) batchAbortRef.current = null;
