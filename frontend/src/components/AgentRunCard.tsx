@@ -302,7 +302,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
 
   if (!board || !summary) return null;
   const usage = board.tasks.map(t => t.metrics).filter(m => !!m)
-    .sort((a, b) => b.steps - a.steps || b.used - a.used)[0];
+    .sort((a, b) => b.steps - a.steps || (b.total_used ?? b.used) - (a.total_used ?? a.used) || b.used - a.used)[0];
 
   const togglePanel = (panel: DetailPanel) => {
     setActivePanel((prev) => (prev === panel ? 'none' : panel));

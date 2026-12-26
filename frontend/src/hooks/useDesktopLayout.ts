@@ -4,11 +4,13 @@ import type { DesktopSettingsTab } from '../components/desktop/SettingsDialog';
 import type { ViewportTab } from '../components/desktop/ViewportPanel';
 
 const THEME_KEY = 'flowchip_desktop_theme';
+const LEGACY_THEME_KEY = 'fc-desktop-theme';
 
 export function useDesktopLayout() {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
-    localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'
-  );
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(LEGACY_THEME_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  });
   const [activeNav, setActiveNav] = useState<DesktopNav>('workbench');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewportOpen, setViewportOpen] = useState(true);

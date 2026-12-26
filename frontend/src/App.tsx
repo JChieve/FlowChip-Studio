@@ -191,6 +191,19 @@ export const App: React.FC = () => {
       // ignore
     }
   }, []);
+
+  const handleSelectComposerModel = useCallback((val: string | null) => {
+    setSelectedModelConfigId(val);
+    if (val === null) {
+      // Explicitly clicking "默认" in ModelPicker clears any `main` role override so it actually reverts to default
+      setAgentModels((prev) => {
+        if (!prev.main) return prev;
+        const next = { ...prev };
+        delete next.main;
+        return next;
+      });
+    }
+  }, []);
   const agentModeRef = useRef<AgentMode>(agentMode);
   agentModeRef.current = agentMode;
 
@@ -1021,6 +1034,14 @@ export const App: React.FC = () => {
           ? `基于标准模板「${loadedTemplate.name}」（${loadedTemplate.desc}；${loadedTemplate.specs.join('，')}；通道高度 ${loadedTemplate.design.geometry.channel_height} μm）：${clean}`
           : clean;
 
+      const effectiveRoleModels = selectedModelConfigId
+        ? (() => {
+            const next = { ...sanitizedRoleModels };
+            delete next.main;
+            return next;
+          })()
+        : sanitizedRoleModels;
+
       const runPayload = {
         message: effectiveMessage,
         thread_id:
@@ -1037,8 +1058,8 @@ export const App: React.FC = () => {
         reasoning_effort: reasoningDepth,
         agent_mode: supportsMultiAgent ? agentMode : undefined,
         agent_models:
-          supportsMultiAgent && Object.keys(sanitizedRoleModels).length > 0
-            ? sanitizedRoleModels
+          supportsMultiAgent && Object.keys(effectiveRoleModels).length > 0
+            ? effectiveRoleModels
             : undefined,
       };
       const reqOpts = {
@@ -1471,7 +1492,7 @@ export const App: React.FC = () => {
                 }}
                 modelConfigs={modelConfigs}
                 selectedModelConfigId={effectiveSelectedModelConfigId}
-                onSelectModelConfig={setSelectedModelConfigId}
+                onSelectModelConfig={handleSelectComposerModel}
                 reasoningDepth={reasoningDepth}
                 onSelectReasoningDepth={handleSelectReasoningDepth}
                 onOpenModelSettings={() => {

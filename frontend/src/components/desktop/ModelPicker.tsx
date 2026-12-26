@@ -164,7 +164,16 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
                 </div>
                 {grp.models.map((modelId) => {
                   const optVal = `${grp.configId}::${modelId}`;
-                  const selected = value === optVal;
+                  const parsedVal = value ? parseModelSelection(value) : null;
+                  const cfgPrimary = modelConfigs.find((c) => c.id === grp.configId)?.model;
+                  const selected =
+                    value === optVal ||
+                    Boolean(
+                      parsedVal &&
+                        parsedVal.configId === grp.configId &&
+                        !parsedVal.modelOverride &&
+                        modelId === cfgPrimary
+                    );
                   return (
                     <button
                       key={optVal}

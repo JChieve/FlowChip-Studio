@@ -54,15 +54,16 @@ def _clean_ring_points(raw_pts: list[tuple[float, float]]) -> list[tuple[float, 
     if len(pts) < 3:
         return pts
 
-    # Iteratively drop collinear vertices (perpendicular deviation <= 1e-3 um & forward direction).
-    for _ in range(8):
+    # Sequentially drop strictly collinear vertices against the last kept vertex so finely
+    # tessellated large-radius curves are never collapsed simultaneously.
+    for _ in range(4):
         n = len(pts)
         if n < 3:
             break
-        keep: list[tuple[float, float]] = []
+        keep: list[tuple[float, float]] = [pts[0]]
         changed = False
-        for i in range(n):
-            p_prev = pts[(i - 1) % n]
+        for i in range(1, n):
+            p_prev = keep[-1]
             p_cur = pts[i]
             p_next = pts[(i + 1) % n]
             ux, uy = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
@@ -77,10 +78,23 @@ def _clean_ring_points(raw_pts: list[tuple[float, float]]) -> list[tuple[float, 
             if lw > 1e-5:
                 dot = (ux * vx + uy * vy) / (lu * lv)
                 perp = abs(ux * wy - uy * wx) / lw
-                if dot > 0.999998 and perp <= 1e-3:
+                if dot > 0.999999 and perp <= 1e-3:
                     changed = True
                     continue
             keep.append(p_cur)
+        # Also check wrap-around collinearity of keep[0]
+        if len(keep) >= 3:
+            p_prev, p_cur, p_next = keep[-1], keep[0], keep[1]
+            ux, uy = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+            vx, vy = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+            wx, wy = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
+            lu, lv, lw = math.hypot(ux, uy), math.hypot(vx, vy), math.hypot(wx, wy)
+            if lu > 1e-5 and lv > 1e-5 and lw > 1e-5:
+                dot = (ux * vx + uy * vy) / (lu * lv)
+                perp = abs(ux * wy - uy * wx) / lw
+                if dot > 0.999999 and perp <= 1e-3:
+                    keep.pop(0)
+                    changed = True
         pts = keep
         if not changed:
             break
@@ -105,13 +119,9 @@ def _fit_single_circle(
     m = len(span)
     if m < 4:
         return None
-    # Use start, middle, end points (skipping any tiny micro-stub at endpoints for seed stability)
-    i0 = 1 if m >= 6 and math.hypot(span[1][0] - span[0][0], span[1][1] - span[0][1]) < 0.25 else 0
-    i2 = m - 2 if m >= 6 and math.hypot(span[-1][0] - span[-2][0], span[-1][1] - span[-2][1]) < 0.25 else m - 1
-    i1 = (i0 + i2) // 2
-    if i1 <= i0 or i1 >= i2:
-        return None
-    circ = _circle_from_3pts(span[i0], span[i1], span[i2])
+    # Use exact endpoints (0, mid, m-1) so the fitted circle passes through both endpoints
+    # with zero gap against adjacent LINE/SPLINE segments.
+    circ = _circle_from_3pts(span[0], span[m // 2], span[-1])
     if circ is None:
         return None
     cx, cy, r = circ
@@ -198,10 +208,13 @@ def add_ring_to_dxf(msp: Any, raw_pts: list[tuple[float, float]], layer: str) ->
         next_len = elens[(k + 1) % n]
         t_start = turns[k]
         t_end = turns[(k + 1) % n]
+        # Ignore <0.5 um union-seam micro-stubs when applying the chord-ratio test
+        eff_prev = prev_len if prev_len >= 0.5 else elens[(k - 2) % n]
+        eff_next = next_len if next_len >= 0.5 else elens[(k + 2) % n]
         if (t_start > 0.42 and t_end > 0.42) or (
-            elens[k] >= 2.0 and elens[k] > max(prev_len, next_len) * 2.2
+            elens[k] >= 2.0 and elens[k] > max(eff_prev, eff_next) * 2.2
         ) or (
-            elens[k] >= 5.0 and (elens[k] > prev_len * 2.8 or elens[k] > next_len * 2.8)
+            elens[k] >= 5.0 and ((eff_prev >= 0.5 and elens[k] > eff_prev * 2.8) or (eff_next >= 0.5 and elens[k] > eff_next * 2.8))
         ):
             is_straight_edge[k] = True
 
@@ -312,7 +325,17 @@ def add_ring_to_dxf(msp: Any, raw_pts: list[tuple[float, float]], layer: str) ->
                 sa, ea = math.degrees(a1), math.degrees(a0)
             msp.add_arc((cx, cy), radius=r, start_angle=sa, end_angle=ea, dxfattribs={"layer": layer})
         elif kind == "spline":
-            msp.add_spline(fit_points=seg[1], dxfattribs={"layer": layer})
+            try:
+                # Emit full cubic B-spline with control points + knot vector for universal
+                # SolidWorks / AutoCAD / FreeCAD / COMSOL / KLayout compatibility.
+                msp.add_spline_control_frame(
+                    fit_points=seg[1],
+                    degree=3,
+                    method="chord",
+                    dxfattribs={"layer": layer},
+                )
+            except Exception:
+                msp.add_lwpolyline(seg[1], close=False, dxfattribs={"layer": layer})
 
 
 def export_dxf(
@@ -416,14 +439,15 @@ def export_dxf(
                         },
                     )
 
-    min_x, max_x = min(all_xs), max(all_xs)
-    min_y, max_y = min(all_ys), max(all_ys)
-    doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
-    doc.header["$EXTMAX"] = (max_x, max_y, 0.0)
-    if hasattr(doc, "set_modelspace_vport"):
-        span = max(max_x - min_x, max_y - min_y, 1.0)
-        doc.set_modelspace_vport(
-            height=span * 1.2,
-            center=((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),
-        )
+    if all_xs and all_ys:
+        min_x, max_x = min(all_xs), max(all_xs)
+        min_y, max_y = min(all_ys), max(all_ys)
+        doc.header["$EXTMIN"] = (min_x, min_y, 0.0)
+        doc.header["$EXTMAX"] = (max_x, max_y, 0.0)
+        if hasattr(doc, "set_modelspace_vport"):
+            span = max(max_x - min_x, max_y - min_y, 1.0)
+            doc.set_modelspace_vport(
+                height=span * 1.2,
+                center=((min_x + max_x) / 2.0, (min_y + max_y) / 2.0),
+            )
     doc.saveas(dxf_path)

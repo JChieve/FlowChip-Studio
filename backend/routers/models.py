@@ -211,8 +211,8 @@ def _load_model_health(owner_id: str) -> dict[str, dict]:
             ).fetchall()
         out: dict[str, dict] = {}
         for r in rows:
-            if r["error"] == "MODEL_RATE_LIMITED":
-                continue
+            # Note: _save_model_health already skips transient 429s and only persists
+            # quota-exhausted MODEL_RATE_LIMITED entries, so preserve them here.
             out[r["selection_key"]] = {
                 "status": r["status"],
                 "latencyMs": r["latency_ms"],
@@ -442,14 +442,17 @@ def register_routes(app, owner):
         compact_list = []
         for c in body.candidates[:80]:
             h_db = db_health.get(c.value) or {}
+            h_vis = db_health.get(f"{c.value}::vision") or {}
             h_status = c.health_status or h_db.get("status")
             h_lat = c.latency_ms if c.latency_ms is not None else h_db.get("latencyMs")
+            vis_status = h_vis.get("status")
             compact_list.append({
                 "value": c.value,
                 "model_id": c.model_id,
                 "provider": c.provider,
                 "is_default": c.is_default,
                 **({"health": h_status} if h_status else {}),
+                **({"vision_health": vis_status} if vis_status else {}),
                 **({"latency_ms": h_lat} if h_lat is not None else {}),
             })
         prompt = (
@@ -459,7 +462,7 @@ def register_routes(app, owner):
             "3. vision（图纸复核 / 仿真云图诊断）：优先选择轻量、高性价比且真正支持图像多模态输入的 VLM（如 glm-5v-turbo / qwen3-vl-plus / gemini-flash）。\n"
             "规则：\n"
             "- 只能从候选列表的 `value` 字段原样挑选；\n"
-            "- 若某候选已标明 `health: \"timeout\"` 或 `health: \"error\"`，尽量避开（排在最后或不选）；\n"
+            "- 若某候选已标明 `health: \"timeout\"` 或 `health: \"error\"`（或视觉角色的 `vision_health` 非 `\"ok\"`），尽量避开（排在最后或不选）；\n"
             "- 严格只输出一个 JSON 对象，不要 markdown 代码块或额外解释，格式如下：\n"
             "{\"fast\": [\"value1\", \"value2\"], \"strong\": [\"value1\", \"value2\"], \"vision\": [\"value1\", \"value2\"], \"reason\": \"一句话中文说明性价比推荐依据\"}\n\n"
             f"候选模型列表：\n{llm.encode(compact_list)}"

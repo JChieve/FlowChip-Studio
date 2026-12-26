@@ -93,22 +93,54 @@ def _ring_contains_ring(outer: list[tuple[float, float]], inner: list[tuple[floa
 
 
 def _shapes_from_dxf(dxf_path: Path) -> list[dict[str, Any]]:
+    from ezdxf import path as ezdxf_path
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize
+
     doc = ezdxf.readfile(str(dxf_path))
     msp = doc.modelspace()
     rings: list[dict[str, Any]] = []
-    for entity in msp.query("LWPOLYLINE"):
-        raw = [(float(p[0]), float(p[1])) for p in entity.get_points("xy")]
-        pts = _dedup_ring(raw)
-        if len(pts) < 3:
-            continue
-        area = abs(_polygon_area(pts))
-        if area <= 1e-4:
-            continue
+    open_by_layer: dict[str, list[LineString]] = {}
+
+    for entity in msp:
+        etype = entity.dxftype()
         layer = str(entity.dxf.get("layer", "0")).strip().upper()
-        rings.append({"pts": pts, "area": area, "layer": layer})
+        if layer in {"ANNOTATIONS", "ALIGNMENT"}:
+            continue
+        if etype in {"LWPOLYLINE", "CIRCLE"}:
+            try:
+                p = ezdxf_path.make_path(entity)
+                raw = [(float(v.x), float(v.y)) for v in p.flattening(distance=0.5)]
+            except Exception:
+                raw = [(float(pt[0]), float(pt[1])) for pt in entity.get_points("xy")] if etype == "LWPOLYLINE" else []
+            pts = _dedup_ring(raw)
+            if len(pts) < 3:
+                continue
+            area = abs(_polygon_area(pts))
+            if area <= 1e-4:
+                continue
+            rings.append({"pts": pts, "area": area, "layer": layer})
+        elif etype in {"LINE", "ARC", "SPLINE"}:
+            try:
+                p = ezdxf_path.make_path(entity)
+                coords = [(round(float(v.x), 3), round(float(v.y), 3)) for v in p.flattening(distance=0.5)]
+                if len(coords) >= 2:
+                    open_by_layer.setdefault(layer, []).append(LineString(coords))
+            except Exception:
+                continue
+
+    for layer, segs in open_by_layer.items():
+        for poly in polygonize(segs):
+            pts = _dedup_ring([(float(x), float(y)) for x, y in poly.exterior.coords])
+            if len(pts) < 3:
+                continue
+            area = abs(_polygon_area(pts))
+            if area <= 1e-4:
+                continue
+            rings.append({"pts": pts, "area": area, "layer": layer})
 
     if not rings:
-        raise ValueError("No closed LWPOLYLINE found in geometry.dxf")
+        raise ValueError("No closed geometry found in geometry.dxf")
 
     has_explicit_hole_layer = any(r["layer"] == "HOLES" or r["layer"].endswith("_HOLES") for r in rings)
     exteriors: list[dict[str, Any]] = []
@@ -1493,7 +1525,7 @@ if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 2:
-        print("Usage: python -m engineering.comsol_solver <job_dir> [template_version]", file=sys.stderr)
+        print("Usage: python -m engineering.comsol.solver <job_dir> [template_version]", file=sys.stderr)
         sys.exit(2)
     target_dir = Path(sys.argv[1])
     tpl = sys.argv[2] if len(sys.argv) >= 3 else DEFAULT_TEMPLATE_VERSION

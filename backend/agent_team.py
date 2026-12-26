@@ -163,6 +163,8 @@ class Team:
         def invoke(model, messages):
             if not self.reserve():
                 raise RuntimeError("AGENT_BUDGET")
+            if self.reasoning_effort == "off" and hasattr(model, "with_disable_thinking"):
+                model = model.with_disable_thinking(True)
             def call(bounded):
                 ident = uid()
                 self.trace(task, role, 1, "model_start", call_id=ident, limit=bounded.max_tokens)
@@ -252,11 +254,17 @@ class Team:
                 WHERE id=? AND run_id=? AND role=? AND state='running'
             """, (state, attempt, None if state == "running" else now(), task_id, self.run_id, role))
             if changed.rowcount:
+                with self.budget.lock:
+                    used = self.budget.used
+                    input_used = self.budget.input_used
+                    steps = self.budget.calls
+                    limit = self.budget.limit
+                    max_steps = self.budget.steps
                 event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage=stage, attempt=attempt,
-                      used=self.budget.used, input_used=self.budget.input_used,
-                      total_used=self.budget.input_used + self.budget.used,
-                      budget=self.budget.limit, steps=self.budget.calls,
-                      max_steps=self.budget.steps, **details)
+                      used=used, input_used=input_used,
+                      total_used=input_used + used,
+                      budget=limit, steps=steps,
+                      max_steps=max_steps, **details)
 
     def tell(self, sender, recipient, body):
         with db(write=True) as conn:

@@ -387,6 +387,17 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                     {modelConfigs.map((cfg) => {
                       const primary = (cfg.model || '').trim();
                       const extras = (cfg.available_models || []).filter((m) => m && m !== primary);
+                      const parsedSel = selectedId ? parseModelSelection(selectedId) : null;
+                      const visibleExtras = extras.slice(0, 80);
+                      if (
+                        parsedSel &&
+                        parsedSel.configId === cfg.id &&
+                        parsedSel.modelOverride &&
+                        parsedSel.modelOverride !== primary &&
+                        !visibleExtras.includes(parsedSel.modelOverride)
+                      ) {
+                        visibleExtras.push(parsedSel.modelOverride);
+                      }
                       if (extras.length === 0 && primary) {
                         return (
                           <option key={cfg.id} value={cfg.id}>
@@ -401,7 +412,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                               {primary}{classifyModel(primary).badge}{formatHealthOptionTag(getModelHealthEntry(healthMap, cfg.id, isVisionRole))}
                             </option>
                           )}
-                          {extras.slice(0, 80).map((mid) => {
+                          {visibleExtras.map((mid) => {
                             const optKey = `${cfg.id}::${mid}`;
                             return (
                               <option key={optKey} value={optKey}>

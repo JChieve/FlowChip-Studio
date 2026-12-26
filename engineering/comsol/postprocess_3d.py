@@ -152,7 +152,7 @@ def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None
         n_verts = len(coords)
 
         for i, (x, y, z) in enumerate(coords):
-            zv = z if (dimension == "3D" and z != 0.0) else mid_z
+            zv = z if dimension == "3D" else mid_z
             positions.extend((round(x, 2), round(y, 2), round(zv, 2)))
             if x < min_xyz[0]:
                 min_xyz[0] = x

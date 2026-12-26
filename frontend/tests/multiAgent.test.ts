@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { buildTrace, type TraceEvent } from '../src/utils/agentTrace';
+import { classifyModel } from '../src/utils/modelSelection';
 import {
   evictConfigHealth,
   formatProbeFailureReason,
@@ -1157,4 +1158,25 @@ test('modelHealth separates vision vs text keys and evicts deleted config entrie
   const snapAfter = getModelHealthSnapshot();
   assert.equal(getModelHealthEntry(snapAfter, key, false), undefined);
   assert.equal(getModelHealthEntry(snapAfter, key, true), undefined);
+});
+
+test('classifyModel does not misclassify gemini or minimax as fast mini models', () => {
+  const gemPro = classifyModel('gemini-2.5-pro');
+  assert.equal(gemPro.isFast, false);
+  assert.equal(gemPro.isStrong, true);
+  assert.equal(gemPro.isExpensive, true);
+
+  const mm4 = classifyModel('minimax-m4');
+  assert.equal(mm4.isFast, false);
+  assert.equal(mm4.isStrong, true);
+  assert.equal(mm4.isExpensive, false);
+
+  const gptMini = classifyModel('gpt-4o-mini');
+  assert.equal(gptMini.isFast, true);
+  assert.equal(gptMini.isExpensive, false);
+
+  const dsPro = classifyModel('deepseek-v4-pro-0813');
+  assert.equal(dsPro.isFast, false);
+  assert.equal(dsPro.isStrong, true);
+  assert.equal(dsPro.isExpensive, false);
 });

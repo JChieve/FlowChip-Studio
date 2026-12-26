@@ -48,9 +48,9 @@ function estimateTextWidth(text: string, fontSize = 11): number {
 
 function ringToPathD(pts: [number, number][]): string {
   if (pts.length < 3) return '';
-  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  let d = `M${pts[0][0].toFixed(2)},${pts[0][1].toFixed(2)}`;
   for (let i = 1; i < pts.length; i++) {
-    d += `L${pts[i][0].toFixed(1)},${pts[i][1].toFixed(1)}`;
+    d += `L${pts[i][0].toFixed(2)},${pts[i][1].toFixed(2)}`;
   }
   return `${d}Z`;
 }
@@ -281,20 +281,28 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       const dx = e.clientX - (rect.left + rect.width / 2);
       const dy = e.clientY - (rect.top + rect.height / 2);
       const ratio = nextZoom / curZoom;
-      setZoom(nextZoom);
-      setPan({
+      const nextPan = {
         x: dx - (dx - curPan.x) * ratio,
         y: dy - (dy - curPan.y) * ratio,
-      });
+      };
+      zoomPanRef.current = { zoom: nextZoom, pan: nextPan };
+      setZoom(nextZoom);
+      setPan(nextPan);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    // Do not hijack clicks on floating toolbar buttons, mode switcher, or badges
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, .canvas-toolbar, .canvas-mode-switch, .canvas-info')) {
+      return;
+    }
     // Allow direct left-click pan when zoomed in (>100%) or panMode enabled, plus middle-click anytime
     const allowLeftPan = e.button === 0 && (panMode || zoom > 100);
     if (!allowLeftPan && e.button !== 1) return;
+    e.preventDefault();
     dragRef.current = {
       active: true,
       startX: e.clientX,
@@ -306,10 +314,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!dragRef.current.active) return;
-    setPan({
+    const nextPan = {
       x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
       y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-    });
+    };
+    zoomPanRef.current = { zoom: zoomPanRef.current.zoom, pan: nextPan };
+    setPan(nextPan);
   };
 
   const handleMouseUp = () => {
@@ -317,8 +327,20 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   };
 
   const resetView = () => {
+    zoomPanRef.current = { zoom: 100, pan: { x: 0, y: 0 } };
     setZoom(100);
     setPan({ x: 0, y: 0 });
+  };
+
+  const stepZoom = (factor: number) => {
+    const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
+    const nextZoom = Math.max(25, Math.min(5000, Math.round(curZoom * factor)));
+    if (nextZoom === curZoom) return;
+    const ratio = nextZoom / curZoom;
+    const nextPan = { x: curPan.x * ratio, y: curPan.y * ratio };
+    zoomPanRef.current = { zoom: nextZoom, pan: nextPan };
+    setZoom(nextZoom);
+    setPan(nextPan);
   };
 
   const getPortLabel = (name: string) => {
@@ -1168,7 +1190,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   return (
     <div
       ref={canvasContainerRef}
-      className={`canvas ${mode === 'simulation' ? 'canvas-sim' : ''} ${panMode ? 'panning' : ''}`}
+      className={`canvas ${mode === 'simulation' ? 'canvas-sim' : ''} ${panMode || zoom > 100 ? 'panning' : ''}`}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -1241,6 +1263,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           <img
             src={activeSimImageUrl}
             alt={simField}
+            draggable={false}
             style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }}
           />
         </div>
@@ -1360,7 +1383,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             type="button"
             className="btn btn-ghost btn-icon btn-sm"
             title="缩小"
-            onClick={() => setZoom((z) => Math.max(25, Math.round(z / 1.35)))}
+            onClick={() => stepZoom(1 / 1.35)}
           >
             <ZoomOut className="icon icon-sm" />
           </button>
@@ -1369,7 +1392,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             type="button"
             className="btn btn-ghost btn-icon btn-sm"
             title="放大"
-            onClick={() => setZoom((z) => Math.min(5000, Math.round(z * 1.35)))}
+            onClick={() => stepZoom(1.35)}
           >
             <ZoomIn className="icon icon-sm" />
           </button>

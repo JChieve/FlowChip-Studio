@@ -950,6 +950,21 @@ class NativeChatModel:
                 else:
                     req["tool_choice"] = {"type": "tool", "name": self._tool_choice}
 
+        endpoint_key = (str(base_url_override or self.base_url or ""), str(self.model or ""))
+        if self.disable_thinking and not _is_reasoning_effort_unsupported(endpoint_key):
+            req["thinking"] = {"type": "disabled"}
+        elif (
+            self.reasoning_effort in {"low", "medium", "high"}
+            and self.max_tokens >= 3072
+            and not _is_reasoning_effort_unsupported(endpoint_key)
+        ):
+            budget_map = {"low": 1024, "medium": 3072, "high": 6144}
+            budget_tok = min(budget_map[self.reasoning_effort], self.max_tokens - 1024)
+            if budget_tok >= 1024:
+                req["thinking"] = {"type": "enabled", "budget_tokens": budget_tok}
+                # Anthropic extended thinking requires temperature to be omitted or 1.0
+                req.pop("temperature", None)
+
         try:
             if self.client is None and self._client is None and hasattr(client.messages, "stream"):
                 max_stream_attempts = 1 + max(0, int(self.max_retries))
@@ -963,6 +978,20 @@ class NativeChatModel:
                             resp = stream.get_final_message()
                         break
                     except Exception as stream_exc:
+                        status = getattr(stream_exc, "status_code", None)
+                        if status is None and getattr(stream_exc, "response", None) is not None:
+                            status = getattr(stream_exc.response, "status_code", None)
+                        if status in {400, 422} and "thinking" in req:
+                            _mark_reasoning_effort_unsupported(endpoint_key)
+                            req.pop("thinking", None)
+                            if self.temperature is not None:
+                                req["temperature"] = self.temperature
+                            with client.messages.stream(**req) as stream:
+                                for text_chunk in stream.text_stream:
+                                    if text_chunk and on_text_delta is not None:
+                                        on_text_delta(text_chunk)
+                                resp = stream.get_final_message()
+                            break
                         if s_attempt + 1 < max_stream_attempts and _is_transient_stream_error(stream_exc):
                             wait_s = 1.5 * (s_attempt + 1)
                             LOG.warning(
@@ -975,15 +1004,25 @@ class NativeChatModel:
                             )
                             time.sleep(wait_s)
                             continue
-                        status = getattr(stream_exc, "status_code", None)
-                        if status is None and getattr(stream_exc, "response", None) is not None:
-                            status = getattr(stream_exc.response, "status_code", None)
                         if status not in {400, 422}:
                             raise
                         resp = client.messages.create(**req)
                         break
             else:
-                resp = client.messages.create(**req)
+                try:
+                    resp = client.messages.create(**req)
+                except Exception as create_exc:
+                    status = getattr(create_exc, "status_code", None)
+                    if status is None and getattr(create_exc, "response", None) is not None:
+                        status = getattr(create_exc.response, "status_code", None)
+                    if status in {400, 422} and "thinking" in req:
+                        _mark_reasoning_effort_unsupported(endpoint_key)
+                        req.pop("thinking", None)
+                        if self.temperature is not None:
+                            req["temperature"] = self.temperature
+                        resp = client.messages.create(**req)
+                    else:
+                        raise
         finally:
             if owned_sdk_client is not None and self.http_client is None:
                 try:

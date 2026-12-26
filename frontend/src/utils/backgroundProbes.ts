@@ -6,6 +6,7 @@ import {
   formatQuotaExhaustedHint,
   getModelHealthEntry,
   getModelHealthSnapshot,
+  healthStorageKey,
   PerConfigProbeScheduler,
   recordModelHealth,
 } from './modelHealth';
@@ -240,6 +241,7 @@ export async function startBackgroundSmartAssign(params: {
   const dedupe = (list: Candidate[], vision = false, limit = 8): Candidate[] => {
     const seen = new Set<string>();
     const knownHealthy: Candidate[] = [];
+    const textHealthyForVision: Candidate[] = [];
     const unknown: Candidate[] = [];
     const recentlyRateLimited: Candidate[] = [];
     const recentlyBad: Candidate[] = [];
@@ -247,13 +249,13 @@ export async function startBackgroundSmartAssign(params: {
     for (const c of list) {
       if (seen.has(c.value)) continue;
       seen.add(c.value);
-      const hExact = getModelHealthEntry(healthMap, c.value, vision);
-      const hText = vision ? getModelHealthEntry(healthMap, c.value, false) : hExact;
+      const hExact = vision ? healthMap[healthStorageKey(c.value, true)] : healthMap[c.value];
+      const hText = vision ? healthMap[c.value] : hExact;
       if (hExact?.status === 'ok') {
         knownHealthy.push(c);
       } else if (vision && !hExact && hText?.status === 'ok') {
         // Vision not probed yet, but text endpoint is already proven healthy
-        knownHealthy.push(c);
+        textHealthyForVision.push(c);
       } else if (hExact && nowMs - hExact.checkedAt < 10 * 60 * 1000) {
         if (hExact.error === 'MODEL_RATE_LIMITED') {
           recentlyRateLimited.push(c);
@@ -276,14 +278,15 @@ export async function startBackgroundSmartAssign(params: {
         perCfgCount.set(c.configId, used + 1);
       }
     };
-    appendFair(knownHealthy, false);
+    appendFair(knownHealthy, true);
+    appendFair(textHealthyForVision, true);
     appendFair(unknown, true);
     appendFair(recentlyRateLimited, true);
     appendFair(recentlyBad, true);
     // Second pass without per-config cap if we still have open slots
     if (result.length < limit) {
       const inResult = new Set(result.map((c) => c.value));
-      for (const c of [...unknown, ...recentlyRateLimited, ...recentlyBad]) {
+      for (const c of [...knownHealthy, ...textHealthyForVision, ...unknown, ...recentlyRateLimited, ...recentlyBad]) {
         if (result.length >= limit) break;
         if (!inResult.has(c.value)) {
           result.push(c);

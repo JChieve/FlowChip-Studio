@@ -10,7 +10,8 @@
   powershell -ExecutionPolicy Bypass -File deploy/build-desktop-all.ps1
 #>
 param(
-  [switch]$SkipBackendExe
+  [switch]$SkipBackendExe,
+  [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,8 +38,10 @@ Write-Host "=== [2/2] Packaging Electron Desktop All-in-One (NSIS + Portable ZIP
 if ($LASTEXITCODE -ne 0) { throw "Electron packaging failed" }
 
 $ReleaseDir = Join-Path $Root "release"
-# Clean up intermediate build artifacts so only final .exe and .zip remain
-foreach ($tempDir in @((Join-Path $Root "build"), (Join-Path $Root "dist"), (Join-Path $ReleaseDir "win-unpacked"))) {
+# Clean up intermediate build artifacts; keep dist/ unless -Clean is specified so -SkipBackendExe works
+$tempDirs = @((Join-Path $Root "build"), (Join-Path $ReleaseDir "win-unpacked"))
+if ($Clean) { $tempDirs += (Join-Path $Root "dist") }
+foreach ($tempDir in $tempDirs) {
   if (Test-Path $tempDir) {
     Remove-Item -Recurse -Force $tempDir
   }

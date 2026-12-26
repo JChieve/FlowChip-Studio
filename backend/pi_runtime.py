@@ -143,7 +143,7 @@ class Round:
                 else:
                     model = model.with_reasoning_effort(effort_mode)
             else:
-                if role in {"main", "review", "audit"} and hasattr(model, "with_reasoning_effort"):
+                if role in {"main", "review", "audit", "analysis"} and hasattr(model, "with_reasoning_effort"):
                     model = model.with_reasoning_effort("low")
                 elif role in {"cad", "simulation"} and hasattr(model, "with_reasoning_effort"):
                     model = model.with_reasoning_effort("medium")

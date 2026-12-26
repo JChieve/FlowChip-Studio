@@ -37,7 +37,9 @@ export interface ModelProfile {
 
 export function classifyModel(modelId: string): ModelProfile {
   const m = (modelId || '').trim().toLowerCase();
-  const isFast = /(flash|mini|haiku|lite|air|turbo|nano|small|deepseek-chat|qwen-turbo|qwen[\d.]*-plus|glm-4-air|glm-4-flash|kimi-k2\.5)/.test(m);
+  const isFast =
+    /(?:^|[-_/.:])(flash|mini|haiku|lite|air|turbo|nano|small)(?:$|[-_/.:\d])/.test(m) ||
+    /(deepseek-chat|qwen-turbo|qwen[\d.]*-plus|glm-4-air|glm-4-flash|kimi-k2\.5)/.test(m);
   const isHeavyThinking = /(reasoner|(^|[-_/])r1($|[-_/])|(^|[-_/])o[134]($|[-_/])|thinking|qwq)/.test(m);
   const isExpensive =
     isHeavyThinking ||
@@ -47,7 +49,8 @@ export function classifyModel(modelId: string): ModelProfile {
     (isHeavyThinking ||
       /(opus|sonnet|gpt-5|gpt-4\.1|gpt-4o|gemini-2\.5-pro|gemini-3|glm-5|deepseek-v3|deepseek-v4|qwen[\d.]*[-_]max|qwen3-coder|kimi-k3|minimax-m[34])/.test(m));
   const isVision =
-    /(vl|vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-5|sonnet|opus|haiku|gemini|glm-4\.5v|glm-4\.6v|glm-4v|glm-5v|qwen2\.5-vl|qwen3-vl|qvq|internvl|pixtral|llama-4|nemotron.*vl)/.test(m);
+    /(?:^|[-_/.:])(vl|vision)(?:$|[-_/.:])/.test(m) ||
+    /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-5|sonnet|opus|haiku|gemini|glm-4\.5v|glm-4\.6v|glm-4v|glm-5v|qwen2\.5-vl|qwen3-vl|qvq|internvl|pixtral|llama-4|nemotron.*vl)/.test(m);
 
   let badge = '通用';
   if (isExpensive && isHeavyThinking) {
@@ -79,47 +82,4 @@ export function formatTokenCount(tokens: number): string {
   if (tokens >= 10_000) return `${(tokens / 1_000).toFixed(1)}K`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(2)}K`;
   return String(Math.round(tokens));
-}
-
-// Conservative reference pricing in CNY per 1M tokens: [inputCnyPer1M, outputCnyPer1M]
-const REF_PRICING_CNY: Array<[RegExp, number, number]> = [
-  [/claude.*opus|opus/, 108, 540],
-  [/claude.*sonnet|sonnet/, 22, 108],
-  [/claude.*haiku|haiku/, 6, 30],
-  [/gpt-5-pro|gpt-6/, 72, 288],
-  [/gpt-4o-mini|gpt-4\.1-mini|gpt-5-mini|nano/, 1.1, 4.4],
-  [/gpt-4o|gpt-4\.1|gpt-5/, 18, 72],
-  [/o[134]($|[-_/])/, 72, 288],
-  [/gemini.*pro/, 9, 72],
-  [/gemini.*flash/, 1.1, 4.4],
-  [/deepseek.*(r1|reasoner)/, 4, 16],
-  [/deepseek.*flash/, 1.0, 3.0],
-  [/deepseek/, 2.0, 8.0],
-  [/qwen[\d.]*[-_]max/, 12, 36],
-  [/qwen[\d.]*[-_]vl/, 2.0, 6.0],
-  [/qwen[\d.]*[-_](flash|turbo)/, 0.3, 1.2],
-  [/qwen[\d.]*[-_]plus/, 0.8, 2.4],
-  [/glm-5.*flash|glm-4.*(flash|air)|glm-5.*turbo/, 0.5, 2.0],
-  [/glm-5/, 4.0, 16.0],
-  [/kimi-k2\.5/, 2.0, 8.0],
-  [/kimi-k3/, 6.0, 24.0],
-  [/doubao.*(lite|flash|mini)/, 0.4, 1.5],
-  [/doubao.*(pro|turbo)/, 1.5, 6.0],
-  [/minimax/, 2.0, 8.0],
-];
-
-/** Estimate reference cost in CNY from input + output tokens; returns null for unknown models. */
-export function estimateModelCostCny(
-  modelId: string | null | undefined,
-  inputTokens: number,
-  outputTokens: number
-): number | null {
-  const m = (modelId || '').trim().toLowerCase();
-  if (!m) return null;
-  for (const [re, inPrice, outPrice] of REF_PRICING_CNY) {
-    if (re.test(m)) {
-      return (Math.max(0, inputTokens) * inPrice + Math.max(0, outputTokens) * outPrice) / 1_000_000;
-    }
-  }
-  return null;
 }
