@@ -265,20 +265,36 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     }
   }, [previewData, design, showDims, mode]);
 
+  const zoomPanRef = useRef({ zoom, pan });
+  zoomPanRef.current = { zoom, pan };
+
   useEffect(() => {
     const el = canvasContainerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 10 : -10;
-      setZoom((z) => Math.max(50, Math.min(250, z + delta)));
+      const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      const nextZoom = Math.max(25, Math.min(5000, Math.round(curZoom * factor)));
+      if (nextZoom === curZoom) return;
+      const rect = el.getBoundingClientRect();
+      const dx = e.clientX - (rect.left + rect.width / 2);
+      const dy = e.clientY - (rect.top + rect.height / 2);
+      const ratio = nextZoom / curZoom;
+      setZoom(nextZoom);
+      setPan({
+        x: dx - (dx - curPan.x) * ratio,
+        y: dy - (dy - curPan.y) * ratio,
+      });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (!panMode && e.button !== 1) return;
+    // Allow direct left-click pan when zoomed in (>100%) or panMode enabled, plus middle-click anytime
+    const allowLeftPan = e.button === 0 && (panMode || zoom > 100);
+    if (!allowLeftPan && e.button !== 1) return;
     dragRef.current = {
       active: true,
       startX: e.clientX,
@@ -1344,16 +1360,16 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             type="button"
             className="btn btn-ghost btn-icon btn-sm"
             title="缩小"
-            onClick={() => setZoom((z) => Math.max(50, z - 15))}
+            onClick={() => setZoom((z) => Math.max(25, Math.round(z / 1.35)))}
           >
             <ZoomOut className="icon icon-sm" />
           </button>
-          <span className="zoom">{zoom}%</span>
+          <span className="zoom" title="滚轮可围绕鼠标位置无级缩放（最高 5000%）">{zoom}%</span>
           <button
             type="button"
             className="btn btn-ghost btn-icon btn-sm"
             title="放大"
-            onClick={() => setZoom((z) => Math.min(250, z + 15))}
+            onClick={() => setZoom((z) => Math.min(5000, Math.round(z * 1.35)))}
           >
             <ZoomIn className="icon icon-sm" />
           </button>

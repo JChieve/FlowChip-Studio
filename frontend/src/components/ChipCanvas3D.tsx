@@ -137,15 +137,15 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     (roomEnv as unknown as { dispose?: () => void }).dispose?.();
     scene.environment = envTex;
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 100);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.02, 120);
     camera.position.set(5.4, 4.4, 5.8);
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
-    controls.minDistance = 2.0;
-    controls.maxDistance = 18.0;
+    controls.minDistance = 0.25;
+    controls.maxDistance = 28.0;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.autoRotate = autoRotateRef.current;
     controls.autoRotateSpeed = 1.1;
