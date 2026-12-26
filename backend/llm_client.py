@@ -78,6 +78,26 @@ def _is_stream_max_tokens_error(exc: Exception) -> bool:
     )
 
 
+def _is_transient_stream_error(exc: Exception) -> bool:
+    """Detect transient mid-stream gateway/network errors safe to retry."""
+    status = getattr(exc, "status_code", None)
+    if status is None and getattr(exc, "response", None) is not None:
+        status = getattr(exc.response, "status_code", None)
+    if status in {400, 401, 403, 404, 422}:
+        return False
+    msg = str(exc).lower()
+    if any(k in msg for k in ("weekly usage limit", "monthly usage limit", "insufficient_quota", "quota exceeded", "not_in_plan")):
+        return False
+    if isinstance(status, int) and status >= 500:
+        return True
+    name = type(exc).__name__
+    if name in {"RemoteProtocolError", "ReadError", "ChunkedEncodingError", "APIConnectionError", "InternalServerError"}:
+        return True
+    if name == "APIError" and status is None:
+        return True
+    return any(k in msg for k in ("未知错误", "请重试", "bad gateway", "overloaded", "server error", "connection reset", "incomplete chunked read"))
+
+
 def _anthropic_base_url(base_url: str | None) -> str | None:
     if not base_url:
         return None
@@ -566,32 +586,47 @@ class NativeChatModel:
             # Always prefer SSE streaming for live SDK calls so long-running reasoning
             # generations keep the HTTP connection alive and never hit Cloudflare/proxy 524 timeouts.
             if self.client is None:
-                try:
-                    return self._stream_openai(completions, req, on_text_delta)
-                except Exception as stream_exc:
-                    if _is_anthropic_messages_required(stream_exc):
-                        raise
-                    status = getattr(stream_exc, "status_code", None)
-                    if status is None and getattr(stream_exc, "response", None) is not None:
-                        status = getattr(stream_exc.response, "status_code", None)
-                    if status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
-                        if "reasoning_effort" in req:
-                            _mark_reasoning_effort_unsupported(endpoint_key)
-                            req.pop("reasoning_effort", None)
-                        req.pop("extra_body", None)
-                        try:
-                            return self._stream_openai(completions, req, on_text_delta)
-                        except Exception as retry_exc:
-                            if _is_anthropic_messages_required(retry_exc):
-                                raise
-                            r_status = getattr(retry_exc, "status_code", None)
-                            if r_status is None and getattr(retry_exc, "response", None) is not None:
-                                r_status = getattr(retry_exc.response, "status_code", None)
-                            if r_status not in {400, 422}:
-                                raise
-                    elif status not in {400, 422}:
-                        raise
-                    # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
+                max_stream_attempts = 1 + max(1, int(self.max_retries))
+                for s_attempt in range(max_stream_attempts):
+                    try:
+                        return self._stream_openai(completions, req, on_text_delta)
+                    except Exception as stream_exc:
+                        if _is_anthropic_messages_required(stream_exc):
+                            raise
+                        if s_attempt + 1 < max_stream_attempts and _is_transient_stream_error(stream_exc):
+                            wait_s = 1.5 * (s_attempt + 1)
+                            LOG.warning(
+                                "Transient mid-stream error (model=%s, attempt=%d/%d, retry in %.1fs): %s",
+                                self.model,
+                                s_attempt + 1,
+                                max_stream_attempts,
+                                wait_s,
+                                str(stream_exc)[:180],
+                            )
+                            time.sleep(wait_s)
+                            continue
+                        status = getattr(stream_exc, "status_code", None)
+                        if status is None and getattr(stream_exc, "response", None) is not None:
+                            status = getattr(stream_exc.response, "status_code", None)
+                        if status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
+                            if "reasoning_effort" in req:
+                                _mark_reasoning_effort_unsupported(endpoint_key)
+                                req.pop("reasoning_effort", None)
+                            req.pop("extra_body", None)
+                            try:
+                                return self._stream_openai(completions, req, on_text_delta)
+                            except Exception as retry_exc:
+                                if _is_anthropic_messages_required(retry_exc):
+                                    raise
+                                r_status = getattr(retry_exc, "status_code", None)
+                                if r_status is None and getattr(retry_exc, "response", None) is not None:
+                                    r_status = getattr(retry_exc.response, "status_code", None)
+                                if r_status not in {400, 422}:
+                                    raise
+                        elif status not in {400, 422}:
+                            raise
+                        # Rare provider that explicitly rejects stream=True: fall back to non-streaming.
+                        break
 
             try:
                 resp = completions.create(**req)

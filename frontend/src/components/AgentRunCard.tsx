@@ -388,7 +388,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                     <span className="agent-task-role">
                       <span className="agent-task-role-icon">{renderRoleIcon(task.role)}</span>
                       <span className="agent-task-role-name">{getAgentRoleLabel(task.role)}
-                        {!!task.metrics?.revision && <small> · 草稿 #{task.metrics.revision}</small>}
+                        {!!task.metrics?.revision && <small> · 修订 #{task.metrics.revision}</small>}
                         {task.note && <small className="block text-[var(--text-2)] whitespace-normal">{task.note}</small>}
                       </span>
                     </span>

@@ -262,7 +262,7 @@ def register_compute_routes(app: FastAPI, owner_dep: Callable[..., str] | None =
             if not exe_path.is_file():
                 raise HTTPException(
                     503,
-                    "服务端尚未上传 FlowChipRelay.exe（请联系管理员放置到 downloads/FlowChipRelay.exe）",
+                    "服务端尚未配置 COMSOL 算力客户端安装包，请联系管理员上传后重试。",
                 )
 
             server_url = _resolve_server_url(request, body.server_url)

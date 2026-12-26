@@ -246,7 +246,7 @@ def run_comsol_vision_supervision(
     user_prompt = (
         f"用户原始需求：{user_request[:1000]}\n"
         f"芯片构型：{design.get('chip_type')}，通道高度：{(design.get('geometry') or {}).get('channel_height')} μm\n"
-        f"CAD 视觉监督交接关注区：{cad_vision_notes or '无特别标注'}\n"
+        f"图纸复核交接关注区：{cad_vision_notes or '无特别标注'}\n"
         f"COMSOL 实测指标：{json.dumps(metrics, ensure_ascii=False)}\n"
         f"附带云图（按顺序）：{', '.join(image_names)}\n"
         "请仔细观察附带的 COMSOL 仿真云图，识别壁面短路、死区、支路断流等物理异常并输出严格 JSON。"

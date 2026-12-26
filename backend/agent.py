@@ -21,7 +21,7 @@ _JOB_ERROR_CODES = {"CAD_FAILED", "SOLVER_FAILED", "SOLVER_TIMEOUT", "SOLVER_NOT
 _PARENT_SUMMARY_THRESHOLD = 12_000
 _3D_SIM_BLOCKED_MSG = (
     "当前在线算力节点受硬件资源限制，暂仅开放 **2D 层流仿真**，暂不支持在线 3D 求解。\n\n"
-    "你可以：\n"
+    "您可以：\n"
     "- 直接回复「改用 2D 仿真」，在平台快速验证流场分布与分流情况；\n"
     "- 或先确认生成 CAD，下载 3D STEP 模型文件到本地 COMSOL 进行 3D 求解。"
 )
@@ -87,7 +87,7 @@ JOB_ERROR_FEEDBACK_SYSTEM = """你是 FlowChip Studio 的中文工程诊断助�
 3. 禁止使用 LaTeX 公式语法，单位与数值用纯文本 Unicode（如 μm、μL/min、Pa）。"""
 
 LLM_ERROR_MESSAGES = {
-    "PI_RUNTIME_UNAVAILABLE": "Pi 运行时无法启动或通信中断。请检查 Worker 的 Node.js 版本和 agent 依赖，或重新安装完整发行包。",
+    "PI_RUNTIME_UNAVAILABLE": "多 Agent 协作引擎无法启动或通信中断，请检查本地运行环境或重新安装完整发行包。",
     "MODEL_TIMEOUT": (
         "上游模型响应超时（`MODEL_TIMEOUT`）。可能原因：当前结构参数较复杂、或所选模型接口拥堵。"
         "建议：点击重试；若为多排重复阵列，可确认按“单排单元 + 阵列复制”生成，或临时切换响应更快的模型。"
@@ -100,11 +100,11 @@ LLM_ERROR_MESSAGES = {
     "MODEL_CONNECTION_ERROR": "无法连接到模型接口（`MODEL_CONNECTION_ERROR`），请检查服务器网络或代理连通性。",
     "MODEL_MAX_TOKENS": "模型单次输出达到长度上限被截断。请在「执行流程」中查看详情，或在模型设置中调大单次最大输出量（建议 16384 或 32768）或切换更快的编程模型后重试。",
     "MODEL_REQUEST_FAILED": "调用模型接口失败（`MODEL_REQUEST_FAILED`），请稍后重试或检查模型配置。",
-    "INTERNAL_ERROR": "后端处理时发生内部异常（`INTERNAL_ERROR`），请联系维护者查看 worker 日志。",
+    "INTERNAL_ERROR": "后端处理时发生内部异常（`INTERNAL_ERROR`），请稍后重试或联系技术支持查看后台运行日志。",
 }
 
 _JOB_ERROR_FALLBACKS = {
-    "SOLVER_NOT_CONFIGURED": "当前服务端尚未配置可用的 COMSOL 求解环境（并非你的芯片参数问题），请联系管理员检查算力配置后再重试。",
+    "SOLVER_NOT_CONFIGURED": "当前服务端尚未配置可用的 COMSOL 求解环境（并非您的芯片参数问题），请联系管理员检查算力配置后再重试。",
     "SOLVER_TIMEOUT": "COMSOL 求解超时。可能是远端算力节点繁忙/未响应，或当前模型网格过密。建议稍后重试或适当简化结构复杂度。",
     "CAD_FAILED": "后台 CAD 几何导出失败。建议检查是否存在极窄流道、重叠孔洞或未连通区域，调整尺寸后重新提交。",
     "SOLVER_FAILED": "COMSOL 仿真未能顺利完成。可能是算力节点执行异常，或当前几何/流量条件下未能收敛；建议稍后重试，或适当降低入口流量后验证。",
@@ -496,11 +496,44 @@ def _format_constraint_hint(exc: Exception) -> str:
     return text or "几何拓扑自交或端口净距不足"
 
 
+def _humanize_constraint_hint(hint: str) -> str:
+    """Strip internal agent tool instructions and translate raw linter diagnostics to concise Chinese."""
+    lines = [ln.strip() for ln in (hint or "").splitlines() if ln.strip()]
+    cleaned_lines = [
+        ln
+        for ln in lines
+        if not any(tok in ln for tok in ("cad_workspace", "patch 操作", "再 finalize"))
+    ]
+    raw = "\n".join(cleaned_lines).strip()
+    if not raw:
+        return "几何拓扑或端口边界未满足工程约束。"
+
+    low = raw.lower()
+    if "disconnected_regions" in low:
+        m_cnt = re.search(r"split into\s+(\d+)\s+disconnected", raw, re.IGNORECASE)
+        m_gap = re.search(r"gap_to_main=([0-9.]+)\s*um", raw, re.IGNORECASE)
+        cnt_txt = f"分裂为 {m_cnt.group(1)} 个互不连通的区域" if m_cnt else "存在互不连通的孤立区域"
+        gap_txt = f"（局部断口间距约 {m_gap.group(1)} μm）" if m_gap else ""
+        return f"流体域拓扑不连通：主流道{cnt_txt}{gap_txt}。"
+    if "port_not_on_boundary" in low or "port_outside" in low or "outside fluid" in low:
+        return "进出口端口位置未贴合流体域外边界，无法建立有效边界条件。"
+    if "self_intersection" in low or "invalid geometry" in low:
+        return "流道轮廓存在自交或无效多边形边界。"
+    if "empty" in low or "zero_area" in low or "no fluid" in low:
+        return "生成的有效流体域面积为空，请检查通道尺寸或布尔相减范围。"
+    if "timeout" in low or "exceeded" in low:
+        return "几何脚本编译耗时超过安全上限。"
+    # Strip English-only linter coaching tail if present
+    raw = re.sub(r"Locate the island[\s\S]*$", "", raw).strip()
+    return raw[:500]
+
+
 def _constraint_reply(hint: str) -> str:
+    reason = _humanize_constraint_hint(hint)
     return (
-        "当前参数未通过几何/工程约束校验，暂无法直接提交：\n\n"
-        f"- 校验提示：{hint}\n\n"
-        "请根据上述提示调整对应尺寸或流体边界条件后告诉我，我再为你重新生成。"
+        "当前自动生成的几何草稿尚未通过工程规范校验，暂未提交生成：\n\n"
+        f"- 校验原因：{reason}\n\n"
+        "本轮自动修正已达到重试上限。您可以发送「继续草稿」让系统继续尝试修复，或新建对话重新生成。"
     )[:6000]
 
 
@@ -735,7 +768,7 @@ def error_feedback(state: State):
             LOG.warning("error_feedback job diagnosis LLM polish failed: %s", exc)
         fallback = _JOB_ERROR_FALLBACKS.get(code, _JOB_ERROR_FALLBACKS["SOLVER_FAILED"])
         if "系统/算力环境" in category:
-            fallback = f"后台{stage}遇到系统或算力环境异常（并非你的芯片参数问题），请稍后重试或联系管理员检查服务或 COMSOL 算力节点。"
+            fallback = f"后台{stage}遇到系统或算力环境异常（并非您的芯片参数问题），请稍后重试或联系管理员检查服务或 COMSOL 算力节点。"
         elif "超时" in category:
             fallback = f"后台{stage}执行超时，请稍后重试或适当简化模型复杂度。"
         return {"answer": fallback}
@@ -771,7 +804,7 @@ def error_feedback(state: State):
     if last_hint:
         parts.append(f"- 中断前最后一次校验提示：{last_hint}")
     if steps_text and stage != "需求理解（语言 Agent）":
-        parts.append(f"\n---\n语言 Agent 已整理好的步骤（可直接回复“按上述步骤重试”）：\n{steps_text}")
+        parts.append(f"\n---\n设计总控已整理好的建模步骤（可直接回复「按上述步骤重试」）：\n{steps_text}")
     return {"answer": "\n".join(parts)[:6000]}
 
 

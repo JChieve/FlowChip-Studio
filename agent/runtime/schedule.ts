@@ -86,7 +86,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         }
         if (!r.calls.length && ["review","audit"].includes(role) && tools.includes("submit_review") && (attempt >= t.limit || (r.truncated && !(r.text || "").trim()))) {
           extracted = true;
-          const truncNote = r.truncated ? "自动复核因模型推理超长未能完成，已放行通过几何校验的方案，请人工复核关键尺寸。" : "";
+          const truncNote = r.truncated ? "自动复核因推理超限未完成，已默认通过已校验几何方案，请人工复核关键尺寸。" : "";
           r.truncated = false;
           r.calls.push({id:"call_review_pass_"+attempt, name:"submit_review", args:{target:"pass", issue:truncNote}});
         }
@@ -122,8 +122,8 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }
         const retryNote = reasoningRunaway
-          ? (disableThinking ? "思考耗时过长，已切换直出模式生成几何" : "推理耗时较长，已自动提速并继续生成")
-          : cut ? "输出达到上限，已自动扩容并续写" : "正在修正输出";
+          ? (disableThinking ? "推理耗时过长，已切换直接输出模式继续生成几何" : "推理耗时较长，已自动提速并继续生成")
+          : cut ? "输出达到长度上限，已自动提升上限并继续生成" : "正在修正输出";
         await rpc("progress",{...ref,stage:"retry",note:retryNote});
         if (reason==="missing_tool_call") force=true;
         let content: string;
@@ -208,7 +208,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               force=v.status==="revise_cad";
               target=force?"cad":"user";
               await rpc("tell",{recipient:force?"cad":"main",issue:v.issue});
-              issue=(force?"【CAD 视觉监督发现图形缺陷】":"【CAD 视觉监督提醒】")+v.issue;
+              issue=(force?"【图纸复核发现几何缺陷】":"【图纸复核提醒】")+v.issue;
               if(force){revisions++;prior=v.issue;}
             } else {
               if(prior) await rpc("distill",{source:"cad_vision",error:prior});
@@ -225,7 +225,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
       }
       if(!issue) {
         if(start.parallel && remaining<4) {
-          await rpc("answer",{text:"本轮剩余调用次数不足以完成双人复核，未提交方案。请缩小修改范围。"});
+          await rpc("answer",{text:"本轮剩余调用配额不足以完成并行工程复核，暂未提交方案，请缩小修改范围后重试。"});
           return;
         }
         const readers:Task[]=await Promise.all((start.parallel?["review","audit"]:["review"]).map(role=>open(role)));

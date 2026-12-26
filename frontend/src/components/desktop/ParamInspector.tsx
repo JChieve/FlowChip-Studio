@@ -341,7 +341,7 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
                 <div className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-[var(--text-2)]">
-                      项目核心尺寸（可直接修改后重绘）
+                      项目核心尺寸（修改后可重新生成 CAD）
                     </span>
                     {changed.length > 0 && (
                       <button
@@ -390,7 +390,7 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
                       className="fc-btn fc-btn-primary mt-2.5 h-8 w-full justify-center text-[12px]"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>按修改参数重绘 CAD（已改 {changed.length} 项）</span>
+                      <span>按新参数重新生成 CAD（已修改 {changed.length} 项）</span>
                     </button>
                   )}
                 </div>

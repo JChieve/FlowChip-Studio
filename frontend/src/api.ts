@@ -631,10 +631,10 @@ export function subscribeRunEvents(
       case 'agent.progress': {
         const roles: Record<string, [string, string]> = {
           main: ['设计总控', '正在分析需求'],
-          cad: ['CAD 建模师', '正在生成并校验几何草稿'],
-          cad_vision: ['CAD 视觉质检', '正在看图审查 2D 几何渲染图'],
+          cad: ['CAD 建模师', '正在生成并校验几何方案'],
+          cad_vision: ['图纸复核', '正在复核 2D 工程渲染图'],
           simulation: ['COMSOL 仿真师', '正在匹配端口与仿真条件'],
-          comsol_vision: ['流场视觉诊断', '正在看图诊断仿真云图与流场'],
+          comsol_vision: ['仿真云图诊断', '正在诊断仿真云图与流场分布'],
           review: ['工程审查员', '正在核对需求与方案'],
           audit: ['独立复核员', '正在独立复核工程约束'],
           analysis: ['仿真解读师', '正在解读求解指标'],
@@ -770,7 +770,7 @@ export function subscribeRunEvents(
             return;
           }
           if (consecutive409 >= MAX_CONSECUTIVE_409) {
-            handlers.onConnectionError?.(new ApiError(409, 'SSE 游标持续冲突，已停止自动重连'));
+            handlers.onConnectionError?.(new ApiError(409, '实时状态同步持续冲突，已停止自动重连，请刷新页面'));
             return;
           }
           const delay409 = Math.min(400 * 2 ** (consecutive409 - 1), 6000);

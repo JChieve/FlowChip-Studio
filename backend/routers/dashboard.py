@@ -12,47 +12,47 @@ from backend.storage import db
 from engineering.comsol.client import solver_capabilities
 
 _DASHBOARD_STAGE_LABELS = {
-    "language": "需求理解 (Language)",
-    "compiler": "CAD 编译 (Compiler)",
-    "comsol": "仿真配置 (COMSOL)",
-    "review": "工程评审 (Review)",
-    "audit": "工程复核 (Audit)",
-    "analysis": "结果分析 (Analysis)",
-    "error_feedback": "错误诊断 (Feedback)",
-    "title": "项目命名 (Title)",
+    "language": "需求理解",
+    "compiler": "CAD 建模",
+    "comsol": "COMSOL 仿真配置",
+    "review": "工程审查",
+    "audit": "独立复核",
+    "analysis": "仿真解读",
+    "error_feedback": "异常诊断",
+    "title": "项目命名",
 }
 
 _DASHBOARD_CHIP_LABELS = {
-    "blocks": "积木式自由布局 (blocks)",
-    "script": "参数化脚本 (script)",
-    "modular": "顺序拼接 (modular)",
-    "T_junction": "T 型液滴 (T_junction)",
-    "Y_junction": "Y 型混合 (Y_junction)",
-    "straight": "直通道 (straight)",
+    "blocks": "自由组合布局",
+    "script": "参数化脚本",
+    "modular": "顺序拼接",
+    "T_junction": "T 型液滴",
+    "Y_junction": "Y 型混合",
+    "straight": "直通道",
 }
 
 _DASHBOARD_BLOCK_LABELS = {
-    "well": "储液孔 / 端口 (well)",
-    "chamber": "腔室 (chamber)",
-    "channel": "微通道 (channel)",
-    "node": "连接节点 (node)",
-    "linear_array": "线性阵列 (linear_array)",
-    "pillar_array": "微柱阵列 (pillar_array)",
-    "spiral": "螺旋通道 (spiral)",
-    "bifurcation_tree": "二叉分流树 (bifurcation_tree)",
-    "gradient_tree": "浓度梯度树 (gradient_tree)",
+    "well": "储液孔 / 端口",
+    "chamber": "腔室",
+    "channel": "微通道",
+    "node": "连接节点",
+    "linear_array": "线性阵列",
+    "pillar_array": "微柱阵列",
+    "spiral": "螺旋通道",
+    "bifurcation_tree": "二叉分流树",
+    "gradient_tree": "浓度梯度树",
 }
 
 _DASHBOARD_RUN_LABELS = {
     "completed": "已完成",
     "awaiting_confirmation": "待确认",
-    "needs_input": "追问澄清",
+    "needs_input": "待补充信息",
     "engineering": "工程计算中",
     "parsing": "解析中",
     "queued": "排队中",
     "failed": "失败",
     "rejected": "已拒绝",
-    "cancelled": "已取消",
+    "cancelled": "已停止",
 }
 
 

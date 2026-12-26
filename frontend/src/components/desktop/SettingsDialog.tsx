@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -41,13 +41,18 @@ import type {
 } from '../../types';
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import {
+  cancelBatchProbe,
+  getBatchProbeState,
+  startBackgroundBatchProbe,
+  subscribeBatchProbe,
+  type BatchProbeState,
+} from '../../utils/backgroundProbes';
+import {
   formatHealthOptionTag,
   formatProbeFailureReason,
-  formatQuotaExhaustedHint,
   getModelHealthSnapshot,
   isAnthropicProtocolMismatchError,
   isNotInPlanError,
-  PerConfigProbeScheduler,
   recordModelHealth,
   subscribeModelHealth,
   type ModelHealthMap,
@@ -160,17 +165,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [testResult, setTestResult] = useState<ModelTestResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [healthMap, setHealthMap] = useState<ModelHealthMap>(() => getModelHealthSnapshot());
-  const [batchProbing, setBatchProbing] = useState(false);
-  const [batchProgress, setBatchProgress] = useState('');
-  const [batchSummary, setBatchSummary] = useState<{ ok: boolean; text: string } | null>(null);
+  const [batchTick, setBatchTick] = useState(0);
   const [pruning, setPruning] = useState(false);
-  const batchAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const unsub = subscribeModelHealth(() => setHealthMap(getModelHealthSnapshot()));
+    const unsubHealth = subscribeModelHealth(() => setHealthMap(getModelHealthSnapshot()));
+    const unsubBatch = subscribeBatchProbe(() => setBatchTick((t) => t + 1));
     return () => {
-      unsub();
-      batchAbortRef.current?.abort();
+      unsubHealth();
+      unsubBatch();
     };
   }, []);
 
@@ -198,24 +201,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   }, [apiBaseUrl, authToken, isOpen]);
 
   const editingConfigId = editingConfig?.id ?? null;
+  const batchState: BatchProbeState = useMemo(
+    () => getBatchProbeState(editingConfigId),
+    [editingConfigId, batchTick]
+  );
+  const batchProbing = batchState.running;
+  const batchProgress = batchState.progress;
+  const batchSummary = batchState.summary;
 
   useEffect(() => {
-    if (!isOpen && batchAbortRef.current) {
-      batchAbortRef.current.abort();
-      batchAbortRef.current = null;
-      setBatchProbing(false);
-      setBatchProgress('');
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (batchAbortRef.current) {
-      batchAbortRef.current.abort();
-      batchAbortRef.current = null;
-      setBatchProbing(false);
-      setBatchProgress('');
-    }
-    setBatchSummary(null);
     if (!editingConfig) return;
     setName(editingConfig.name);
     setProvider(editingConfig.provider);
@@ -407,78 +401,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   };
 
   const handleCancelBatchProbe = () => {
-    batchAbortRef.current?.abort();
-    batchAbortRef.current = null;
-    setBatchProbing(false);
-    setBatchProgress('');
-    setBatchSummary({ ok: false, text: '已停止批量体检。' });
+    if (editingConfig) cancelBatchProbe(editingConfig.id);
   };
 
-  const handleBatchProbe = async () => {
+  const handleBatchProbe = () => {
     if (!editingConfig || batchProbing) return;
     const models = draftModels.length > 0 ? draftModels : editingConfig.available_models || [];
     if (models.length === 0) return;
-    batchAbortRef.current?.abort();
-    const controller = new AbortController();
-    batchAbortRef.current = controller;
-    setBatchProbing(true);
-    setBatchSummary(null);
-    const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 250, retryBackoffMs: 1200 });
-    let done = 0;
-    let passed = 0;
-    let failed = 0;
-    let skipped = 0;
-    try {
-      for (const mid of models) {
-        if (controller.signal.aborted) break;
-        if (scheduler.getExhaustedDetail(editingConfig.id) !== undefined) {
-          skipped += 1;
-          continue;
-        }
-        setBatchProgress(`正在体检 ${mid} (${done + 1}/${models.length} · 可用 ${passed})…`);
-        const selKey = `${editingConfig.id}::${mid}`;
-        const res = await scheduler.run(
-          editingConfig.id,
-          async () => {
-            try {
-              return await testModelConfig(editingConfig.id, {
-                model: mid,
-                vision: false,
-                timeout: 12,
-                signal: controller.signal,
-              });
-            } catch (err) {
-              return {
-                ok: false,
-                error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
-              };
-            }
-          },
-          controller.signal,
-          mid
-        );
-        if (controller.signal.aborted) break;
-        recordModelHealth(selKey, res, false);
-        done += 1;
-        if (res.ok) passed += 1;
-        else failed += 1;
-      }
-      if (!controller.signal.aborted) {
-        const exhausted = scheduler.getExhaustedDetail(editingConfig.id);
-        const parts = [`体检完成：已测 ${done}/${models.length} 项，${passed} 个可用，${failed} 个不可用`];
-        if (skipped > 0) parts.push(`已熔断跳过剩余 ${skipped} 项`);
-        if (exhausted) parts.push(formatQuotaExhaustedHint(exhausted));
-        else if (scheduler.hasAnthropicMismatch(editingConfig.id)) {
-          parts.push('已自动跳过同接口不兼容 OpenAI 协议的 Claude 模型');
-        }
-        const cleaned = parts.map((p) => p.replace(/[。]+$/g, '').trim()).filter(Boolean);
-        setBatchSummary({ ok: passed > 0 && !exhausted, text: `${cleaned.join('。')}。` });
-      }
-    } finally {
-      if (batchAbortRef.current === controller) batchAbortRef.current = null;
-      setBatchProbing(false);
-      setBatchProgress('');
-    }
+    void startBackgroundBatchProbe({
+      configId: editingConfig.id,
+      configName: editingConfig.name,
+      models,
+      onToast,
+    });
   };
 
   const handlePruneUnusable = async (unusableIds: string[]) => {
@@ -499,7 +434,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setDraftModels(kept);
       if (model && dropSet.has(model)) setModel('');
       await onRefreshModels();
-      onToast(`已从列表剔除 ${unusableIds.length} 个无权限/协议不匹配模型`);
+      onToast(`已从列表清理 ${unusableIds.length} 个无权限或协议不匹配模型`);
     } catch (err) {
       onToast(err instanceof ApiError ? err.detail : '清理不可用模型失败');
     } finally {
@@ -574,8 +509,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
     providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
     agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
-    principles: { title: '经验原理库', desc: '管理从视觉监督与纠错中自动沉淀的微流控第一性原理' },
-    engine: { title: '引擎与仿真', desc: '查看本地 Pi / COMSOL 状态，或切换远程后端服务' },
+    principles: { title: '经验原理库', desc: '管理从图纸复核与工程纠错中自动沉淀的微流控第一性原理' },
+    engine: { title: '引擎与仿真', desc: '查看本地 CAD / COMSOL 引擎状态，或切换远程后端服务' },
     appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
   };
 
@@ -678,10 +613,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     : '未检测到（仅 CAD 设计可用）'}
                 </span>
                 <span>
-                  视觉监督模型：
+                  图形复核模型：
                   {hasVisionConfigured
-                    ? '已配置（CAD 视觉质检 + 流场视觉诊断已启用）'
-                    : '未配置（保存主模型后，建议在「Agent 与角色」中为视觉质检/诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
+                    ? '已配置（图纸复核 + 仿真云图诊断已启用）'
+                    : '未配置（保存主模型后，建议在「Agent 与角色」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
                 </span>
               </div>
             </div>
@@ -690,8 +625,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {!needsApiSetup && !hasVisionConfigured && (activeTab === 'providers' || activeTab === 'agents') && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning)]/35 bg-[var(--warning-soft)] px-5 py-2 text-[11.5px] text-[var(--warning)]">
               <span>
-                <span className="font-semibold">建议配置视觉监督模型：</span>
-                尚未为「CAD 视觉质检」与「流场视觉诊断」指定多模态模型（若主模型为纯文本如 DeepSeek，看图纠偏与云图诊断将自动跳过）。
+                <span className="font-semibold">建议配置图形复核模型：</span>
+                尚未为「图纸复核」与「仿真云图诊断」指定多模态模型（若主模型为纯文本如 DeepSeek，图纸复核与云图诊断将自动跳过）。
               </span>
               {activeTab === 'providers' && (
                 <button
@@ -699,7 +634,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   onClick={() => onChangeTab('agents')}
                   className="fc-btn h-6 shrink-0 border border-[var(--warning)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
                 >
-                  去配置视觉模型 →
+                  前往配置多模态模型 →
                 </button>
               )}
             </div>
@@ -814,7 +749,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 {modelConfigs.length >= 2 && (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] text-[var(--text-2)]">
                     <span>
-                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 仅作兜底默认），可在「Agent 与角色」中按角色跨接口混搭。
+                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 为默认连接），可在「Agent 与角色」中按角色跨接口分配。
                     </span>
                   </div>
                 )}
@@ -859,19 +794,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="例如：DeepSeek 官方 / 我的中转站"
+                      placeholder="例如：DeepSeek 官方 / 自定义 API 网关"
                       className="fc-input w-full"
                     />
                   </label>
                 </div>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] text-[var(--text-2)]">API Base URL（中转站一般以 /v1 结尾）</span>
+                  <span className="text-[11px] text-[var(--text-2)]">API Base URL（兼容网关通常以 /v1 结尾）</span>
                   <input
                     type="text"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.deepseek.com 或 https://中转站域名/v1"
+                    placeholder="https://api.deepseek.com 或 https://api.example.com/v1"
                     className="fc-input mono w-full"
                   />
                 </label>
@@ -916,18 +851,18 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             className="fc-btn fc-btn-danger h-6 px-2 text-[11px]"
                           >
                             <X className="h-3 w-3" />
-                            <span>停止体检</span>
+                            <span>停止检测</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={discovering}
                             onClick={() => void handleBatchProbe()}
-                            title="按防限流策略批量测试该接口已拉取的全部模型（额度耗尽自动熔断、Claude 协议不匹配自动跳过）"
+                            title="按防限流策略批量检测该接口已拉取的全部模型（额度耗尽自动跳过、协议不匹配自动处理）"
                             className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
                           >
                             <Zap className="h-3 w-3" />
-                            <span>批量体检</span>
+                            <span>批量检测</span>
                           </button>
                         ))}
                       <button
@@ -945,7 +880,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="可选：留空则平权使用下方已拉取模型；不支持拉取时可手动输入模型 ID"
+                    placeholder="可选：留空则默认使用下方已拉取模型；不支持自动拉取时可手动输入模型 ID"
                     className="fc-input mono w-full"
                   />
                   {(() => {
@@ -1016,7 +951,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                               onClick={() => void handlePruneUnusable(unusableIds)}
                               className="fc-btn fc-btn-danger h-5 px-2 text-[10.5px]"
                             >
-                              {pruning ? '清理中…' : '一键剔除不可用'}
+                              {pruning ? '清理中…' : '清理不可用模型'}
                             </button>
                           </div>
                         )}
@@ -1134,6 +1069,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   invalidRoles={invalidAgentRoles}
                   onChangeRoleModel={onChangeRoleModel}
                   onResetAllRoles={onResetAllRoleModels}
+                  onToast={onToast}
                 />
               ) : (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 text-[12px] text-[var(--text-2)]">
@@ -1257,7 +1193,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <Moon className="h-4 w-4 text-[var(--accent-text)]" />
                     <div>
                       <div className="text-[12.5px] font-medium text-[var(--text)]">石墨深色（默认）</div>
-                      <div className="text-[11px] text-[var(--text-3)]">低眩光工程暗色，适合长时间画图</div>
+                      <div className="text-[11px] text-[var(--text-3)]">低眩光工程暗色，适合长时间 CAD 建模与设计</div>
                     </div>
                   </button>
                   <button

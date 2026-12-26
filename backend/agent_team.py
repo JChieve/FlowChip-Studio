@@ -187,18 +187,21 @@ class Team:
                 "text_only_model": "当前为纯文本模型",
                 "budget": "调用预算不足",
                 "render_failed": "预览图渲染失败",
-                "non_json": "审核结果格式异常",
-                "invalid_verdict": "审核结论无效",
+                "non_json": "复核结果格式异常",
+                "invalid_verdict": "复核结论无效",
                 "no_images": "未生成仿真云图",
             }
             raw_reason = str(result.get("reason") or "skipped")
-            stage, note = "completed", "视觉质检已跳过 · " + _skip_labels.get(raw_reason, "模型响应超时或异常")
+            role_label = "仿真云图诊断" if role == "comsol_vision" else "图纸复核"
+            stage, note = "completed", f"{role_label}已跳过 · " + _skip_labels.get(raw_reason, "模型响应超时或异常")
         elif status == "revise_main":
             stage, note = "needs_input", "待用户确认"
         elif status in ("revise_cad", "revise_sim", "warn"):
-            stage, note = "rework", "视觉审核提出修改建议"
+            role_label = "仿真云图诊断" if role == "comsol_vision" else "图纸复核"
+            stage, note = "rework", f"{role_label}提出修改建议"
         else:
-            stage, note = "completed", "视觉审核通过"
+            role_label = "仿真云图诊断" if role == "comsol_vision" else "图纸复核"
+            stage, note = "completed", f"{role_label}通过"
         self.progress(task, role, stage, 1, note=note)
         return task, result
 

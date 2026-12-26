@@ -35,16 +35,16 @@ export interface TraceRow {
 const actions: Record<string, string> = {
   submit_design_spec: '提交设计规格', ask_clarification: '请求补充信息', propose_design: '校验几何方案',
   propose_cad_script: '校验参数化脚本', patch_blocks: '更新几何组件', configure_simulation: '配置仿真条件',
-  submit_review: '提交审查意见', create: '创建草稿', append: '追加组件', read: '读取草稿',
+  submit_review: '提交审查意见', create: '初始化几何脚本', append: '追加组件', read: '读取几何脚本',
   patch: '局部修改', validate: '校验几何', inspect: '检查几何', save: '保存检查点',
-  restore: '恢复已验证版本', finalize: '提交草稿', pass: '审查通过', cad: '要求修改几何',
+  restore: '恢复已验证版本', finalize: '提交几何方案', pass: '审查通过', cad: '要求修改几何',
   simulation: '要求修改仿真', user: '需要用户确认', build_cad: '生成 CAD 图纸', submit_simulation: '运行仿真',
 };
 export const statuses: Record<string, string> = {
   queued: '排队中', parsing: '规划中', engineering: '工程执行中', awaiting_confirmation: '等待确认',
   completed: '已完成', needs_input: '等待补充', rejected: '未通过', cancelled: '已停止',
   failed: '失败', rework: '退回修正', running: '执行中', truncated: '输出截断', retry: '重试',
-  draft: '草稿已更新', interrupted: '已中断',
+  draft: '几何方案已更新', interrupted: '已中断',
 };
 
 export function duration(ms: number) {
@@ -158,9 +158,9 @@ export function buildTrace(events: TraceEvent[]) {
         n.ended = time;
         n.activity = note || statuses[stage] || stage;
       }
-      log(n.activity, n.revision ? '草稿 #' + n.revision : '', stage);
+      log(n.activity, n.revision ? '修订 #' + n.revision : '', stage);
     } else if (phase === 'vision_skipped') {
-      log('视觉监督已跳过', '当前模型不支持图像输入', 'needs_input');
+      log('图纸复核已跳过', '当前模型不支持图像输入', 'needs_input');
     } else if (phase === 'start') {
       log('开始执行', Array.isArray(d.skills) ? d.skills.join(' · ') : '');
     } else if (phase === 'model_start') {

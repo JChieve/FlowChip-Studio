@@ -60,7 +60,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({ onApplyTemplate })
           <div>
             <h1 className="m-0 text-[16px] font-semibold text-[var(--text)]">标准微流控芯片模板库</h1>
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-2)]">
-              可先预览任意模板的 2D/3D 结构，点击「载入到工作台」将自动新建对话并引导你定制修改。
+              可先预览任意模板的 2D/3D 几何结构，点击「载入到工作台」将新建对话并支持按需定制参数。
             </p>
           </div>
           <div className="relative flex w-[240px] items-center">

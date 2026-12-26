@@ -19,12 +19,12 @@ export const DEFAULT_DESIGN: Design = {
 };
 
 export const CHIP_TYPE_LABELS: Record<Design['chip_type'], string> = {
-  straight: '直通道 (straight)',
-  T_junction: 'T 型液滴 (T_junction)',
-  Y_junction: 'Y 型混合 (Y_junction)',
-  modular: '模块化拼接 (modular)',
-  blocks: '积木自由布局 (blocks)',
-  script: '参数化脚本 (script)',
+  straight: '直通道',
+  T_junction: 'T 型液滴',
+  Y_junction: 'Y 型混合',
+  modular: '模块化拼接',
+  blocks: '自由组合布局',
+  script: '参数化 CAD 脚本',
 };
 
 const BLOCKS_INLET_RE = /^(?:w_)?(?:inlet|input|in|feed|sample|sheath)(?:$|[_-]|\d)/i;
@@ -268,7 +268,7 @@ export function designToParamRows(design: Design): ParamRow[] {
 
   if (design.chip_type === 'blocks') {
     const count = g.elements?.length ?? 0;
-    rows.push({ label: '积木图元', value: `${count} 个原语`, source: 'blocks' });
+    rows.push({ label: '几何图元', value: `${count} 个原语`, source: 'blocks' });
     if (g.pattern) {
       rows.push({
         label: '整组阵列',

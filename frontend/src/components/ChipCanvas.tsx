@@ -1142,7 +1142,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         </div>
         <div className="text-[12.5px] leading-relaxed text-[var(--text-2)]">
           {simStatusText?.includes('SOLVER_TIMEOUT')
-            ? '求解超时：请确认本地 COMSOL 算力机 Relay 在线；如结构较复杂，建议优先使用 2D 模式或调低网格精度后重试。'
+            ? '求解超时：请确认本地 COMSOL 计算节点在线；如结构较复杂，建议优先使用 2D 模式或适当降低网格密度后重试。'
             : '当前无已收敛的云图结果；可在下方调整参数并点击「启动 COMSOL 仿真」，或直接在左侧对话提出仿真需求。'}
         </div>
       </div>

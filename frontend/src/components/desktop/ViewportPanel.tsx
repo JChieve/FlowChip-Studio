@@ -264,7 +264,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             {hasPendingConfirmation && !cadBuffer && (
               <div className="pointer-events-none absolute top-12 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
-                <span className="font-medium text-[var(--warning)]">待确认草稿预览 · 尚未生成正式 CAD</span>
+                <span className="font-medium text-[var(--warning)]">候选方案预览 · 尚未生成正式 CAD</span>
                 <span className="hidden text-[11px] text-[var(--text-2)] sm:inline">
                   请在左侧核对后点击「确认并生成」
                 </span>
@@ -296,7 +296,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
                 }}
               >
                 {hasPendingConfirmation
-                  ? '待确认草稿预览'
+                  ? '候选方案预览'
                   : isServerPreview
                     ? '服务端精确轮廓'
                     : '实时预览'}
@@ -324,7 +324,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
                 </div>
                 <p className="max-w-[320px] text-[12px] text-[var(--text-2)]">
                   {solverConfigured
-                    ? '可在对话中提出仿真条件，或在“参数”面板勾选启用层流仿真后运行求解。'
+                    ? '可在对话中指定仿真条件，或在「参数」面板启用层流仿真后运行求解。'
                     : '当前环境未配置 COMSOL 求解器，不展示模拟流场数值；CAD 图纸导出正常可用。'}
                 </p>
                 {solverConfigured && (

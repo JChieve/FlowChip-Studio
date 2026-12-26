@@ -87,17 +87,17 @@ export interface ChatWorkbenchProps {
 const STARTER_PROMPTS = [
   {
     title: 'T 型液滴芯片',
-    tag: 'T_junction',
+    tag: '液滴生成',
     prompt: '设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm',
   },
   {
     title: 'Y 型微流控混合器',
-    tag: 'Y_junction',
+    tag: '被动混合',
     prompt: '设计一个 Y 型微流控混合器，双入口宽 80 μm，出口宽 120 μm，通道高度 50 μm，配置 2D 层流仿真，双入口流量 2 μL/min',
   },
   {
     title: '蛇形模块化混合道',
-    tag: 'modular',
+    tag: '模块化拼接',
     prompt: '设计一个模块化芯片：直通道入口接 4 周期蛇形混合通道，通道宽 100 μm，高度 50 μm',
   },
 ];
@@ -389,9 +389,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   <p className="mt-2 mb-0 text-[12.5px] leading-relaxed text-[var(--text-2)]">
                     {loadedTemplate.desc}。右侧已同步展示 2D/3D 预览，
                     <strong className="font-medium text-[var(--text)]">
-                      请问你希望在这个模板基础上怎么修改？
+                      请说明基于该模板的修改需求：
                     </strong>
-                    （可直接告诉我尺寸、通道数、圆角或仿真需求）
+                    （可直接输入尺寸、通道数量、圆角半径或层流仿真条件）
                   </p>
 
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -411,7 +411,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         type="button"
                         disabled={isRunning}
                         onClick={() => {
-                          onDraftChange('在当前模板基础上，把通道高度改成 100 μm，并');
+                          onDraftChange('在当前模板基础上，将通道高度调整为 100 μm，并');
                           textareaRef.current?.focus();
                         }}
                         className="fc-btn fc-btn-secondary h-7 px-2.5 text-[11.5px]"
@@ -426,7 +426,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         }
                         className="fc-btn fc-btn-secondary h-7 px-2.5 text-[11.5px]"
                       >
-                        加平滑圆角过渡
+                        添加平滑圆角过渡
                       </button>
                       <button
                         type="button"
@@ -767,7 +767,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         <div className="font-semibold">运行异常：{liveRun.error}</div>
                         <div className="mt-0.5 text-[11.5px] text-[var(--text-2)]">
                           {liveRun.error === 'SOLVER_NOT_CONFIGURED'
-                            ? '当前未检测到 COMSOL 求解器，因此不显示仿真数值；CAD 文件已生成，可在右侧“文件”标签下载。'
+                            ? '当前未检测到 COMSOL 求解器，暂不展示仿真数值；CAD 文件已生成，可在右侧「文件」标签页下载。'
                             : '请检查参数约束或查看下方诊断说明。'}
                         </div>
                       </div>
@@ -853,7 +853,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               <div className="flex min-w-0 items-center gap-1.5">
                 <Eye className="h-3.5 w-3.5 shrink-0" />
                 <span className="leading-snug">
-                  尚未配置视觉监督模型：若主模型为纯文本（如 DeepSeek），看图质检与云图诊断会自动跳过。
+                  尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），图纸复核与仿真云图诊断将自动跳过。
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -931,8 +931,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   onClick={onOpenRoleSettings}
                   title={
                     hasVisionOverride
-                      ? '已为视觉监督 Agent 配置独立模型（点击管理角色模型）'
-                      : '未单独配置视觉监督模型：若主模型为纯文本（如 DeepSeek），将自动跳过看图纠偏；点击配置视觉模型'
+                      ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
+                      : '尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
                   }
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
                   style={
@@ -950,7 +950,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   }
                 >
                   <Eye className="h-3 w-3 shrink-0" />
-                  <span>{hasVisionOverride ? '视觉监督就绪' : '配置视觉监督'}</span>
+                  <span>{hasVisionOverride ? '图形复核就绪' : '配置图形复核'}</span>
                 </button>
               );
             })()}

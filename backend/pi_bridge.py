@@ -111,7 +111,7 @@ class Capabilities:
                 task = s.main_task()
                 if s.state["message"].strip() == "继续草稿" and task["role"] != "cad":
                     s.progress("needs_input")
-                    s.output = {"answer": "当前对话和父版本没有可恢复的 CAD 草稿，请重新发送设计要求。"}
+                    s.output = {"answer": "当前对话和父版本没有可恢复的未完成几何方案，请重新发送设计需求。"}
                     return None
             elif role == "cad":
                 task = s.start_cad()
@@ -169,11 +169,11 @@ class Capabilities:
             for key, role in (("cross_notes", "cad_vision"), ("cad_fix_prompt", "cad"), ("sim_coaching", "simulation")):
                 if v.get(key):
                     team.tell("comsol_vision", role, v[key])
-            block = f"\n\n### 流场视觉诊断\n{v['summary']}"
+            block = f"\n\n### 仿真云图诊断\n{v['summary']}"
             if v.get("cad_fix_prompt"):
-                block += f"\n\n> **建议改图指导**：{v['cad_fix_prompt']}"
+                block += f"\n\n> **几何优化建议**：{v['cad_fix_prompt']}"
             if v.get("sim_coaching"):
-                block += f"\n\n> **建议仿真指导**：{v['sim_coaching']}"
+                block += f"\n\n> **仿真参数建议**：{v['sim_coaching']}"
             root.output.update(vision=v, answer=root.output["answer"].rstrip() + block)
             return
         if op == "cad_vision":
@@ -225,8 +225,7 @@ class Capabilities:
             return
         if op == "constraint":
             s.progress("needs_input")
-            s.output = {"answer": agent._constraint_reply(f["hint"]) + (
-                "\n可在当前对话发送「继续草稿」。" if s.checkpoints and s.workspace.current else "")}
+            s.output = {"answer": agent._constraint_reply(f["hint"])}
             return s.output
         if op == "text":
             if s.role not in ("main", "analysis") or not s.text:

@@ -38,7 +38,7 @@ function Node({ node, selected, select, now }: {
     <span className="at-activity">{node.activity}</span>
     <span className="at-meta">
       {node.attempt > 0 && <span>第 {node.attempt} 次</span>}
-      {node.revision > 0 && <span>草稿 #{node.revision}</span>}
+      {node.revision > 0 && <span>修订 #{node.revision}</span>}
       {Number.isFinite(elapsed) && <span>{duration(elapsed)}</span>}
     </span>
   </button>;

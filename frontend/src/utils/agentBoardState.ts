@@ -40,16 +40,16 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
   cad: {
     id: 'cad',
     label: 'CAD 建模师',
-    runningCopy: '正在生成并校验几何草稿',
+    runningCopy: '正在生成并校验几何方案',
     shortRunningCopy: '生成几何中',
     purpose: '根据设计要求生成或修改微流控几何参数，并校验拓扑与尺寸约束',
   },
   cad_vision: {
     id: 'cad_vision',
-    label: 'CAD 视觉质检',
-    runningCopy: '正在看图审查 2D 几何渲染图',
-    shortRunningCopy: '几何视觉质检中',
-    purpose: '独立审查 2D 工程渲染图（查悬空出口、孔粘连、微柱方向），需配置支持视觉的模型，纯文本模型自动跳过',
+    label: '图纸复核',
+    runningCopy: '正在复核 2D 工程渲染图',
+    shortRunningCopy: '图纸复核中',
+    purpose: '独立复核 2D 工程渲染图（检查悬空出口、孔洞粘连、微结构方向），需配置多模态模型，纯文本模型自动跳过',
   },
   simulation: {
     id: 'simulation',
@@ -60,10 +60,10 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
   },
   comsol_vision: {
     id: 'comsol_vision',
-    label: '流场视觉诊断',
-    runningCopy: '正在看图诊断仿真云图与流场',
-    shortRunningCopy: '流场视觉诊断中',
-    purpose: '结合 CAD 视觉关注区审查速度/压力/流线云图（查壁面短路与死区），需配置视觉模型，纯文本自动跳过',
+    label: '仿真云图诊断',
+    runningCopy: '正在诊断仿真云图与流场分布',
+    shortRunningCopy: '云图诊断中',
+    purpose: '结合图纸复核关注区审查速度/压力/流线云图（排查壁面短路与死区），需配置多模态模型，纯文本自动跳过',
   },
   review: {
     id: 'review',

@@ -633,7 +633,7 @@ async function loadAppIntoWindow(win) {
       `data:text/html;charset=utf-8,${encodeURIComponent(
         buildDiagnosticHtml(
           '本地引擎未托管静态前端',
-          `本地后端 (${BACKEND_URL}) 正在运行但未提供静态工作台页面（可能是以非 LOCAL 模式启动）。请重启本地后端或通过 npm run dev / ELECTRON_DEV_URL 访问。`,
+          `本地引擎 (${BACKEND_URL}) 正在运行但未托管桌面工作台页面，请重启应用或联系技术支持。`,
           backendState.stderrTail
         )
       )}`

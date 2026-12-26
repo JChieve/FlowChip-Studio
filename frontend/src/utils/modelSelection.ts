@@ -44,17 +44,17 @@ export function classifyModel(modelId: string): ModelProfile {
   const isVision =
     /(vl|vision|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-5|sonnet|opus|haiku|gemini|glm-4\.5v|glm-4\.6v|glm-4v|glm-5|qwen2\.5-vl|qwen3-vl|qvq|internvl|pixtral|llama-4|nemotron.*vl)/.test(m);
   const badge = isVision && isFast
-    ? '快+视觉'
+    ? '快速·多模态'
     : isVision && isStrong
-    ? '强+视觉'
+    ? '旗舰·多模态'
     : isFast
-    ? '轻量快'
+    ? '轻量快速'
     : isHeavyThinking
-    ? '深度思考'
+    ? '深度推理'
     : isStrong
     ? '强推理'
     : isVision
-    ? '视觉'
+    ? '多模态'
     : '通用';
   return { isFast, isStrong, isHeavyThinking, isVision, badge };
 }

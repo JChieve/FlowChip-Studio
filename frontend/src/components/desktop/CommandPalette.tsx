@@ -79,7 +79,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         ? [
             {
               id: 'toggle-mode',
-              label: agentMode === 'team' ? '切换为专家模式 (subagents)' : '切换为团队模式 (team)',
+              label: agentMode === 'team' ? '切换为专家协作模式' : '切换为团队协作模式',
               group: '多 Agent 协作',
               hint: isRunning ? '运行中已锁定' : undefined,
               disabled: isRunning,

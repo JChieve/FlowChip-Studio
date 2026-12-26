@@ -553,7 +553,7 @@ export const App: React.FC = () => {
           if (snapshot.project_id !== activeProjectIdRef.current) return;
           setSseNotice(null);
           setLiveTools((prev) => {
-            const title = ev.tool === 'build_cad' ? '生成 CAD 几何 (MCP)' : 'COMSOL 层流仿真';
+            const title = ev.tool === 'build_cad' ? '生成 CAD 工程图纸' : 'COMSOL 层流仿真';
             const meta = `${ev.tool}${ev.job_id ? ` · ${ev.job_id.slice(0, 8)}` : ''}`;
             const nextItem: ToolProgressItem = {
               id: `${ev.tool}-${ev.job_id || 'job'}`,
@@ -648,15 +648,15 @@ export const App: React.FC = () => {
               tone: 'error',
               message:
                 err.status === 401 || err.status === 403
-                  ? '实时事件流鉴权失效，请在设置中重新验证服务连接'
+                  ? '服务连接鉴权已失效，请在设置中重新验证连接'
                   : err.status === 404
-                  ? '当前运行记录不存在或已失效，实时订阅已停止'
-                  : err.detail || '实时事件流同步冲突，请刷新后重试',
+                  ? '当前任务记录不存在或已失效，已停止状态同步'
+                  : err.detail || '任务状态同步冲突，请刷新后重试',
             });
           } else {
             setSseNotice({
               tone: 'reconnecting',
-              message: '实时事件流连接中断，正在按指数退避自动重连并补放遗漏事件…',
+              message: '实时连接已中断，正在自动重连并同步最新状态…',
             });
           }
         },
@@ -1156,7 +1156,7 @@ export const App: React.FC = () => {
       ]);
       attachRunSSE(snap);
       setViewportTab('preview');
-      showToast('参数已提交，请在左侧确认卡点击“确认并生成”');
+      showToast('参数已提交，请在左侧确认卡片点击「确认并生成」');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '提交设计参数失败');
     } finally {

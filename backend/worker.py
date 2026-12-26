@@ -152,7 +152,7 @@ def _classify_job_error(stage: str, code: str, exc: Exception, solver_tail: str 
     design_hit = any(kw in haystack for kw in _DESIGN_ERROR_KEYWORDS)
 
     if env_hit and not design_hit:
-        return "environment", "系统/算力环境或后台 CAD/MCP 进程故障（非芯片参数问题）"
+        return "environment", "系统/算力环境或后台 CAD 几何引擎进程故障（非芯片参数问题）"
     if design_hit:
         return "design", "芯片几何或仿真物理参数问题"
     if stage == "build_cad":
@@ -291,7 +291,7 @@ def process_round(row):
         } else llm.error_code(exc)
         LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
         if code == "AGENT_BUDGET":
-            explanation = "本轮智能体已用完调用次数或输出额度，已停止请求。"
+            explanation = "本轮 Agent 已达到调用次数或输出额度上限，已停止请求。"
         elif code == "MODEL_MAX_TOKENS":
             explanation = agent.LLM_ERROR_MESSAGES[code]
         else:

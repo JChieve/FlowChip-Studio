@@ -154,7 +154,7 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
       },
       {
         id: 'vision',
-        label: '视觉质检',
+        label: '图纸复核',
         status: visionDone || simConfigRunning || simConfigDone || reviewRunning || reviewDone
           ? 'done'
           : visionRunning

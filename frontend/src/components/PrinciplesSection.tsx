@@ -14,8 +14,8 @@ const DEFAULT_CATEGORIES = ['几何形态', '流场物理', '端口拓扑', '阵
 
 const SOURCE_META: Record<string, { label: string; color: string }> = {
   builtin: { label: '内置基线', color: 'var(--text-2)' },
-  cad_vision: { label: 'CAD 视觉提炼', color: 'var(--accent-text)' },
-  comsol_vision: { label: 'COMSOL 视觉提炼', color: 'var(--success)' },
+  cad_vision: { label: '图纸复核提炼', color: 'var(--accent-text)' },
+  comsol_vision: { label: '云图诊断提炼', color: 'var(--success)' },
   user_correction: { label: '用户纠错提炼', color: 'var(--warning)' },
   manual: { label: '手动添加', color: 'var(--text-2)' },
 };
@@ -139,7 +139,7 @@ export const PrinciplesSection: React.FC<PrinciplesSectionProps> = ({ onToast })
             </span>
           </div>
           <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-2)]">
-            当 CAD 视觉监督纠错、COMSOL 流场视觉诊断或您直接纠正图形后，后台原理提炼 Agent 会自动萃取跨芯片通用的第一性原理并沉淀于此，自动提炼的经验默认停用，请审核后启用。后续画图时按相关性选取最多 5 条已启用的原理。您也可手动录入实验室工艺规范。
+            当图纸复核纠错、仿真云图诊断或您直接纠正图形后，后台原理提炼 Agent 会自动萃取跨芯片通用的第一性原理并沉淀于此，自动提炼的经验默认停用，请审核后启用。后续建模时按相关性选取最多 5 条已启用的原理。您也可手动录入实验室工艺规范。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -245,7 +245,7 @@ export const PrinciplesSection: React.FC<PrinciplesSectionProps> = ({ onToast })
           <BookOpen className="h-6 w-6 text-[var(--text-3)]" />
           <div className="text-[12.5px] font-medium text-[var(--text)]">暂无沉淀的工程原理</div>
           <div className="max-w-md text-[11.5px] leading-relaxed text-[var(--text-3)]">
-            当视觉监督发现并修正几何/流场缺陷，或您在对话中指出绘图问题时，系统会自动提炼第一性原理并出现在这里；您也可以点击上方「手动添加」录入常用工艺规范。
+            当图纸复核或仿真云图诊断发现并修正缺陷，或您在对话中指出建模问题时，系统会自动提炼第一性原理并出现在这里；您也可以点击上方「手动添加」录入常用工艺规范。
           </div>
         </div>
       ) : (
