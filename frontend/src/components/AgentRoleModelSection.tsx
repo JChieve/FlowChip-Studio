@@ -111,23 +111,37 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         targets.push({ sel, cid, model: extractModelOverride(sel), vision });
       };
       const defaultCfg = modelConfigs.find((c) => c.is_default) || modelConfigs[0];
-      if (defaultCfg) pushTarget(defaultCfg.id, false);
+      if (defaultCfg) {
+        const primary = (defaultCfg.model || '').trim();
+        const defaultSel = primary
+          ? defaultCfg.id
+          : defaultCfg.available_models?.[0]
+          ? `${defaultCfg.id}::${defaultCfg.available_models[0]}`
+          : '';
+        if (defaultSel) pushTarget(defaultSel, false);
+      }
       for (const role of orderedRoles) {
         const sel = agentModels[role];
         if (sel) pushTarget(sel, role === 'cad_vision' || role === 'comsol_vision');
       }
-      for (const t of targets) {
-        try {
-          const res = await testModelConfig(t.cid, { model: t.model, vision: t.vision, timeout: 12 });
-          recordModelHealth(t.sel, res, t.vision);
-        } catch (err) {
-          recordModelHealth(
-            t.sel,
-            { ok: false, error: err instanceof Error ? err.message : 'MODEL_TIMEOUT' },
-            t.vision
+      const sweepScheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 200, retryBackoffMs: 1000 });
+      await Promise.all(
+        targets.map(async (t) => {
+          const res = await sweepScheduler.run(
+            t.cid,
+            async () => {
+              try {
+                return await testModelConfig(t.cid, { model: t.model, vision: t.vision, timeout: 8 });
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : 'MODEL_TIMEOUT' };
+              }
+            },
+            undefined,
+            t.model
           );
-        }
-      }
+          recordModelHealth(t.sel, res, t.vision);
+        })
+      );
     } finally {
       setManualSweeping(false);
     }
@@ -219,7 +233,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
     if (controller.signal.aborted) return;
     setSmartProgress('正在实测候选模型连通性与响应速度…');
 
-    const dedupe = (list: Candidate[], limit = 6): Candidate[] => {
+    const dedupe = (list: Candidate[], limit = 4): Candidate[] => {
       const seen = new Set<string>();
       const healthyOrUnknown: Candidate[] = [];
       const recentlyBad: Candidate[] = [];
@@ -276,16 +290,39 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
         ])
       : [];
 
-    const scheduler = new PerConfigProbeScheduler({ defaultSpacingMs: 250, retryBackoffMs: 1200 });
+    const scheduler = new PerConfigProbeScheduler({
+      defaultSpacingMs: 120,
+      retryBackoffMs: 1000,
+      maxConcurrencyPerConfig: 2,
+    });
     const probeCache = new Map<string, Promise<ModelTestResult>>();
     const skippedKeys = new Set<string>();
     const failureReasons = new Set<string>();
     let testedCount = 0;
+    const FRESH_OK_TTL_MS = 3 * 60 * 1000;
 
     const probeCandidate = (c: Candidate, vision: boolean): Promise<ModelTestResult> => {
       const key = `${c.value}|${vision ? 'v' : 't'}`;
       const existing = probeCache.get(key);
       if (existing) return existing;
+      // Reuse very recent healthy probe (<= 3 min) with matching vision capability for instant assignment.
+      const cachedHealth = healthMap[c.value];
+      if (
+        cachedHealth &&
+        cachedHealth.status === 'ok' &&
+        Boolean(cachedHealth.vision) === vision &&
+        Date.now() - cachedHealth.checkedAt < FRESH_OK_TTL_MS
+      ) {
+        const reused: ModelTestResult = {
+          ok: true,
+          model: c.modelId,
+          tool_calling: true,
+          latency_ms: cachedHealth.latencyMs ?? 1000,
+        };
+        const p = Promise.resolve(reused);
+        probeCache.set(key, p);
+        return p;
+      }
       const p = scheduler.run(
         c.configId,
         async (): Promise<ModelTestResult> => {
@@ -295,7 +332,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
             const res = await testModelConfig(c.configId, {
               model: c.modelOverride,
               vision,
-              timeout: 12,
+              timeout: 6,
               signal: controller.signal,
             });
             recordModelHealth(c.value, res, vision);
@@ -324,7 +361,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       preferQualityOrder: boolean
     ): Promise<{ candidate: Candidate; result: Extract<ModelTestResult, { ok: true }> } | null> => {
       if (queue.length === 0) return null;
-      const fastEnoughMs = preferQualityOrder ? 8000 : 3500;
+      const fastEnoughMs = preferQualityOrder ? 5500 : 3000;
       let best: { candidate: Candidate; result: Extract<ModelTestResult, { ok: true }>; rank: number } | null = null;
 
       for (let idx = 0; idx < queue.length; idx++) {

@@ -43,7 +43,13 @@ function collectActiveTargets(
 
   const defaultCfg = modelConfigs.find((c) => c.is_default) || modelConfigs[0];
   if (defaultCfg) {
-    addTarget(defaultCfg.id, false);
+    const primary = (defaultCfg.model || '').trim();
+    const defaultSel = primary
+      ? defaultCfg.id
+      : defaultCfg.available_models?.[0]
+      ? `${defaultCfg.id}::${defaultCfg.available_models[0]}`
+      : '';
+    if (defaultSel) addTarget(defaultSel, false);
   }
 
   for (const [role, sel] of Object.entries(agentModels || {})) {
@@ -95,23 +101,28 @@ export function useModelHealthMonitor({
         targets.map(async (target) => {
           if (!force && isBusyRef.current) return;
           if (scheduler.getExhaustedDetail(target.configId) !== undefined) return;
-          const res = await scheduler.run(target.configId, async () => {
-            if (!force && isBusyRef.current) {
-              return { ok: false, error: 'ABORTED' };
-            }
-            try {
-              return await testModelConfig(target.configId, {
-                model: target.modelOverride,
-                vision: target.vision,
-                timeout: 12,
-              });
-            } catch (err) {
-              return {
-                ok: false,
-                error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
-              };
-            }
-          });
+          const res = await scheduler.run(
+            target.configId,
+            async () => {
+              if (!force && isBusyRef.current) {
+                return { ok: false, error: 'ABORTED' };
+              }
+              try {
+                return await testModelConfig(target.configId, {
+                  model: target.modelOverride,
+                  vision: target.vision,
+                  timeout: 8,
+                });
+              } catch (err) {
+                return {
+                  ok: false,
+                  error: err instanceof Error ? err.message : 'MODEL_TIMEOUT',
+                };
+              }
+            },
+            undefined,
+            target.modelOverride
+          );
           if (res.ok || res.error !== 'ABORTED') {
             recordModelHealth(target.selection, res, target.vision);
           }

@@ -186,17 +186,51 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
  *   remaining models on the same exhausted config short-circuit without wasted calls.
  */
 export class PerConfigProbeScheduler {
-  private readonly lanes = new Map<string, Promise<void>>();
+  private readonly activeCount = new Map<string, number>();
+  private readonly waiters = new Map<string, Array<() => void>>();
+  private readonly maxConcurrency = new Map<string, number>();
   private readonly lastEndAt = new Map<string, number>();
   private readonly spacingMs = new Map<string, number>();
   private readonly exhaustedConfigs = new Map<string, string>();
   private readonly anthropicMismatchConfigs = new Map<string, string>();
   private readonly defaultSpacingMs: number;
   private readonly retryBackoffMs: number;
+  private readonly defaultMaxConcurrency: number;
 
-  constructor(options?: { defaultSpacingMs?: number; retryBackoffMs?: number }) {
+  constructor(options?: {
+    defaultSpacingMs?: number;
+    retryBackoffMs?: number;
+    maxConcurrencyPerConfig?: number;
+  }) {
     this.defaultSpacingMs = options?.defaultSpacingMs ?? 250;
     this.retryBackoffMs = options?.retryBackoffMs ?? 1200;
+    this.defaultMaxConcurrency = Math.max(1, options?.maxConcurrencyPerConfig ?? 1);
+  }
+
+  private async acquireSlot(configId: string): Promise<void> {
+    const limit = this.maxConcurrency.get(configId) ?? this.defaultMaxConcurrency;
+    const active = this.activeCount.get(configId) ?? 0;
+    if (active < limit) {
+      this.activeCount.set(configId, active + 1);
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const q = this.waiters.get(configId) ?? [];
+      q.push(resolve);
+      this.waiters.set(configId, q);
+    });
+    this.activeCount.set(configId, (this.activeCount.get(configId) ?? 0) + 1);
+  }
+
+  private releaseSlot(configId: string): void {
+    const nextActive = Math.max(0, (this.activeCount.get(configId) ?? 1) - 1);
+    this.activeCount.set(configId, nextActive);
+    const limit = this.maxConcurrency.get(configId) ?? this.defaultMaxConcurrency;
+    if (nextActive < limit) {
+      const q = this.waiters.get(configId);
+      const next = q?.shift();
+      if (next) next();
+    }
   }
 
   getExhaustedDetail(configId: string): string | undefined {
@@ -237,14 +271,7 @@ export class PerConfigProbeScheduler {
       }
     }
 
-    const prevLane = this.lanes.get(configId) ?? Promise.resolve();
-    let releaseLane!: () => void;
-    const nextLane = new Promise<void>((resolve) => {
-      releaseLane = resolve;
-    });
-    this.lanes.set(configId, prevLane.then(() => nextLane));
-
-    await prevLane;
+    await this.acquireSlot(configId);
     try {
       if (signal?.aborted) {
         return { ok: false, error: 'ABORTED' };
@@ -294,6 +321,8 @@ export class PerConfigProbeScheduler {
       }
 
       if (!res.ok && isTransientRateLimitError(res.error, res.detail) && !signal?.aborted) {
+        // Auto-throttle this config down to serial + wider spacing on transient 429.
+        this.maxConcurrency.set(configId, 1);
         this.spacingMs.set(configId, Math.max(spacing * 2, 800));
         await sleepAbortable(this.retryBackoffMs, signal);
         if (signal?.aborted) return { ok: false, error: 'ABORTED' };
@@ -306,7 +335,7 @@ export class PerConfigProbeScheduler {
 
       return res;
     } finally {
-      releaseLane();
+      this.releaseSlot(configId);
     }
   }
 }

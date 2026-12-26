@@ -16,9 +16,10 @@ const DEFAULT_PORT = resolvePort(process.env.FLOWCHIP_PORT);
 const BACKEND_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 const DEV_URL = app.isPackaged ? '' : (process.env.ELECTRON_DEV_URL || '').trim();
 const smoke = process.argv.includes('--desktop-smoke');
+let hasSingleInstanceLock = true;
 if (!smoke) {
-  const gotLock = app.requestSingleInstanceLock();
-  if (!gotLock) {
+  hasSingleInstanceLock = app.requestSingleInstanceLock();
+  if (!hasSingleInstanceLock) {
     app.quit();
   } else {
     app.on('second-instance', () => {
@@ -84,6 +85,10 @@ ipcMain.handle('fc:local', async (event, frame) => {
   if (!IPC) throw Error('Unauthorized desktop request');
   assertTrustedIpc(event);
   if (!pipe || (typeof pipe.isClosed === 'function' && pipe.isClosed())) {
+    if (frame?.op !== 'start') {
+      // Never silently return {done:true} on a new pipe for an in-flight stream's pull frame.
+      throw Error('Local service disconnected');
+    }
     const recovered = await ensureLocalBackend();
     if (!recovered || !pipe) {
       throw Error('Service unavailable');
@@ -938,19 +943,21 @@ ipcMain.handle('fc:choose-data-dir', async (event) => {
   }
 });
 
-app.whenReady().then(() => {
-  if (IPC && !DEV_URL) staticAssets();
-  installCspHeaders();
-  createMainWindow();
+if (hasSingleInstanceLock) {
+  app.whenReady().then(() => {
+    if (IPC && !DEV_URL) staticAssets();
+    installCspHeaders();
+    createMainWindow();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    } else if (!DEV_URL) {
-      void ensureLocalBackend();
-    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      } else if (!DEV_URL) {
+        void ensureLocalBackend();
+      }
+    });
   });
-});
+}
 
 app.on('before-quit', () => {
   stopOwnedBackend({ sync: true });

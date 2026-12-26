@@ -132,8 +132,22 @@ def _save_model_health(
     if not selection_key:
         return
     if not result.get("ok") and result.get("error") == "MODEL_RATE_LIMITED":
-        # Transient 429 rate limit is not a broken model; do not poison persistent health table.
-        return
+        detail_low = str(result.get("detail") or "").lower()
+        is_quota = any(
+            k in detail_low
+            for k in (
+                "weekly usage limit",
+                "monthly usage limit",
+                "daily usage limit",
+                "usage limit for your plan",
+                "insufficient_quota",
+                "quota exceeded",
+                "credit balance",
+            )
+        )
+        if not is_quota:
+            # Transient 429 rate limit is not a broken model; do not poison persistent health table.
+            return
     if result.get("ok"):
         status = "ok"
     else:
@@ -236,8 +250,10 @@ def register_routes(app, owner):
                 if (config["provider"], config["base_url"]) != (previous["provider"], previous["base_url"]):
                     raise HTTPException(422, "API_KEY_REQUIRED_FOR_NEW_ENDPOINT")
                 config["api_key"] = previous["api_key"]
-            if not config["available_models"] and (config["provider"], config["base_url"]) == (
-                previous["provider"], previous["base_url"]
+            if (
+                "available_models" not in body.model_fields_set
+                and not config["available_models"]
+                and (config["provider"], config["base_url"]) == (previous["provider"], previous["base_url"])
             ):
                 config["available_models"] = previous.get("available_models", [])
             if not config["api_key"] and config["provider"] != "ollama":
@@ -268,6 +284,10 @@ def register_routes(app, owner):
         with db(write=True) as conn:
             row = owned(conn, config_id, identity)
             conn.execute("DELETE FROM model_configs WHERE id=?", (config_id,))
+            conn.execute(
+                "DELETE FROM model_health WHERE owner=? AND (selection_key=? OR selection_key LIKE ?)",
+                (identity, config_id, f"{config_id}::%"),
+            )
             if row["is_default"]:
                 conn.execute("""UPDATE model_configs SET is_default=1 WHERE id=(
                     SELECT id FROM model_configs WHERE owner=? ORDER BY created_at,id LIMIT 1)""", (identity,))
@@ -298,7 +318,7 @@ def register_routes(app, owner):
         }
         started = time.monotonic()
         try:
-            base_model = llm.create_model(probe_config, strict_limits=True).with_reasoning_effort("low")
+            base_model = llm.create_model(probe_config, strict_limits=True).with_disable_thinking(True)
             if is_vision:
                 resp = base_model.invoke([
                     LLMMessage(
@@ -367,10 +387,16 @@ def register_routes(app, owner):
             return {"ok": False, "fallback": True, "reason": "尚未配置接口连接"}
         db_health = _load_model_health(identity)
         cfg_by_id = {row["id"]: llm.decrypt(row["config"]) for row in rows}
-        # Pick the fastest known-healthy model as the lightweight advisor; fall back to first available model
+        # Only call the AI advisor if we have a fast known-healthy model (<= 6s); otherwise skip
+        # straight to local heuristic ordering in 0ms instead of hanging on an untested/exhausted endpoint.
         advisor_cfg = None
         healthy_sorted = sorted(
-            [(k, v) for k, v in db_health.items() if v.get("status") == "ok"],
+            [
+                (k, v)
+                for k, v in db_health.items()
+                if v.get("status") == "ok"
+                and (not isinstance(v.get("latencyMs"), (int, float)) or v.get("latencyMs") <= 6000)
+            ],
             key=lambda kv: kv[1].get("latencyMs") if isinstance(kv[1].get("latencyMs"), (int, float)) else 99999,
         )
         for sel_key, _ in healthy_sorted:
@@ -381,9 +407,9 @@ def register_routes(app, owner):
                 if llm.effective_model_id(advisor_cfg):
                     break
         if advisor_cfg is None:
-            advisor_cfg = cfg_by_id[rows[0]["id"]]
+            return {"ok": False, "fallback": True, "reason": "已按本地能力规则快速排序"}
         probe_cfg = advisor_cfg | {
-            "timeout": 15.0,
+            "timeout": 6.0,
             "max_retries": 0,
             "max_tokens": 1024,
             "temperature": 0.0,
@@ -415,7 +441,7 @@ def register_routes(app, owner):
             f"候选模型列表：\n{llm.encode(compact_list)}"
         )
         try:
-            advisor = llm.create_model(probe_cfg, strict_limits=True).with_reasoning_effort("low")
+            advisor = llm.create_model(probe_cfg, strict_limits=True).with_disable_thinking(True)
             resp = advisor.invoke([LLMMessage(role="user", content=prompt)])
             raw_text = (resp.text or "").strip()
             m_json = re.search(r"\{[\s\S]*\}", raw_text)

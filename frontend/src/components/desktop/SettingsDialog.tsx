@@ -149,7 +149,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [name, setName] = useState('DeepSeek');
   const [provider, setProvider] = useState('deepseek');
   const [model, setModel] = useState('deepseek-chat');
-  const [maxTokens, setMaxTokens] = useState('8192');
+  const [maxTokens, setMaxTokens] = useState('16384');
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -200,11 +200,27 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const editingConfigId = editingConfig?.id ?? null;
 
   useEffect(() => {
+    if (!isOpen && batchAbortRef.current) {
+      batchAbortRef.current.abort();
+      batchAbortRef.current = null;
+      setBatchProbing(false);
+      setBatchProgress('');
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (batchAbortRef.current) {
+      batchAbortRef.current.abort();
+      batchAbortRef.current = null;
+      setBatchProbing(false);
+      setBatchProgress('');
+    }
+    setBatchSummary(null);
     if (!editingConfig) return;
     setName(editingConfig.name);
     setProvider(editingConfig.provider);
     setModel(editingConfig.model);
-    setMaxTokens(String(editingConfig.max_tokens ?? 8192));
+    setMaxTokens(String(editingConfig.max_tokens ?? 16384));
     setBaseUrl(editingConfig.base_url || '');
     setApiKey('');
     setDraftModels(editingConfig.available_models || []);
@@ -271,7 +287,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     setName('DeepSeek');
     setBaseUrl('https://api.deepseek.com');
     setModel('deepseek-chat');
-    setMaxTokens('8192');
+    setMaxTokens('16384');
     setApiKey('');
     setDraftModels([]);
     setFormError(null);
@@ -361,6 +377,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         setTesting(true);
         try {
           const res = await testModelConfig(saved.id);
+          const healthKey = (saved.model || '').trim()
+            ? saved.id
+            : saved.available_models?.[0]
+            ? `${saved.id}::${saved.available_models[0]}`
+            : saved.id;
+          recordModelHealth(healthKey, res, false);
           setTestResult(res);
         } finally {
           setTesting(false);
@@ -471,7 +493,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         provider: editingConfig.provider,
         model: editingConfig.model && dropSet.has(editingConfig.model) ? '' : editingConfig.model,
         base_url: editingConfig.base_url || '',
-        max_tokens: editingConfig.max_tokens || 8192,
+        max_tokens: editingConfig.max_tokens || 16384,
         available_models: kept,
       });
       setDraftModels(kept);
@@ -758,6 +780,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   </span>
                   {editingConfig && (
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeTab('agents')}
+                        title="所有已保存连接同时生效，可前往「Agent 与角色」为不同 Agent 分配不同接口"
+                        className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
+                      >
+                        <Users className="h-3 w-3" />
+                        <span>分配给各 Agent →</span>
+                      </button>
                       {!editingConfig.is_default && (
                         <button
                           type="button"
@@ -779,6 +810,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     </div>
                   )}
                 </div>
+
+                {modelConfigs.length >= 2 && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] text-[var(--text-2)]">
+                    <span>
+                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 仅作兜底默认），可在「Agent 与角色」中按角色跨接口混搭。
+                    </span>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="flex flex-col gap-1">
@@ -995,7 +1034,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     onChange={(e) => setMaxTokens(e.target.value)}
                   />
                   <span className="text-[11px] text-[var(--text-2)]">
-                    默认 8192，范围 1–131072。实际输出受模型上限和剩余上下文限制。
+                    默认 16384，范围 1–131072。实际输出受模型上限和剩余上下文限制。
                   </span>
                 </label>
 

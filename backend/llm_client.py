@@ -65,13 +65,28 @@ def _is_anthropic_messages_required(exc: Exception) -> bool:
     )
 
 
+def _is_stream_max_tokens_error(exc: Exception) -> bool:
+    """Detect non-standard gateways that emit an in-stream APIError instead of finish_reason='length'."""
+    msg = str(exc).lower()
+    return (
+        "输出长度已达上限" in msg
+        or "思考模型的推理" in msg
+        or ("max_tokens" in msg and ("上限" in msg or "limit" in msg or "exceed" in msg or "调大" in msg))
+        or ("reasoning effort" in msg and ("max_tokens" in msg or "limit" in msg or "上限" in msg))
+        or "output token limit" in msg
+        or "maximum output length" in msg
+    )
+
+
 def _anthropic_base_url(base_url: str | None) -> str | None:
     if not base_url:
         return None
     clean = base_url.strip().rstrip("/")
     if clean.endswith("/chat/completions"):
         clean = clean[: -len("/chat/completions")].rstrip("/")
-    if clean.endswith("/v1"):
+    if clean.endswith("/openai/v1"):
+        clean = clean[: -len("/openai/v1")].rstrip("/")
+    elif clean.endswith("/v1"):
         clean = clean[:-3].rstrip("/")
     return clean or None
 
@@ -554,6 +569,8 @@ class NativeChatModel:
                 try:
                     return self._stream_openai(completions, req, on_text_delta)
                 except Exception as stream_exc:
+                    if _is_anthropic_messages_required(stream_exc):
+                        raise
                     status = getattr(stream_exc, "status_code", None)
                     if status is None and getattr(stream_exc, "response", None) is not None:
                         status = getattr(stream_exc.response, "status_code", None)
@@ -565,6 +582,8 @@ class NativeChatModel:
                         try:
                             return self._stream_openai(completions, req, on_text_delta)
                         except Exception as retry_exc:
+                            if _is_anthropic_messages_required(retry_exc):
+                                raise
                             r_status = getattr(retry_exc, "status_code", None)
                             if r_status is None and getattr(retry_exc, "response", None) is not None:
                                 r_status = getattr(retry_exc.response, "status_code", None)
@@ -577,12 +596,14 @@ class NativeChatModel:
             try:
                 resp = completions.create(**req)
             except Exception as sync_exc:
+                if _is_anthropic_messages_required(sync_exc):
+                    raise
                 s_status = getattr(sync_exc, "status_code", None)
                 if s_status is None and getattr(sync_exc, "response", None) is not None:
                     s_status = getattr(sync_exc.response, "status_code", None)
                 if s_status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
                     if "reasoning_effort" in req:
-                        _UNSUPPORTED_REASONING_EFFORT.add(endpoint_key)
+                        _mark_reasoning_effort_unsupported(endpoint_key)
                         req.pop("reasoning_effort", None)
                     req.pop("extra_body", None)
                     resp = completions.create(**req)
@@ -745,6 +766,19 @@ class NativeChatModel:
                         self.model, reasoning_chars, time.monotonic() - stream_started,
                     )
                     break
+        except Exception as iter_exc:
+            if _is_stream_max_tokens_error(iter_exc):
+                finish_reason = "length"
+                if not text_parts and not tc_acc:
+                    reasoning_runaway = True
+                LOG.warning(
+                    "In-stream max_tokens APIError normalized to finish_reason=length (model=%s, runaway=%s): %s",
+                    self.model,
+                    reasoning_runaway,
+                    str(iter_exc)[:180],
+                )
+            else:
+                raise
         finally:
             close_fn = getattr(stream_iter, "close", None)
             if callable(close_fn):
@@ -869,8 +903,6 @@ class NativeChatModel:
             req["system"] = "\n\n".join(system_parts)
         if self.temperature is not None:
             req["temperature"] = self.temperature
-        if self.reasoning_effort:
-            req["reasoning_effort"] = self.reasoning_effort
         if self._tools:
             req["tools"] = [tool_to_anthropic_schema(t) for t in self._tools]
             if self._tool_choice:

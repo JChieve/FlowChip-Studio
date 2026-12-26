@@ -374,6 +374,11 @@ class Round:
         }
         return payload
 
+    def finish(self):
+        if self.output is None:
+            raise RuntimeError("INVALID_MODEL_OUTPUT")
+        return self.output
+
 def scheduler(run_id):
     with db(write=True) as conn:
         conn.execute("INSERT OR IGNORE INTO run_scheduler VALUES(?,?)", (run_id, "pi"))
