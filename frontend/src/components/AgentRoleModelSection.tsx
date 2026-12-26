@@ -16,6 +16,7 @@ import {
   formatProbeFailureReason,
   formatRelativeTime,
   getHealthIntervalMin,
+  getModelHealthEntry,
   getModelHealthSnapshot,
   isTimeoutError,
   PerConfigProbeScheduler,
@@ -204,7 +205,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
             <button
               type="button"
               onClick={() => void handleSmartAssign()}
-              title="按接口分组并行实测候选模型连通性与视觉能力（12 秒超时，同接口自动防限流）"
+              title="按接口分组并行实测候选模型连通性与多模态能力（6 秒超时，同接口自动防限流）"
               className="fc-btn fc-btn-secondary h-6 px-2 text-[11.5px]"
             >
               <Sparkles className="h-3 w-3" />
@@ -306,7 +307,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
 
           const isVisionRole = role === 'cad_vision' || role === 'comsol_vision';
           const res = roleTestResults[role]?.selection === selectedId ? roleTestResults[role] : undefined;
-          const healthEntry = selectedId ? healthMap[selectedId] : undefined;
+          const healthEntry = selectedId ? getModelHealthEntry(healthMap, selectedId, isVisionRole) : undefined;
 
 
           return (
@@ -365,7 +366,16 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                         return next;
                       });
                       clearSmartRoleResult(role);
-                      onChangeRoleModel(role, e.target.value || null);
+                      const nextVal = e.target.value || null;
+                      onChangeRoleModel(role, nextVal);
+                      if (nextVal && onToast) {
+                        const { configId, modelOverride } = parseModelSelection(nextVal);
+                        const cfg = modelConfigs.find((c) => c.id === configId);
+                        const mid = modelOverride || cfg?.model || '';
+                        if (mid && classifyModel(mid).isExpensive) {
+                          onToast(`提醒：「${mid}」属于高消耗/深度思考模型，多轮协作费用上升较快；日常画草图建议优先选 Flash / Plus 等高性价比模型`);
+                        }
+                      }
                     }}
                   >
                     <option value="">继承本轮模型</option>
@@ -380,7 +390,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                       if (extras.length === 0 && primary) {
                         return (
                           <option key={cfg.id} value={cfg.id}>
-                            {cfg.name} ({primary}){classifyModel(primary).badge}{formatHealthOptionTag(healthMap[cfg.id])}
+                            {cfg.name} ({primary}){classifyModel(primary).badge}{formatHealthOptionTag(getModelHealthEntry(healthMap, cfg.id, isVisionRole))}
                           </option>
                         );
                       }
@@ -388,14 +398,14 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                         <optgroup key={cfg.id} label={cfg.name}>
                           {primary && (
                             <option value={cfg.id}>
-                              {primary}{classifyModel(primary).badge}{formatHealthOptionTag(healthMap[cfg.id])}
+                              {primary}{classifyModel(primary).badge}{formatHealthOptionTag(getModelHealthEntry(healthMap, cfg.id, isVisionRole))}
                             </option>
                           )}
                           {extras.slice(0, 80).map((mid) => {
                             const optKey = `${cfg.id}::${mid}`;
                             return (
                               <option key={optKey} value={optKey}>
-                                {mid}{classifyModel(mid).badge}{formatHealthOptionTag(healthMap[optKey])}
+                                {mid}{classifyModel(mid).badge}{formatHealthOptionTag(getModelHealthEntry(healthMap, optKey, isVisionRole))}
                               </option>
                             );
                           })}

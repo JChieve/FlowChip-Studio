@@ -5,7 +5,9 @@
   powershell -ExecutionPolicy Bypass -File deploy/build-local-exe.ps1
 #>
 param(
-  [switch]$SkipFrontendBuild
+  [switch]$SkipFrontendBuild,
+  [ValidateSet("onefile", "onedir")]
+  [string]$Mode = "onefile"
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,11 +39,15 @@ if ($LASTEXITCODE -ne 0) {
   if ($LASTEXITCODE -ne 0) { throw "Failed to install PyInstaller" }
 }
 
-Write-Host "=== [3/3] Building dist/FlowChipStudio.exe ===" -ForegroundColor Cyan
+$env:FLOWCHIP_PYINSTALLER_MODE = $Mode
+Write-Host "=== [3/3] Building backend ($Mode) via FlowChipStudio.spec ===" -ForegroundColor Cyan
 & $VenvPy -m PyInstaller --noconfirm --clean FlowChipStudio.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
-$OutExe = Join-Path $Root "dist\FlowChipStudio.exe"
+$OutExe = if ($Mode -eq "onedir") {
+  Join-Path $Root "dist\FlowChipStudio\FlowChipStudio.exe"
+} else {
+  Join-Path $Root "dist\FlowChipStudio.exe"
+}
 Write-Host ""
 Write-Host "Build complete: $OutExe" -ForegroundColor Green
-Write-Host "Users can double-click FlowChipStudio.exe without installing Python." -ForegroundColor Green

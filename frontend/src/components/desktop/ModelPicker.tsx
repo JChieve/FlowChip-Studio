@@ -44,15 +44,20 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
   }, [modelConfigs]);
 
   const activeLabel = useMemo(() => {
+    const fallbackLabel =
+      defaultConfig?.model ||
+      defaultConfig?.available_models?.[0] ||
+      defaultConfig?.name ||
+      '未配置模型';
     if (!value) {
-      return defaultConfig ? defaultConfig.model : '未配置模型';
+      return fallbackLabel;
     }
     const { configId, modelOverride } = parseModelSelection(value);
     if (modelOverride) {
       return modelOverride;
     }
     const cfg = modelConfigs.find((c) => c.id === configId);
-    return cfg ? cfg.model : defaultConfig?.model || '默认模型';
+    return cfg ? cfg.model || cfg.available_models?.[0] || cfg.name : fallbackLabel;
   }, [value, defaultConfig, modelConfigs]);
 
   useEffect(() => {
@@ -142,7 +147,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="font-medium">默认</span>
                 <span className="mono truncate text-[11px] text-[var(--text-3)]">
-                  ({defaultConfig?.model})
+                  ({defaultConfig?.model || defaultConfig?.available_models?.[0] || defaultConfig?.name || '自动'})
                 </span>
               </span>
               {!value && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}

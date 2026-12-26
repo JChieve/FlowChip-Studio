@@ -677,6 +677,7 @@ class ProjectInput(Strict):
 
 
 AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "audit", "analysis"]
+ReasoningDepth = Literal["auto", "off", "low", "medium", "high"]
 
 
 class RunInput(Strict):
@@ -687,6 +688,7 @@ class RunInput(Strict):
     agent_mode: Literal["subagents", "team"] = "subagents"
     agent_models: dict[AgentRole, str] = Field(default_factory=dict)
     model: str | None = Field(default=None, min_length=1, max_length=200)
+    reasoning_effort: ReasoningDepth = "auto"
 
 
 class Decision(Strict):

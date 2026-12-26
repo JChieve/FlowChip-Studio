@@ -1,11 +1,16 @@
 import test from 'node:test';
 import { buildTrace, type TraceEvent } from '../src/utils/agentTrace';
 import {
+  evictConfigHealth,
   formatProbeFailureReason,
   formatQuotaExhaustedHint,
+  getModelHealthEntry,
+  getModelHealthSnapshot,
+  healthStorageKey,
   isQuotaExhaustedError,
   isTransientRateLimitError,
   PerConfigProbeScheduler,
+  recordModelHealth,
 } from '../src/utils/modelHealth';
 import assert from 'node:assert/strict';
 import {
@@ -1132,4 +1137,24 @@ test('PerConfigProbeScheduler parallelizes across configs, serializes same confi
   assert.equal(claudeCalls, 1);
   assert.equal(gptCalls, 1);
   assert.equal(scheduler.hasAnthropicMismatch('cfgOpenAI'), true);
+});
+
+test('modelHealth separates vision vs text keys and evicts deleted config entries', () => {
+  const key = 'cfg-sep-test::gpt-4o';
+  assert.equal(healthStorageKey(key, false), key);
+  assert.equal(healthStorageKey(key, true), `${key}::vision`);
+
+  recordModelHealth(key, { ok: true, model: 'gpt-4o', tool_calling: true, latency_ms: 120 }, false);
+  recordModelHealth(key, { ok: false, error: 'VISION_UNSUPPORTED', detail: 'no image' }, true);
+
+  const snap = getModelHealthSnapshot();
+  const textEntry = getModelHealthEntry(snap, key, false);
+  const visionEntry = getModelHealthEntry(snap, key, true);
+  assert.equal(textEntry?.status, 'ok');
+  assert.equal(visionEntry?.status, 'error');
+
+  evictConfigHealth('cfg-sep-test');
+  const snapAfter = getModelHealthSnapshot();
+  assert.equal(getModelHealthEntry(snapAfter, key, false), undefined);
+  assert.equal(getModelHealthEntry(snapAfter, key, true), undefined);
 });

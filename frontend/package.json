@@ -1,7 +1,7 @@
 {
   "name": "flowchip-studio-desktop",
   "private": true,
-  "version": "2.4.3",
+  "version": "2.4.5",
   "description": "FlowChip Studio Desktop — AI-Assisted Microfluidic Chip CAD & Simulation Workbench",
   "author": "JChieve, Newyi",
   "license": "AGPL-3.0-only",
@@ -32,8 +32,8 @@
     ],
     "extraResources": [
       {
-        "from": "../dist/FlowChipStudio.exe",
-        "to": "backend/FlowChipStudio.exe"
+        "from": "../dist/FlowChipStudio",
+        "to": "backend/FlowChipStudio"
       }
     ],
     "win": {

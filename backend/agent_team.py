@@ -89,7 +89,7 @@ class Budget:
     def __init__(self):
         self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 0)  # zero means metering only
         self.steps = setting("MAX_AGENT_STEPS", 30)
-        self.used = self.held = self.calls = 0
+        self.used = self.input_used = self.held = self.calls = 0
         self.lock = Lock()
 
     def invoke(self, model, call):
@@ -103,6 +103,7 @@ class Budget:
             self.held += amount
             self.calls += 1
         charged = 0
+        in_charged = 0
         try:
             if hasattr(model, "with_max_tokens"):
                 bounded = model.with_max_tokens(amount)
@@ -110,13 +111,16 @@ class Budget:
                 bounded = copy(model)
                 bounded.max_tokens = amount
             result = call(bounded)
+            counts = llm.extract_token_usage(result)
             # A provider that omits accounting must not allow unbounded retries.
-            charged = llm.extract_token_usage(result)["output_tokens"] or amount
+            charged = counts["output_tokens"] or amount
+            in_charged = counts["input_tokens"] or 0
             return result
         finally:
             with self.lock:
                 self.held -= amount
                 self.used += charged
+                self.input_used += in_charged
 
 
 class Team:
@@ -126,6 +130,8 @@ class Team:
             row = conn.execute("SELECT mode,models FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
         self.parallel = bool(row and row["mode"] == "team")
         self.models = llm.decrypt(row["models"]) if row else {}
+        raw_effort = self.models.pop("_reasoning_effort", "auto")
+        self.reasoning_effort = raw_effort if raw_effort in {"auto", "off", "low", "medium", "high"} else "auto"
         # An explicit vision assignment can point to a gateway alias. Its
         # provider and model name do not establish the endpoint's capabilities.
         for role in ("cad_vision", "comsol_vision"):
@@ -140,6 +146,7 @@ class Team:
             counters = json.loads(prior[0])
             self.budget.calls = counters.get("steps", 0)
             self.budget.used = counters.get("used", 0)
+            self.budget.input_used = counters.get("input_used", 0)
 
     @property
     def remaining(self):
@@ -246,7 +253,9 @@ class Team:
             """, (state, attempt, None if state == "running" else now(), task_id, self.run_id, role))
             if changed.rowcount:
                 event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage=stage, attempt=attempt,
-                      used=self.budget.used, budget=self.budget.limit, steps=self.budget.calls,
+                      used=self.budget.used, input_used=self.budget.input_used,
+                      total_used=self.budget.input_used + self.budget.used,
+                      budget=self.budget.limit, steps=self.budget.calls,
                       max_steps=self.budget.steps, **details)
 
     def tell(self, sender, recipient, body):

@@ -586,7 +586,7 @@ class NativeChatModel:
             # Always prefer SSE streaming for live SDK calls so long-running reasoning
             # generations keep the HTTP connection alive and never hit Cloudflare/proxy 524 timeouts.
             if self.client is None:
-                max_stream_attempts = 1 + max(1, int(self.max_retries))
+                max_stream_attempts = 1 + max(0, int(self.max_retries))
                 for s_attempt in range(max_stream_attempts):
                     try:
                         return self._stream_openai(completions, req, on_text_delta)
@@ -732,6 +732,8 @@ class NativeChatModel:
         try:
             stream_iter = completions.create(**stream_req)
         except Exception as exc:
+            if _is_anthropic_messages_required(exc):
+                raise
             status = getattr(exc, "status_code", None)
             if status is None and getattr(exc, "response", None) is not None:
                 status = getattr(exc.response, "status_code", None)
@@ -950,19 +952,36 @@ class NativeChatModel:
 
         try:
             if self.client is None and self._client is None and hasattr(client.messages, "stream"):
-                try:
-                    with client.messages.stream(**req) as stream:
-                        for text_chunk in stream.text_stream:
-                            if text_chunk and on_text_delta is not None:
-                                on_text_delta(text_chunk)
-                        resp = stream.get_final_message()
-                except Exception as stream_exc:
-                    status = getattr(stream_exc, "status_code", None)
-                    if status is None and getattr(stream_exc, "response", None) is not None:
-                        status = getattr(stream_exc.response, "status_code", None)
-                    if status not in {400, 422}:
-                        raise
-                    resp = client.messages.create(**req)
+                max_stream_attempts = 1 + max(0, int(self.max_retries))
+                resp = None
+                for s_attempt in range(max_stream_attempts):
+                    try:
+                        with client.messages.stream(**req) as stream:
+                            for text_chunk in stream.text_stream:
+                                if text_chunk and on_text_delta is not None:
+                                    on_text_delta(text_chunk)
+                            resp = stream.get_final_message()
+                        break
+                    except Exception as stream_exc:
+                        if s_attempt + 1 < max_stream_attempts and _is_transient_stream_error(stream_exc):
+                            wait_s = 1.5 * (s_attempt + 1)
+                            LOG.warning(
+                                "Transient Anthropic mid-stream error (model=%s, attempt=%d/%d, retry in %.1fs): %s",
+                                self.model,
+                                s_attempt + 1,
+                                max_stream_attempts,
+                                wait_s,
+                                str(stream_exc)[:180],
+                            )
+                            time.sleep(wait_s)
+                            continue
+                        status = getattr(stream_exc, "status_code", None)
+                        if status is None and getattr(stream_exc, "response", None) is not None:
+                            status = getattr(stream_exc.response, "status_code", None)
+                        if status not in {400, 422}:
+                            raise
+                        resp = client.messages.create(**req)
+                        break
             else:
                 resp = client.messages.create(**req)
         finally:

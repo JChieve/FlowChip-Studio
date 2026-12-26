@@ -32,6 +32,7 @@ import {
   getTaskStateLabel,
   summarizeAgentBoard,
 } from '../utils/agentBoardState';
+import { formatTokenCount } from '../utils/modelSelection';
 
 export interface AgentRunCardProps {
   runId: string;
@@ -369,16 +370,46 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             </div>
           )}
 
-          {usage && (
-            <div className="px-2 py-1 text-[11px] text-[var(--text-2)] tabular-nums">
-              <div className="flex flex-wrap justify-between gap-1">
-                <span>模型调用 {usage.steps} / {usage.max_steps}</span>
-                <span title="累计所有 Agent 的输出，单次请求另受模型连接设置限制">任务累计输出 {usage.used.toLocaleString()}{usage.budget > 0 ? ' / ' + usage.budget.toLocaleString() : ''} Tokens{usage.budget === 0 && '（不限累计）'}</span>
+          {usage && (() => {
+            const inputTok = usage.input_used ?? 0;
+            const outputTok = usage.used ?? 0;
+            const totalTok = usage.total_used ?? (inputTok + outputTok);
+            const highUsageWarn = totalTok >= 150_000;
+            return (
+              <div className="px-2 py-1 text-[11px] text-[var(--text-2)] tabular-nums">
+                <div className="flex flex-wrap justify-between gap-1">
+                  <span>模型调用 {usage.steps} / {usage.max_steps}</span>
+                  <span title="本轮所有 Agent 累计消耗的输入与输出 Token 总量">
+                    {inputTok > 0 ? (
+                      <>
+                        累计 <strong>{formatTokenCount(totalTok)}</strong> Tokens（入 {formatTokenCount(inputTok)} · 出 {formatTokenCount(outputTok)}）
+                      </>
+                    ) : (
+                      <>
+                        任务累计输出 {outputTok.toLocaleString()}{usage.budget > 0 ? ' / ' + usage.budget.toLocaleString() : ''} Tokens{usage.budget === 0 && '（不限累计）'}
+                      </>
+                    )}
+                  </span>
+                </div>
+                {usage.budget > 0 && (
+                  <progress
+                    aria-label="本轮输出额度使用量"
+                    className="w-full h-1 accent-[var(--accent)]"
+                    value={usage.used}
+                    max={usage.budget}
+                  />
+                )}
+                {highUsageWarn && (
+                  <div className="mt-1.5 flex items-center gap-1.5 rounded border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-2 py-1 text-[11px] text-[var(--warning)]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      本轮累计已消耗 {formatTokenCount(totalTok)} Tokens，建议确认是否需要继续迭代；画草图阶段可切换「关闭/低思考」与轻量模型以节省额度。
+                    </span>
+                  </div>
+                )}
               </div>
-              {usage.budget > 0 && <progress aria-label="本轮输出额度使用量" className="w-full h-1 accent-[var(--accent)]"
-                value={usage.used} max={usage.budget} />}
-            </div>
-          )}
+            );
+          })()}
           {board.tasks.length > 0 && (
             <ul className="agent-task-list" aria-label="协作任务列表">
               {board.tasks.map((task) => {

@@ -1,8 +1,10 @@
 import { recommendRoleModels, testModelConfig } from '../api';
 import type { AgentRole, ModelConfigPublic, ModelTestResult } from '../types';
 import {
+  evictConfigHealth,
   formatProbeFailureReason,
   formatQuotaExhaustedHint,
+  getModelHealthEntry,
   getModelHealthSnapshot,
   PerConfigProbeScheduler,
   recordModelHealth,
@@ -37,6 +39,7 @@ type Candidate = {
   isDefaultCfg: boolean;
 };
 
+const deletedConfigIds = new Set<string>();
 const smartListeners = new Set<() => void>();
 let smartController: AbortController | null = null;
 let smartState: SmartAssignState = {
@@ -144,12 +147,68 @@ export async function startBackgroundSmartAssign(params: {
   let aiStrong: Candidate[] = [];
   let aiVision: Candidate[] = [];
 
+  // Build a balanced candidate slice (<= 80) for the AI advisor:
+  // 1) All known-healthy models across ALL configs come first;
+  // 2) Remaining slots are filled round-robin across configs (skipping recently failed/rate-limited)
+  //    so one large exhausted relay (e.g. 100+ models) can never crowd out other configs.
+  const buildAdvisorCandidates = (limit = 80): Candidate[] => {
+    const picked: Candidate[] = [];
+    const seen = new Set<string>();
+    const nowMs = Date.now();
+    const pushIfNew = (c: Candidate) => {
+      if (picked.length >= limit || seen.has(c.value)) return;
+      seen.add(c.value);
+      picked.push(c);
+    };
+    // Tier 1: known-healthy across all configs (fastest first)
+    const healthy = allCandidates
+      .filter((c) => getModelHealthEntry(healthMap, c.value, false)?.status === 'ok')
+      .sort((a, b) => {
+        const la = getModelHealthEntry(healthMap, a.value, false)?.latencyMs ?? 99999;
+        const lb = getModelHealthEntry(healthMap, b.value, false)?.latencyMs ?? 99999;
+        return la - lb;
+      });
+    for (const c of healthy) pushIfNew(c);
+
+    // Tier 2: round-robin unknown/untested candidates across configs
+    const bucketsByCfg = new Map<string, Candidate[]>();
+    for (const c of allCandidates) {
+      if (seen.has(c.value)) continue;
+      const h = getModelHealthEntry(healthMap, c.value, false);
+      if (h && h.status !== 'ok' && nowMs - h.checkedAt < 10 * 60 * 1000) continue;
+      const arr = bucketsByCfg.get(c.configId) || [];
+      arr.push(c);
+      bucketsByCfg.set(c.configId, arr);
+    }
+    const buckets = Array.from(bucketsByCfg.values());
+    let roundIdx = 0;
+    while (picked.length < limit && buckets.length > 0) {
+      let progressed = false;
+      for (const b of buckets) {
+        if (roundIdx < b.length) {
+          pushIfNew(b[roundIdx]);
+          progressed = true;
+          if (picked.length >= limit) break;
+        }
+      }
+      if (!progressed) break;
+      roundIdx += 1;
+    }
+    // Tier 3: fallback to remaining candidates if still under limit
+    for (const c of allCandidates) {
+      if (picked.length >= limit) break;
+      pushIfNew(c);
+    }
+    return picked;
+  };
+
   try {
+    const advisorSlice = buildAdvisorCandidates(80);
     const rec = await recommendRoleModels(
       {
         roles: orderedRoles,
-        candidates: allCandidates.slice(0, 80).map((c) => {
-          const h = healthMap[c.value];
+        candidates: advisorSlice.map((c) => {
+          const h = getModelHealthEntry(healthMap, c.value, false);
           return {
             value: c.value,
             model_id: c.modelId,
@@ -176,61 +235,106 @@ export async function startBackgroundSmartAssign(params: {
   smartState = { ...smartState, progress: '正在跨接口实测候选模型连通性与响应速度…' };
   emitSmart();
 
-  const dedupe = (list: Candidate[], limit = 4): Candidate[] => {
+  // Dedupe with strict health tiering + per-config fairness cap so an exhausted/broken
+  // config can never monopolize the queue ahead of known-healthy or untested configs.
+  const dedupe = (list: Candidate[], vision = false, limit = 8): Candidate[] => {
     const seen = new Set<string>();
-    const healthyOrUnknown: Candidate[] = [];
+    const knownHealthy: Candidate[] = [];
+    const unknown: Candidate[] = [];
+    const recentlyRateLimited: Candidate[] = [];
     const recentlyBad: Candidate[] = [];
     const nowMs = Date.now();
     for (const c of list) {
-      if (!seen.has(c.value)) {
-        seen.add(c.value);
-        const h = healthMap[c.value];
-        const isRateLimit = h?.error === 'MODEL_RATE_LIMITED';
-        if (h && h.status !== 'ok' && !isRateLimit && nowMs - h.checkedAt < 10 * 60 * 1000) {
-          recentlyBad.push(c);
+      if (seen.has(c.value)) continue;
+      seen.add(c.value);
+      const hExact = getModelHealthEntry(healthMap, c.value, vision);
+      const hText = vision ? getModelHealthEntry(healthMap, c.value, false) : hExact;
+      if (hExact?.status === 'ok') {
+        knownHealthy.push(c);
+      } else if (vision && !hExact && hText?.status === 'ok') {
+        // Vision not probed yet, but text endpoint is already proven healthy
+        knownHealthy.push(c);
+      } else if (hExact && nowMs - hExact.checkedAt < 10 * 60 * 1000) {
+        if (hExact.error === 'MODEL_RATE_LIMITED') {
+          recentlyRateLimited.push(c);
         } else {
-          healthyOrUnknown.push(c);
+          recentlyBad.push(c);
+        }
+      } else {
+        unknown.push(c);
+      }
+    }
+    const result: Candidate[] = [];
+    const perCfgCount = new Map<string, number>();
+    const maxPerCfg = modelConfigs.length > 1 ? Math.max(3, Math.ceil(limit / 2)) : limit;
+    const appendFair = (bucket: Candidate[], enforceCap: boolean) => {
+      for (const c of bucket) {
+        if (result.length >= limit) break;
+        const used = perCfgCount.get(c.configId) || 0;
+        if (enforceCap && used >= maxPerCfg) continue;
+        result.push(c);
+        perCfgCount.set(c.configId, used + 1);
+      }
+    };
+    appendFair(knownHealthy, false);
+    appendFair(unknown, true);
+    appendFair(recentlyRateLimited, true);
+    appendFair(recentlyBad, true);
+    // Second pass without per-config cap if we still have open slots
+    if (result.length < limit) {
+      const inResult = new Set(result.map((c) => c.value));
+      for (const c of [...unknown, ...recentlyRateLimited, ...recentlyBad]) {
+        if (result.length >= limit) break;
+        if (!inResult.has(c.value)) {
+          result.push(c);
+          inResult.add(c.value);
         }
       }
     }
-    return [...healthyOrUnknown, ...recentlyBad].slice(0, limit);
+    return result;
   };
 
-  const fastRoles = orderedRoles.filter((r) => r === 'main' || r === 'review' || r === 'audit' || r === 'analysis');
-  const strongRoles = orderedRoles.filter((r) => r === 'cad' || r === 'simulation');
+  const fastRoles = orderedRoles.filter((r) => r === 'review' || r === 'audit' || r === 'analysis');
+  const strongRoles = orderedRoles.filter((r) => r === 'main' || r === 'cad' || r === 'simulation');
   const visionRoles = orderedRoles.filter((r) => r === 'cad_vision' || r === 'comsol_vision');
 
   const fastQueue = fastRoles.length > 0
     ? dedupe([
+        ...aiFast.filter((c) => !c.profile.isExpensive),
+        ...allCandidates.filter((c) => c.profile.isFast && !c.profile.isExpensive && c.isDefaultCfg),
+        ...allCandidates.filter((c) => c.profile.isFast && !c.profile.isExpensive && !c.isDefaultCfg),
+        ...allCandidates.filter((c) => !c.profile.isExpensive && !c.profile.isStrong),
+        ...allCandidates.filter((c) => !c.profile.isExpensive),
         ...aiFast,
-        ...allCandidates.filter((c) => c.profile.isFast && c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.profile.isFast && !c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
-        ...allCandidates.filter((c) => !c.profile.isStrong),
         ...allCandidates,
-      ])
+      ], false, 8)
     : [];
 
+  // Cost-first for strong roles: prefer affordable strong/workhorse models (flash/plus/turbo/non-expensive)
+  // over high-cost flagship or heavy-thinking models; keep expensive models strictly as last-resort fallback.
   const strongQueue = strongRoles.length > 0
     ? dedupe([
+        ...aiStrong.filter((c) => !c.profile.isExpensive),
+        ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isExpensive && c.isDefaultCfg),
+        ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isExpensive && !c.isDefaultCfg),
+        ...allCandidates.filter((c) => c.profile.isFast && !c.profile.isExpensive && c.isDefaultCfg),
+        ...allCandidates.filter((c) => c.profile.isFast && !c.profile.isExpensive && !c.isDefaultCfg),
+        ...allCandidates.filter((c) => !c.profile.isExpensive),
         ...aiStrong,
-        ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isHeavyThinking && c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isHeavyThinking && !c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.profile.isHeavyThinking && c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.profile.isHeavyThinking && !c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.isDefaultCfg && !c.modelOverride),
+        ...allCandidates.filter((c) => c.profile.isStrong && !c.profile.isHeavyThinking),
         ...allCandidates,
-      ])
+      ], false, 8)
     : [];
 
   const visionQueue = visionRoles.length > 0
     ? dedupe([
+        ...aiVision.filter((c) => !c.profile.isExpensive),
+        ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast && !c.profile.isExpensive && c.isDefaultCfg),
+        ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast && !c.profile.isExpensive),
+        ...allCandidates.filter((c) => c.profile.isVision && !c.profile.isExpensive),
         ...aiVision,
-        ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast && c.isDefaultCfg),
-        ...allCandidates.filter((c) => c.profile.isVision && c.profile.isFast),
-        ...allCandidates.filter((c) => c.profile.isVision && c.isDefaultCfg),
         ...allCandidates.filter((c) => c.profile.isVision),
-      ])
+      ], true, 8)
     : [];
 
   const scheduler = new PerConfigProbeScheduler({
@@ -248,11 +352,11 @@ export async function startBackgroundSmartAssign(params: {
     const key = `${c.value}|${vision ? 'v' : 't'}`;
     const existing = probeCache.get(key);
     if (existing) return existing;
-    const cachedHealth = healthMap[c.value];
+    const cachedHealth = getModelHealthEntry(healthMap, c.value, vision);
     if (
       cachedHealth &&
       cachedHealth.status === 'ok' &&
-      Boolean(cachedHealth.vision) === vision &&
+      (!vision || Boolean(cachedHealth.vision)) &&
       Date.now() - cachedHealth.checkedAt < FRESH_OK_TTL_MS
     ) {
       const reused: ModelTestResult = {
@@ -354,7 +458,7 @@ export async function startBackgroundSmartAssign(params: {
     const nextResults: Partial<Record<AgentRole, ModelTestResult & { selection: string }>> = {};
 
     if (fastRoles.length > 0) {
-      if (fastWin) {
+      if (fastWin && !deletedConfigIds.has(fastWin.candidate.configId)) {
         for (const role of fastRoles) {
           onChangeRoleModel(role, fastWin.candidate.value);
           nextResults[role] = { ...fastWin.result, selection: fastWin.candidate.value };
@@ -365,7 +469,7 @@ export async function startBackgroundSmartAssign(params: {
       }
     }
     if (strongRoles.length > 0) {
-      if (strongWin) {
+      if (strongWin && !deletedConfigIds.has(strongWin.candidate.configId)) {
         for (const role of strongRoles) {
           onChangeRoleModel(role, strongWin.candidate.value);
           nextResults[role] = { ...strongWin.result, selection: strongWin.candidate.value };
@@ -376,7 +480,7 @@ export async function startBackgroundSmartAssign(params: {
       }
     }
     if (visionRoles.length > 0) {
-      if (visionWin) {
+      if (visionWin && !deletedConfigIds.has(visionWin.candidate.configId)) {
         for (const role of visionRoles) {
           onChangeRoleModel(role, visionWin.candidate.value);
           nextResults[role] = { ...visionWin.result, selection: visionWin.candidate.value };
@@ -461,6 +565,16 @@ export function cancelBatchProbe(configId: string): void {
     progress: '',
     summary: { ok: false, text: '已停止批量检测。' },
   });
+  emitBatch();
+}
+
+export function evictBatchProbe(configId: string): void {
+  if (!configId) return;
+  deletedConfigIds.add(configId);
+  batchControllers.get(configId)?.abort();
+  batchControllers.delete(configId);
+  batchStates.delete(configId);
+  evictConfigHealth(configId);
   emitBatch();
 }
 

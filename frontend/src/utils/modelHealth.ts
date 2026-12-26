@@ -340,6 +340,41 @@ export class PerConfigProbeScheduler {
   }
 }
 
+export function healthStorageKey(selectionKey: string, vision = false): string {
+  if (!selectionKey) return '';
+  return vision && !selectionKey.endsWith('::vision') ? `${selectionKey}::vision` : selectionKey;
+}
+
+export function getModelHealthEntry(
+  map: ModelHealthMap,
+  selectionKey?: string | null,
+  vision = false
+): ModelHealthEntry | undefined {
+  if (!selectionKey) return undefined;
+  if (vision) {
+    return map[healthStorageKey(selectionKey, true)] ?? map[selectionKey];
+  }
+  return map[selectionKey];
+}
+
+export function evictConfigHealth(configId: string): void {
+  if (!configId) return;
+  const current = loadMap();
+  let changed = false;
+  const next: ModelHealthMap = {};
+  const prefix = `${configId}::`;
+  for (const [k, v] of Object.entries(current)) {
+    if (k === configId || k.startsWith(prefix)) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  if (changed) {
+    saveMap(next);
+  }
+}
+
 export function recordModelHealth(
   selectionKey: string,
   result: ModelTestResult,
@@ -363,7 +398,8 @@ export function recordModelHealth(
   if (!result.ok && isTransientRateLimitError(result.error, result.detail)) {
     return entry;
   }
-  const next = { ...loadMap(), [selectionKey]: entry };
+  const storageKey = healthStorageKey(selectionKey, vision);
+  const next = { ...loadMap(), [storageKey]: entry };
   saveMap(next);
   return entry;
 }

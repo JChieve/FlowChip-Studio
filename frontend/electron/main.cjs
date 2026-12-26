@@ -188,9 +188,12 @@ function findBundledBackendExecutable(repoRoot) {
   const exeName = process.platform === 'win32' ? 'FlowChipStudio.exe' : 'FlowChipStudio';
   const candidates = [];
   if (process.resourcesPath) {
+    // Support both PyInstaller --onedir (fast cold start) and --onefile layouts
+    candidates.push(path.join(process.resourcesPath, 'backend', 'FlowChipStudio', exeName));
     candidates.push(path.join(process.resourcesPath, 'backend', exeName));
   }
   if (!app.isPackaged) {
+    candidates.push(path.join(repoRoot, 'dist', 'FlowChipStudio', exeName));
     candidates.push(path.join(repoRoot, 'dist', exeName));
   }
   for (const cand of candidates) {

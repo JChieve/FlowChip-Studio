@@ -4,11 +4,17 @@
 Build via:
     powershell -ExecutionPolicy Bypass -File deploy/build-local-exe.ps1
 """
+import os
 from pathlib import Path
 from shutil import which
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
+IS_ONEDIR = os.environ.get("FLOWCHIP_PYINSTALLER_MODE", "onefile").strip().lower() == "onedir"
+SKIP_FRONTEND_DIST = (
+    os.environ.get("FLOWCHIP_SKIP_FRONTEND_DIST", "").strip().lower() in {"1", "true", "yes"}
+    or IS_ONEDIR
+)
 
 node = which("node.exe")
 if not node or not (ROOT / "agent/dist/main.mjs").is_file():
@@ -23,7 +29,7 @@ for pkg in ("certifi", "ezdxf", "shapely"):
         pass
 
 frontend_dist = ROOT / "frontend" / "dist"
-if frontend_dist.is_dir():
+if frontend_dist.is_dir() and not SKIP_FRONTEND_DIST:
     datas.append((str(frontend_dist), "frontend_dist"))
 
 freecad_script = ROOT / "engineering" / "cad" / "freecad_export.py"
@@ -94,24 +100,53 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="FlowChipStudio",
-    icon=str(ROOT / "frontend" / "electron" / "icon.ico"),
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
+if IS_ONEDIR:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="FlowChipStudio",
+        icon=str(ROOT / "frontend" / "electron" / "icon.ico"),
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="FlowChipStudio",
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="FlowChipStudio",
+        icon=str(ROOT / "frontend" / "electron" / "icon.ico"),
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+    )

@@ -5,13 +5,11 @@ import {
   Cpu,
   Eye,
   EyeOff,
-  Moon,
   Palette,
   Plus,
   RefreshCw,
   Server,
   Star,
-  Sun,
   Trash2,
   UserCheck,
   Users,
@@ -20,7 +18,6 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
-  DEFAULT_LOCAL_AGENT_URL,
   createModelConfig,
   deleteModelConfig,
   discoverModelsDraft,
@@ -42,6 +39,7 @@ import type {
 import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import {
   cancelBatchProbe,
+  evictBatchProbe,
   getBatchProbeState,
   startBackgroundBatchProbe,
   subscribeBatchProbe,
@@ -59,7 +57,8 @@ import {
 } from '../../utils/modelHealth';
 import { AgentRoleModelSection } from '../AgentRoleModelSection';
 import { PrinciplesSection } from '../PrinciplesSection';
-import { StorageCacheSection } from '../StorageCacheSection';
+import { SettingsAppearanceTab } from './SettingsAppearanceTab';
+import { SettingsEngineTab } from './SettingsEngineTab';
 
 export type DesktopSettingsTab = 'providers' | 'agents' | 'principles' | 'engine' | 'appearance';
 
@@ -151,11 +150,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const hasVisionConfigured = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
   const [editingId, setEditingId] = useState<string | null>(() => modelConfigs[0]?.id || null);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
-  const [name, setName] = useState('DeepSeek');
-  const [provider, setProvider] = useState('deepseek');
-  const [model, setModel] = useState('deepseek-chat');
+  const [name, setName] = useState('');
+  const [provider, setProvider] = useState('custom');
+  const [model, setModel] = useState('');
   const [maxTokens, setMaxTokens] = useState('16384');
-  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com');
+  const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -177,10 +176,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     };
   }, []);
 
-  const [serverInput, setServerInput] = useState(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
-  const [tokenInput, setTokenInput] = useState(authToken);
-  const [connecting, setConnecting] = useState(false);
-
   const editingConfig = useMemo(
     () => modelConfigs.find((c) => c.id === editingId) || null,
     [modelConfigs, editingId]
@@ -194,11 +189,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setEditingId(modelConfigs[0].id);
     }
   }, [modelConfigs, editingId, isCreatingNew, isOpen]);
-
-  useEffect(() => {
-    setServerInput(apiBaseUrl || DEFAULT_LOCAL_AGENT_URL);
-    setTokenInput(authToken);
-  }, [apiBaseUrl, authToken, isOpen]);
 
   const editingConfigId = editingConfig?.id ?? null;
   const batchState: BatchProbeState = useMemo(
@@ -277,10 +267,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const startNewConfig = () => {
     setIsCreatingNew(true);
     setEditingId(null);
-    setProvider('deepseek');
-    setName('DeepSeek');
-    setBaseUrl('https://api.deepseek.com');
-    setModel('deepseek-chat');
+    setProvider('custom');
+    setName('');
+    setBaseUrl('');
+    setModel('');
     setMaxTokens('16384');
     setApiKey('');
     setDraftModels([]);
@@ -328,9 +318,22 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const handleSave = async (andTest: boolean) => {
     setFormError(null);
     const syncedModels = draftModels.length > 0 ? draftModels : editingConfig?.available_models || [];
-    if (!name.trim() || !baseUrl.trim()) {
-      setFormError('请完整填写接口名称和 Base URL');
+    const cleanBaseUrl = baseUrl.trim();
+    if (!cleanBaseUrl) {
+      setFormError('请填写 API Base URL');
       return;
+    }
+    let resolvedName = name.trim();
+    if (!resolvedName) {
+      try {
+        resolvedName = new URL(cleanBaseUrl).hostname || '';
+      } catch {
+        resolvedName = '';
+      }
+      if (!resolvedName) {
+        resolvedName = providerList.find((p) => p.id === provider)?.name || '自定义接口';
+      }
+      setName(resolvedName);
     }
     if (!model.trim() && syncedModels.length === 0) {
       setFormError('请先点击「拉取可用模型」或手动填写至少一个模型 ID');
@@ -346,10 +349,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       return;
     }
     const payload: ModelConfigInput = {
-      name: name.trim(),
+      name: resolvedName,
       provider,
       model: model.trim(),
-      base_url: baseUrl.trim(),
+      base_url: cleanBaseUrl,
       api_key: apiKey.trim() || null,
       available_models: syncedModels,
       max_tokens: limit,
@@ -391,6 +394,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   const handleDelete = async (cfg: ModelConfigPublic) => {
     try {
+      evictBatchProbe(cfg.id);
       await deleteModelConfig(cfg.id);
       if (editingId === cfg.id) startNewConfig();
       await onRefreshModels();
@@ -767,14 +771,23 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         const info = providerList.find((p) => p.id === pid);
                         if (info) {
                           setBaseUrl(info.base_url || '');
-                          if (!editingId || !name.trim() || name === prevInfo?.name) {
-                            setName(info.name);
-                          }
-                          if (
-                            DEFAULT_MODEL_BY_PROVIDER[pid] &&
-                            (!editingId || !model.trim() || model === DEFAULT_MODEL_BY_PROVIDER[prevPid])
-                          ) {
-                            setModel(DEFAULT_MODEL_BY_PROVIDER[pid]);
+                          if (pid === 'custom') {
+                            if (!editingId && name === prevInfo?.name) {
+                              setName('');
+                            }
+                            if (!editingId && model === DEFAULT_MODEL_BY_PROVIDER[prevPid]) {
+                              setModel('');
+                            }
+                          } else {
+                            if (!editingId || !name.trim() || name === prevInfo?.name) {
+                              setName(info.name);
+                            }
+                            if (
+                              DEFAULT_MODEL_BY_PROVIDER[pid] &&
+                              (!editingId || !model.trim() || model === DEFAULT_MODEL_BY_PROVIDER[prevPid])
+                            ) {
+                              setModel(DEFAULT_MODEL_BY_PROVIDER[pid]);
+                            }
                           }
                         }
                       }}
@@ -794,7 +807,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="例如：DeepSeek 官方 / 自定义 API 网关"
+                      placeholder="留空将自动按域名命名，如 llm.aiionly.com"
                       className="fc-input w-full"
                     />
                   </label>
@@ -1084,150 +1097,22 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
           {/* 3. Engine & Simulation */}
           {activeTab === 'engine' && (
-            <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">运行状态</div>
-                <div className="grid grid-cols-2 gap-2.5 text-[12px]">
-                  <span className="text-[var(--text-2)]">后端连接</span>
-                  <span
-                    className="text-right font-medium"
-                    style={{ color: apiHealthy ? 'var(--success)' : 'var(--danger)' }}
-                  >
-                    {apiHealthy ? (localMode ? '本机私有引擎在线' : '远程服务在线') : '未连接'}
-                  </span>
-                  <span className="text-[var(--text-2)]">多 Agent 内核</span>
-                  <span className="mono text-right text-[var(--text)]">
-                    {capabilities?.agent_runtime || '—'}
-                  </span>
-                  <span className="text-[var(--text-2)]">CAD 几何引擎</span>
-                  <span className="text-right text-[var(--text)]">
-                    {capabilities?.cad_formats?.includes('step')
-                      ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
-                      : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 需 FreeCAD）'}
-                  </span>
-                  <span className="text-[var(--text-2)]">COMSOL 求解器</span>
-                  <span className="text-right text-[var(--text)]">
-                    {capabilities?.solver_configured
-                      ? `已就绪 (${capabilities.solver_mode || 'local'})`
-                      : '未检测到（CAD 生成正常可用）'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">
-                  服务地址与凭证
-                </div>
-                <div className="flex flex-col gap-2.5">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-2)]">后端 API 地址</span>
-                    <input
-                      type="text"
-                      value={serverInput}
-                      onChange={(e) => setServerInput(e.target.value)}
-                      placeholder={DEFAULT_LOCAL_AGENT_URL}
-                      className="fc-input mono w-full"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className="text-[11px] text-[var(--text-2)]">
-                      Bearer Token（本机私有模式留空即可）
-                    </span>
-                    <input
-                      type="password"
-                      value={tokenInput}
-                      onChange={(e) => setTokenInput(e.target.value)}
-                      placeholder="连接远程服务时填写…"
-                      className="fc-input mono w-full"
-                    />
-                  </label>
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => void onLogout()}
-                      className="fc-btn fc-btn-ghost text-[var(--danger)]"
-                    >
-                      清除本地凭证与协作缓存
-                    </button>
-                    <button
-                      type="button"
-                      disabled={connecting}
-                      onClick={async () => {
-                        setConnecting(true);
-                        try {
-                          await onConnectServer(serverInput, tokenInput);
-                        } finally {
-                          setConnecting(false);
-                        }
-                      }}
-                      className="fc-btn fc-btn-primary"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${connecting ? 'fc-spin' : ''}`} />
-                      <span>连接并刷新</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                <StorageCacheSection onShowToast={onToast} />
-              </div>
-            </div>
+            <SettingsEngineTab
+              isOpen={isOpen}
+              apiHealthy={apiHealthy}
+              localMode={localMode}
+              capabilities={capabilities}
+              apiBaseUrl={apiBaseUrl}
+              authToken={authToken}
+              onConnectServer={onConnectServer}
+              onLogout={onLogout}
+              onToast={onToast}
+            />
           )}
 
           {/* 4. Appearance & Shortcuts */}
           {activeTab === 'appearance' && (
-            <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                <div className="mb-2.5 text-[12.5px] font-semibold text-[var(--text)]">界面主题</div>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onChangeTheme('dark')}
-                    className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-3 text-left ${
-                      theme === 'dark'
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    <Moon className="h-4 w-4 text-[var(--accent-text)]" />
-                    <div>
-                      <div className="text-[12.5px] font-medium text-[var(--text)]">石墨深色（默认）</div>
-                      <div className="text-[11px] text-[var(--text-3)]">低眩光工程暗色，适合长时间 CAD 建模与设计</div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeTheme('light')}
-                    className={`flex cursor-pointer items-center gap-2.5 rounded-lg border p-3 text-left ${
-                      theme === 'light'
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
-                    }`}
-                  >
-                    <Sun className="h-4 w-4 text-[var(--warning)]" />
-                    <div>
-                      <div className="text-[12.5px] font-medium text-[var(--text)]">图纸浅色</div>
-                      <div className="text-[11px] text-[var(--text-3)]">明亮制图纸风格，适合汇报演示</div>
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12px] text-[var(--text-2)]">
-                <div className="mb-2 font-semibold text-[var(--text)]">快捷键</div>
-                <div className="grid grid-cols-2 gap-y-2">
-                  <span>打开命令面板</span>
-                  <span className="mono text-right text-[var(--text)]">Ctrl + K</span>
-                  <span>新建芯片设计</span>
-                  <span className="mono text-right text-[var(--text)]">Ctrl + N</span>
-                  <span>发送对话消息</span>
-                  <span className="mono text-right text-[var(--text)]">Enter</span>
-                  <span>输入框换行</span>
-                  <span className="mono text-right text-[var(--text)]">Shift + Enter</span>
-                </div>
-              </div>
-            </div>
+            <SettingsAppearanceTab theme={theme} onChangeTheme={onChangeTheme} />
           )}
         </div>
       </div>

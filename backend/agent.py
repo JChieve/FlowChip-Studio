@@ -521,7 +521,7 @@ def _humanize_constraint_hint(hint: str) -> str:
         return "流道轮廓存在自交或无效多边形边界。"
     if "empty" in low or "zero_area" in low or "no fluid" in low:
         return "生成的有效流体域面积为空，请检查通道尺寸或布尔相减范围。"
-    if "timeout" in low or "exceeded" in low:
+    if "timeout" in low or "timed out" in low or ("exceeded" in low and "s timeout" in low):
         return "几何脚本编译耗时超过安全上限。"
     # Strip English-only linter coaching tail if present
     raw = re.sub(r"Locate the island[\s\S]*$", "", raw).strip()

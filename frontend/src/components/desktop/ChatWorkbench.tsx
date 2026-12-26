@@ -20,6 +20,7 @@ import type {
   AgentRole,
   Design,
   ModelConfigPublic,
+  ReasoningDepth,
   RunSnapshot,
   RunStatus,
   SimulationJobResponse,
@@ -67,6 +68,8 @@ export interface ChatWorkbenchProps {
   modelConfigs: ModelConfigPublic[];
   selectedModelConfigId: string | null;
   onSelectModelConfig: (id: string | null) => void;
+  reasoningDepth: ReasoningDepth;
+  onSelectReasoningDepth: (depth: ReasoningDepth) => void;
   onOpenModelSettings: () => void;
   supportsMultiAgent: boolean;
   availableAgentModes: AgentMode[];
@@ -124,6 +127,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   modelConfigs,
   selectedModelConfigId,
   onSelectModelConfig,
+  reasoningDepth,
+  onSelectReasoningDepth,
   onOpenModelSettings,
   supportsMultiAgent,
   availableAgentModes,
@@ -922,6 +927,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               disabled={isRunning}
               onOpenModelSettings={onOpenModelSettings}
             />
+
+            <select
+              aria-label="思考深度"
+              title="调节模型推理链深度：先画整体草图建议用「关闭思考」或「低思考」省额度，复杂细节精修时再切「中/高思考」"
+              value={reasoningDepth}
+              disabled={isRunning}
+              onChange={(e) => onSelectReasoningDepth(e.target.value as ReasoningDepth)}
+              className="fc-select h-7 rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-2 py-0 text-[11px] font-medium text-[var(--text-2)]"
+            >
+              <option value="auto">思考：自动</option>
+              <option value="off">关闭思考（省额度）</option>
+              <option value="low">低思考（快速）</option>
+              <option value="medium">中思考（均衡）</option>
+              <option value="high">高思考（精修）</option>
+            </select>
 
             {supportsMultiAgent && (() => {
               const hasVisionOverride = Boolean(agentModels.cad_vision || agentModels.comsol_vision);

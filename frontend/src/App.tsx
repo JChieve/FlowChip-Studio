@@ -10,6 +10,7 @@ import type {
   ModelProviderInfo,
   PreviewData,
   ProjectSummary,
+  ReasoningDepth,
   RunSnapshot,
   RunStatus,
   SimField3DData,
@@ -171,6 +172,25 @@ export const App: React.FC = () => {
   const [agentMode, setAgentMode] = useState<AgentMode>('subagents');
   const [agentModels, setAgentModels] = useState<AgentModels>({});
   const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
+  const [reasoningDepth, setReasoningDepth] = useState<ReasoningDepth>(() => {
+    try {
+      const saved = window.localStorage.getItem('flowchip.reasoning_depth');
+      if (saved === 'auto' || saved === 'off' || saved === 'low' || saved === 'medium' || saved === 'high') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'auto';
+  });
+  const handleSelectReasoningDepth = useCallback((depth: ReasoningDepth) => {
+    setReasoningDepth(depth);
+    try {
+      window.localStorage.setItem('flowchip.reasoning_depth', depth);
+    } catch {
+      // ignore
+    }
+  }, []);
   const agentModeRef = useRef<AgentMode>(agentMode);
   agentModeRef.current = agentMode;
 
@@ -204,6 +224,20 @@ export const App: React.FC = () => {
       setSelectedModelConfigId(null);
     }
   }, [modelConfigs, modelConfigsLoaded, selectedModelConfigId]);
+
+  // When user hasn't manually overridden the composer model, follow the assigned `main` role model
+  // (e.g. set by Smart Assign) instead of staying stuck on an older `is_default` connection.
+  const effectiveSelectedModelConfigId = useMemo(() => {
+    if (selectedModelConfigId) return selectedModelConfigId;
+    const mainOverride = (agentModels.main || '').trim();
+    if (mainOverride) {
+      const { configId } = parseModelSelection(mainOverride);
+      if (modelConfigs.some((c) => c.id === configId)) {
+        return mainOverride;
+      }
+    }
+    return null;
+  }, [selectedModelConfigId, agentModels.main, modelConfigs]);
 
   const authScope = useMemo(
     () => computeAuthScope(localMode, getAuthToken()),
@@ -967,15 +1001,16 @@ export const App: React.FC = () => {
       const pid = await ensureProject(clean.slice(0, 24) || '微流控芯片');
       const isSameProject = activeProjectId === pid;
 
-      const sep = selectedModelConfigId ? selectedModelConfigId.indexOf('::') : -1;
-      const modelConfigId = selectedModelConfigId
+      const activeModelSel = effectiveSelectedModelConfigId;
+      const sep = activeModelSel ? activeModelSel.indexOf('::') : -1;
+      const modelConfigId = activeModelSel
         ? sep >= 0
-          ? selectedModelConfigId.slice(0, sep)
-          : selectedModelConfigId
+          ? activeModelSel.slice(0, sep)
+          : activeModelSel
         : undefined;
       const modelName =
-        selectedModelConfigId && sep >= 0
-          ? selectedModelConfigId.slice(sep + 2) || undefined
+        activeModelSel && sep >= 0
+          ? activeModelSel.slice(sep + 2) || undefined
           : undefined;
 
       const parentVersionId = clean === '继续草稿' && liveRun?.can_resume_cad
@@ -999,6 +1034,7 @@ export const App: React.FC = () => {
         parent_version_id: isSameProject ? parentVersionId : undefined,
         model_config_id: modelConfigId,
         model: modelName,
+        reasoning_effort: reasoningDepth,
         agent_mode: supportsMultiAgent ? agentMode : undefined,
         agent_models:
           supportsMultiAgent && Object.keys(sanitizedRoleModels).length > 0
@@ -1434,8 +1470,10 @@ export const App: React.FC = () => {
                   setViewportTab('params');
                 }}
                 modelConfigs={modelConfigs}
-                selectedModelConfigId={selectedModelConfigId}
+                selectedModelConfigId={effectiveSelectedModelConfigId}
                 onSelectModelConfig={setSelectedModelConfigId}
+                reasoningDepth={reasoningDepth}
+                onSelectReasoningDepth={handleSelectReasoningDepth}
                 onOpenModelSettings={() => {
                   setSettingsTab('providers');
                   setSettingsOpen(true);
@@ -1606,7 +1644,7 @@ export const App: React.FC = () => {
         agentMode={agentMode}
         agentModels={agentModels}
         modelConfigs={modelConfigs}
-        selectedModelConfigId={selectedModelConfigId}
+        selectedModelConfigId={effectiveSelectedModelConfigId}
         invalidRoleCount={invalidAgentRoles.length}
         onOpenSettings={(tab) => {
           setSettingsTab(tab);

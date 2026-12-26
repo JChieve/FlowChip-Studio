@@ -18,16 +18,16 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 
 if (-not $SkipBackendExe) {
-  Write-Host "=== [1/2] Building standalone backend executable (dist/FlowChipStudio.exe) ===" -ForegroundColor Cyan
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "deploy\build-local-exe.ps1")
-  if ($LASTEXITCODE -ne 0) { throw "Backend exe build failed" }
+  Write-Host "=== [1/2] Building bundled backend (onedir: dist/FlowChipStudio) ===" -ForegroundColor Cyan
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "deploy\build-local-exe.ps1") -Mode onedir
+  if ($LASTEXITCODE -ne 0) { throw "Backend build failed" }
 } else {
-  Write-Host "=== [1/2] Skipping backend exe build (using existing dist/FlowChipStudio.exe) ===" -ForegroundColor Yellow
+  Write-Host "=== [1/2] Skipping backend build (using existing dist/FlowChipStudio) ===" -ForegroundColor Yellow
   & npm.cmd --prefix frontend run build
   if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
 }
 
-$BackendExe = Join-Path $Root "dist\FlowChipStudio.exe"
+$BackendExe = Join-Path $Root "dist\FlowChipStudio\FlowChipStudio.exe"
 if (-not (Test-Path $BackendExe)) {
   throw "Missing $BackendExe. Run without -SkipBackendExe first."
 }

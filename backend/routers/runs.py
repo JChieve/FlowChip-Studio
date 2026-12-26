@@ -134,9 +134,12 @@ def register_run_routes(app: FastAPI) -> None:
                 (run_id, project_id, body.thread_id or run_id, parent, body.message, now()),
             )
             conn.execute("INSERT INTO run_model_configs VALUES(?,?)", (run_id, llm.encrypt(model_config)))
+            stored_agent_models = dict(agent_models)
+            if body.reasoning_effort and body.reasoning_effort != "auto":
+                stored_agent_models["_reasoning_effort"] = body.reasoning_effort
             conn.execute(
                 "INSERT INTO agent_settings VALUES(?,?,?)",
-                (run_id, body.agent_mode, llm.encrypt(agent_models)),
+                (run_id, body.agent_mode, llm.encrypt(stored_agent_models)),
             )
             remember(conn, identity, scope, key, fingerprint, run_id)
             event(conn, run_id, "run.status", status="queued")
@@ -161,7 +164,10 @@ def register_run_routes(app: FastAPI) -> None:
                 payload = json.loads(item[0])
                 task = by_id.get(payload.get("task_id"))
                 if task and "budget" in payload:
-                    task["metrics"] = {key: payload.get(key, 0) for key in ("steps", "max_steps", "used", "budget", "revision")}
+                    task["metrics"] = {
+                        key: payload.get(key, 0)
+                        for key in ("steps", "max_steps", "used", "budget", "revision", "input_used", "total_used")
+                    }
                     if payload.get("note"):
                         task["note"] = payload["note"]
             messages = [

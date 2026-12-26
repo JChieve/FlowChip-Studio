@@ -134,10 +134,19 @@ class Round:
         self.parents = [self.task_id]
         with self.team.model(role):
             model = agent.model()
-            if role in {"main", "review", "audit"} and hasattr(model, "with_reasoning_effort"):
-                model = model.with_reasoning_effort("low")
-            elif role in {"cad", "simulation"} and hasattr(model, "with_reasoning_effort"):
-                model = model.with_reasoning_effort("medium")
+            effort_mode = getattr(self.team, "reasoning_effort", "auto") or "auto"
+            if effort_mode == "off" and hasattr(model, "with_disable_thinking"):
+                model = model.with_disable_thinking(True)
+            elif effort_mode in {"low", "medium", "high"} and hasattr(model, "with_reasoning_effort"):
+                if effort_mode == "high" and role in {"main", "review", "audit"}:
+                    model = model.with_reasoning_effort("medium")
+                else:
+                    model = model.with_reasoning_effort(effort_mode)
+            else:
+                if role in {"main", "review", "audit"} and hasattr(model, "with_reasoning_effort"):
+                    model = model.with_reasoning_effort("low")
+                elif role in {"cad", "simulation"} and hasattr(model, "with_reasoning_effort"):
+                    model = model.with_reasoning_effort("medium")
             self.model = model.bind_tools(list(self.tools.values())) if self.tools else model
         self.limit = min(LIMITS[role], self.team.remaining)
         self.pending = None

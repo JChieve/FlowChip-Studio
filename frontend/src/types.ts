@@ -440,6 +440,8 @@ export type AgentMode = 'subagents' | 'team';
 
 export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'audit' | 'analysis';
 
+export type ReasoningDepth = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 export type AgentModels = Partial<Record<AgentRole, string>>;
 
 export type TaskState = 'running' | 'completed' | 'needs_input' | 'rework' | 'failed' | 'cancelled';
@@ -450,6 +452,8 @@ export interface AgentMetrics {
   used: number;
   budget: number;
   revision: number;
+  input_used?: number;
+  total_used?: number;
 }
 
 export interface AgentTask {
@@ -505,6 +509,7 @@ export interface StartAgentRunPayload {
   model?: string | null;
   agent_mode?: AgentMode | null;
   agent_models?: AgentModels | null;
+  reasoning_effort?: ReasoningDepth | null;
 }
 
 export interface Capabilities {

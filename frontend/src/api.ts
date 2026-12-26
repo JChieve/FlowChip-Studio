@@ -363,6 +363,14 @@ export function buildStartAgentRunBody(
   if (payload.parent_version_id) cleanPayload.parent_version_id = payload.parent_version_id;
   if (payload.model_config_id) cleanPayload.model_config_id = payload.model_config_id;
   if (payload.model) cleanPayload.model = payload.model;
+  if (
+    payload.reasoning_effort === 'off' ||
+    payload.reasoning_effort === 'low' ||
+    payload.reasoning_effort === 'medium' ||
+    payload.reasoning_effort === 'high'
+  ) {
+    cleanPayload.reasoning_effort = payload.reasoning_effort;
+  }
 
   if (options.supportsAgentModes !== false) {
     if (payload.agent_mode === 'subagents' || payload.agent_mode === 'team') {
@@ -450,7 +458,20 @@ function parseMetrics(raw: unknown): AgentMetrics | undefined {
   if (!raw || typeof raw !== 'object') return;
   const m = raw as AgentMetrics;
   if (![m.steps, m.max_steps, m.used, m.budget, m.revision].every(n => Number.isSafeInteger(n) && n >= 0)) return;
-  return { steps: m.steps, max_steps: m.max_steps, used: m.used, budget: m.budget, revision: m.revision };
+  const out: AgentMetrics = {
+    steps: m.steps,
+    max_steps: m.max_steps,
+    used: m.used,
+    budget: m.budget,
+    revision: m.revision,
+  };
+  if (typeof m.input_used === 'number' && Number.isSafeInteger(m.input_used) && m.input_used >= 0) {
+    out.input_used = m.input_used;
+  }
+  if (typeof m.total_used === 'number' && Number.isSafeInteger(m.total_used) && m.total_used >= 0) {
+    out.total_used = m.total_used;
+  }
+  return out;
 }
 
 export async function fetchRunAgents(runId: string, signal?: AbortSignal): Promise<AgentBoard> {

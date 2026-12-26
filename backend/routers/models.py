@@ -49,6 +49,20 @@ _TINY_VISION_PROBE_PNG_B64 = (
 )
 
 
+_NON_CHAT_MODEL_RE = re.compile(
+    r"(?:^|[-_/.])("
+    r"t2v|i2v|s2v|v2v|t2i|i2i|tts\d*|asr|stt|whisper|speech|voice|audio|realtime|"
+    r"embedding|embed|rerank|moderation|hailuo|seedance|seedream|wan\d|sora|kling|vidu|"
+    r"cogvideo|happyhorse|dall-?e|midjourney|flux|sdxl|stable-diffusion|imagen|veo|lyria|chirp"
+    r")(?:[-_/.0-9]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_chat_model(model_id: str) -> bool:
+    return bool(_NON_CHAT_MODEL_RE.search(model_id or ""))
+
+
 def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: float = 20.0) -> tuple[list[str], bool]:
     if provider not in llm.PROVIDERS:
         raise HTTPException(422, "UNSUPPORTED_PROVIDER")
@@ -99,6 +113,9 @@ def _fetch_remote_models(provider: str, base_url: str, api_key: str, timeout: fl
         for item in items
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip()
     ))
+    filtered_ids = [mid for mid in model_ids if not _is_non_chat_model(mid)]
+    if filtered_ids:
+        model_ids = filtered_ids
     has_more = bool(data.get("has_more", False)) if isinstance(data, dict) else False
     return model_ids, has_more
 
@@ -131,6 +148,7 @@ def _save_model_health(
 ) -> None:
     if not selection_key:
         return
+    storage_key = f"{selection_key}::vision" if vision and not selection_key.endswith("::vision") else selection_key
     if not result.get("ok") and result.get("error") == "MODEL_RATE_LIMITED":
         detail_low = str(result.get("detail") or "").lower()
         is_quota = any(
@@ -171,7 +189,7 @@ def _save_model_health(
                      checked_at=excluded.checked_at""",
                 (
                     owner_id,
-                    selection_key,
+                    storage_key,
                     status,
                     result.get("latency_ms"),
                     result.get("error"),
@@ -258,6 +276,11 @@ def register_routes(app, owner):
                 config["available_models"] = previous.get("available_models", [])
             if not config["api_key"] and config["provider"] != "ollama":
                 raise HTTPException(422, "API_KEY_REQUIRED")
+            if (config["provider"], config["base_url"]) != (previous["provider"], previous["base_url"]):
+                conn.execute(
+                    "DELETE FROM model_health WHERE owner=? AND (selection_key=? OR selection_key LIKE ?)",
+                    (identity, config_id, f"{config_id}::%"),
+                )
             conn.execute("UPDATE model_configs SET config=? WHERE id=?", (llm.encrypt(config), config_id))
             return llm.public_config(owned(conn, config_id, identity))
 
@@ -394,7 +417,8 @@ def register_routes(app, owner):
             [
                 (k, v)
                 for k, v in db_health.items()
-                if v.get("status") == "ok"
+                if not k.endswith("::vision")
+                and v.get("status") == "ok"
                 and (not isinstance(v.get("latencyMs"), (int, float)) or v.get("latencyMs") <= 6000)
             ],
             key=lambda kv: kv[1].get("latencyMs") if isinstance(kv[1].get("latencyMs"), (int, float)) else 99999,
@@ -429,15 +453,15 @@ def register_routes(app, owner):
                 **({"latency_ms": h_lat} if h_lat is not None else {}),
             })
         prompt = (
-            "你是微流控 CAD 多 Agent 系统的模型调度顾问。请根据下面用户已配置的模型列表，为 3 类角色各推荐最多 3 个最合适的候选（按优先顺序排列）：\n"
-            "1. fast（设计总控 / 工程审查）：需要响应快、JSON 工具调用稳定、不要超长推理卡顿；\n"
-            "2. strong（CAD 几何建模 / COMSOL 仿真）：这是最关键的核心角色，必须严格按 Python 几何编程、数学与空间推理能力从最强到次强排序，严禁把能力较弱的小模型排在旗舰强模型前面；\n"
-            "3. vision（图纸复核 / 仿真云图诊断）：必须真正支持图像多模态输入（VLM），并兼顾速度。\n"
+            "你是微流控 CAD 多 Agent 系统的模型调度顾问，遵循【性价比优先】原则。请根据下面用户已配置的模型列表，为 3 类角色各推荐最多 3 个最合适的候选（按优先顺序排列）：\n"
+            "1. fast（工程审查 / 仿真分析）：辅助核对与快速检查角色，优先选择低单价、响应快、JSON 工具调用稳定的轻量模型（如 flash / mini / lite / turbo / haiku / plus）；\n"
+            "2. strong（设计总控 / CAD 几何建模 / COMSOL 仿真）：核心规划与画图角色，必须优先选择需求理解、Python 代码与空间几何能力扎实、且价格适中的【中坚强模型】（如 deepseek-v4-pro / deepseek-v3 / glm-5.3 / kimi-k3 / minimax-m4 / claude-sonnet / gpt-4o / qwen3-coder），不要降档到 lite / mini / flash 等弱小模型；同时也避开价格极高或超长思考烧 Token 的模型（如 opus / o1 / o3 / reasoner / r1 / thinking / qwq / gpt-6），除非没有其他强模型可用；\n"
+            "3. vision（图纸复核 / 仿真云图诊断）：优先选择轻量、高性价比且真正支持图像多模态输入的 VLM（如 glm-5v-turbo / qwen3-vl-plus / gemini-flash）。\n"
             "规则：\n"
             "- 只能从候选列表的 `value` 字段原样挑选；\n"
             "- 若某候选已标明 `health: \"timeout\"` 或 `health: \"error\"`，尽量避开（排在最后或不选）；\n"
             "- 严格只输出一个 JSON 对象，不要 markdown 代码块或额外解释，格式如下：\n"
-            "{\"fast\": [\"value1\", \"value2\"], \"strong\": [\"value1\", \"value2\"], \"vision\": [\"value1\", \"value2\"], \"reason\": \"一句话中文说明推荐依据\"}\n\n"
+            "{\"fast\": [\"value1\", \"value2\"], \"strong\": [\"value1\", \"value2\"], \"vision\": [\"value1\", \"value2\"], \"reason\": \"一句话中文说明性价比推荐依据\"}\n\n"
             f"候选模型列表：\n{llm.encode(compact_list)}"
         )
         try:
