@@ -91,6 +91,9 @@ export function cancelSmartAssign(): void {
   emitSmart();
 }
 
+const NON_ENGINEERING_MODEL_RE =
+  /(?:^|[-_/.:])(legal|law|medical|finance|roleplay|translate|translation|tts|asr|whisper|embed|embedding|rerank|moderation|guard)(?:$|[-_/.:\d])/i;
+
 export async function startBackgroundSmartAssign(params: {
   orderedRoles: AgentRole[];
   modelConfigs: ModelConfigPublic[];
@@ -103,7 +106,7 @@ export async function startBackgroundSmartAssign(params: {
   const allCandidates: Candidate[] = modelConfigs.flatMap((cfg) => {
     const items: Candidate[] = [];
     const primary = (cfg.model || '').trim();
-    if (primary) {
+    if (primary && !NON_ENGINEERING_MODEL_RE.test(primary)) {
       items.push({
         value: cfg.id,
         configId: cfg.id,
@@ -114,7 +117,7 @@ export async function startBackgroundSmartAssign(params: {
       });
     }
     for (const mid of cfg.available_models || []) {
-      if (mid && mid !== primary) {
+      if (mid && mid !== primary && !NON_ENGINEERING_MODEL_RE.test(mid)) {
         items.push({
           value: `${cfg.id}::${mid}`,
           configId: cfg.id,

@@ -75,6 +75,9 @@ def bifurcation_tree(
 
     if widths is not None and len(widths) >= 1:
         w_seq = [max(1.0, float(w)) for w in widths]
+        # Auto-normalize if caller passed [leaf -> trunk] ascending widths for a merge tree
+        if is_merge and len(w_seq) >= 2 and w_seq[0] < w_seq[-1]:
+            w_seq = list(reversed(w_seq))
         while len(w_seq) < lv + 1:
             w_seq.append(w_seq[-1])
         w_seq = w_seq[: lv + 1]
