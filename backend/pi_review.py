@@ -24,7 +24,8 @@ def check_geometry(spec: dict, geometry: dict) -> str | None:
     for key, field, label in (("channel_height_um", "channel_height", "通道高度"),
                               ("fillet_radius_um", "fillet_radius_um", "圆角半径")):
         expected = spec.get(key)
-        actual = geometry.get(field) or 0
+        raw_actual = geometry.get(field)
+        actual = (raw_actual or 0) if field != "fillet_radius_um" else raw_actual
         if expected is not None and expected != actual:
             return f"{label}应为 {expected} μm，草稿为 {actual} μm。"
     return None

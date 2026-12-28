@@ -1182,6 +1182,7 @@ export const App: React.FC = () => {
       if (decision === 'approve') {
         setServerPreview(null);
         setPreferFormPreview(false);
+        pendingAutoOpenJobIdRef.current = snap.job_id || '__pending_next_job__';
       }
       attachRunSSE(snap);
       showToast(decision === 'approve' ? '已批准并进入 CAD / 仿真工程队列' : '已拒绝该参数方案');
@@ -1412,6 +1413,44 @@ export const App: React.FC = () => {
     }
   };
 
+  const prevLiveJobStateRef = useRef<{ id: string | null; state: string | null }>({ id: null, state: null });
+  const pendingAutoOpenJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingAutoOpenJobIdRef.current = null;
+    prevLiveJobStateRef.current = { id: null, state: null };
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    const curId = liveJob?.id ?? null;
+    const curState = liveJob?.state ?? null;
+    const prev = prevLiveJobStateRef.current;
+    if (curId !== null && pendingAutoOpenJobIdRef.current === '__pending_next_job__') {
+      pendingAutoOpenJobIdRef.current = curId;
+    }
+    if (
+      curId !== null &&
+      curState === 'succeeded' &&
+      prev.id === curId &&
+      (prev.state === 'queued' || prev.state === 'running')
+    ) {
+      pendingAutoOpenJobIdRef.current = curId;
+    }
+    prevLiveJobStateRef.current = { id: curId, state: curState };
+
+    if (
+      curId !== null &&
+      curState === 'succeeded' &&
+      liveArtifacts.length > 0 &&
+      pendingAutoOpenJobIdRef.current === curId
+    ) {
+      pendingAutoOpenJobIdRef.current = null;
+      setViewportOpen(true);
+      setInspectorOpen(true);
+      setInspectorTab('files');
+    }
+  }, [liveJob?.id, liveJob?.state, liveArtifacts.length, setViewportOpen]);
+
   useEffect(() => {
     if (viewportTab === 'sim') {
       setCanvasViewMode('sim');
@@ -1437,8 +1476,7 @@ export const App: React.FC = () => {
         }}
         sidebarOpen={sidebarOpen}
         viewportOpen={viewportOpen}
-        inspectorOpen={inspectorOpen}
-        inspectorBadgeCount={liveArtifacts.length}
+        settingsOpen={settingsOpen}
         apiHealthy={apiHealthy}
         apiBaseUrl={apiBaseUrl}
         settingsAlert={
@@ -1448,17 +1486,22 @@ export const App: React.FC = () => {
         }
         theme={theme}
         onToggleSidebar={() => {
-          setSettingsOpen(false);
+          if (settingsOpen || activeNav !== 'workbench') {
+            setSettingsOpen(false);
+            setActiveNav('workbench');
+            setSidebarOpen(true);
+            return;
+          }
           setSidebarOpen((v) => !v);
         }}
         onToggleViewport={() => {
-          setSettingsOpen(false);
+          if (settingsOpen || activeNav !== 'workbench') {
+            setSettingsOpen(false);
+            setActiveNav('workbench');
+            setViewportOpen(true);
+            return;
+          }
           setViewportOpen((v) => !v);
-        }}
-        onToggleInspector={() => {
-          setSettingsOpen(false);
-          setViewportOpen(true);
-          setInspectorOpen((v) => !v);
         }}
         onOpenSettings={(tab) => {
           if (!tab && settingsOpen) {
@@ -1483,8 +1526,19 @@ export const App: React.FC = () => {
                 projects={projects}
                 activeProjectId={activeProjectId}
                 busy={actionBusy}
+                settingsOpen={settingsOpen}
+                settingsAlert={
+                  invalidAgentRoles.length > 0 ||
+                  Boolean(capabilities && !capabilities.model_configured) ||
+                  apiHealthy === false
+                }
                 onNewProject={startNewDesign}
                 onSelectProject={(p) => void handleSelectProject(p)}
+                onOpenSettings={() => {
+                  setSettingsTab(invalidAgentRoles.length > 0 ? 'agents' : 'providers');
+                  setSettingsOpen(true);
+                  void refreshModelsAndCaps();
+                }}
                 onRenameProject={async (proj, nextName) => {
                   try {
                     const updated = await renameProject(proj.id, nextName);
@@ -1598,6 +1652,7 @@ export const App: React.FC = () => {
                         inspectorOpen={inspectorOpen}
                         inspectorTab={inspectorTab}
                         onChangeInspectorTab={setInspectorTab}
+                        onOpenInspector={() => setInspectorOpen(true)}
                         onCloseInspector={() => setInspectorOpen(false)}
                         hasDesign={Boolean(
                           liveRunDesign ||
@@ -1808,7 +1863,7 @@ export const App: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-4 bottom-9 z-50 max-w-[min(460px,calc(100vw-32px))] break-words rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-[12px] leading-relaxed text-[var(--text)] shadow-[var(--shadow-lg)]"
+          className="fixed right-4 bottom-4 z-60 max-w-[min(460px,calc(100vw-32px))] break-words rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2 text-[12px] leading-relaxed text-[var(--text)] shadow-[var(--shadow-lg)]"
         >
           {toast}
         </div>

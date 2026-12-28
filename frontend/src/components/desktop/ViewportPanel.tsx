@@ -45,6 +45,7 @@ export interface ViewportPanelProps {
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
   onChangeInspectorTab: (tab: InspectorTab) => void;
+  onOpenInspector: () => void;
   onCloseInspector: () => void;
   hasDesign?: boolean;
   design: Design;
@@ -84,6 +85,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   inspectorOpen,
   inspectorTab,
   onChangeInspectorTab,
+  onOpenInspector,
   onCloseInspector,
   hasDesign = true,
   design,
@@ -143,32 +145,53 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   ];
 
   return (
-    <aside className="flex min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
+    <aside className="@container relative flex min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
       {/* Edge-to-Edge Frameless CAD / Simulation Canvas */}
       <div className="@container relative min-h-0 min-w-0 flex-1 overflow-hidden">
-        {/* Top-Center Floating Viewport Mode Pill (anchored to preview canvas) */}
-        <div className="absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/88 p-0.5 shadow-[var(--shadow-md)] backdrop-blur-md">
-          {modeItems.map((m) => {
-            const active = canvasViewMode === m.id;
-            return (
+        {/* Top Floating Viewport Bar: Mode Pill + Right Inspector Toggle (never overlaps on narrow widths) */}
+        <div className="pointer-events-none absolute top-3 right-3 left-3 z-30 flex items-center justify-between gap-2">
+          <div className="hidden w-[72px] shrink-0 @[480px]:block" aria-hidden="true" />
+          <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/88 p-0.5 shadow-[var(--shadow-md)] backdrop-blur-md">
+            {modeItems.map((m) => {
+              const active = canvasViewMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onChangeCanvasViewMode(m.id)}
+                  className={`relative flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium transition-all @[480px]:px-3 ${
+                    active
+                      ? 'border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent-text)] shadow-xs'
+                      : 'border border-transparent bg-transparent text-[var(--text-2)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {m.icon}
+                  <span>{m.label}</span>
+                  {m.pulse && (
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex shrink-0 items-center justify-end @[480px]:min-w-[72px]">
+            {!inspectorOpen && (
               <button
-                key={m.id}
                 type="button"
-                onClick={() => onChangeCanvasViewMode(m.id)}
-                className={`relative flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11.5px] font-medium transition-all ${
-                  active
-                    ? 'border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent-text)] shadow-xs'
-                    : 'border border-transparent bg-transparent text-[var(--text-2)] hover:text-[var(--text)]'
-                }`}
+                onClick={onOpenInspector}
+                title="展开属性抽屉（参数 / 文件导出 / 版本历史）"
+                className="pointer-events-auto flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/88 px-2.5 text-[11.5px] font-medium text-[var(--text-2)] shadow-[var(--shadow-md)] backdrop-blur-md transition-colors hover:border-[var(--accent)]/50 hover:text-[var(--text)]"
               >
-                {m.icon}
-                <span>{m.label}</span>
-                {m.pulse && (
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                <Sliders className="h-3 w-3" />
+                <span className="hidden @[380px]:inline">属性</span>
+                {artifacts.length > 0 && (
+                  <span className="mono rounded-full bg-[var(--accent-soft)] px-1.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                    {artifacts.length}
+                  </span>
                 )}
               </button>
-            );
-          })}
+            )}
+          </div>
         </div>
 
         {(canvasViewMode === '2d' || canvasViewMode === '3d') && (
@@ -437,7 +460,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
       {/* Collapsible Right Inspector Drawer (Params / Files / Versions) */}
       {inspectorOpen && (
-        <div className="flex w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-sidebar)] shadow-md">
+        <div className="absolute inset-y-0 right-0 z-30 flex w-[min(320px,calc(100%-16px))] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-sidebar)] shadow-xl @[680px]:static @[680px]:w-[320px] @[680px]:shadow-md">
           <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--border)] px-2.5">
             <div className="flex items-center gap-0.5 rounded-lg bg-[var(--surface-2)] p-0.5">
               {inspectorTabs.map((tab) => {
@@ -502,7 +525,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
         {inspectorTab === 'files' && (
           <div className="fc-scroll flex h-full flex-col gap-2 p-3">
-            {hasDesign && (
+            {hasDesign && (!artifacts.some((a) => a.name.toLowerCase().endsWith('.dxf')) || !isServerPreview) && (
               <button
                 type="button"
                 disabled={exportingDxf}

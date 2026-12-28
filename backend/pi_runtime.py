@@ -259,13 +259,36 @@ class Round:
             spec = agent.DesignSpec.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
             steps = str(args.get("summary_steps") or self.text).replace("\\n", "\n").strip()[:2000]
             spec_dict = spec.model_dump(mode="json")
-            preflight = vision_supervisor.run_physics_preflight(spec_dict)
+            user_msg = self.state.get("message", "")
+            preflight = vision_supervisor.run_physics_preflight(
+                spec_dict,
+                user_request=f"{user_msg}\n{steps}",
+                parent_design=None if spec.intent == "new_design" else self.state.get("parent"),
+            )
+            acknowledged = bool(args.get("acknowledge_physics_risks"))
+            user_forced = any(
+                tok in user_msg
+                for tok in ("按原尺寸", "按我原参数", "忽略风险", "强制按", "直接按此", "确认出图", "按推荐")
+            )
+            if (
+                preflight.get("blocking_risks")
+                and spec.intent != "simulate_current"
+                and not acknowledged
+                and not user_forced
+            ):
+                risk_txt = "；".join(preflight["blocking_risks"])
+                raise ValueError(
+                    f"确定性物理预审检测到高风险，暂缓直接派发 CAD：{risk_txt}。"
+                    "若用户尚未确认这些风险，请先调用 ask_clarification 向用户说明具体物理/工艺风险与推荐修正方案，"
+                    "并提供「按推荐方案开始画 / 严格按原尺寸直接画」选项；若用户已在历史对话中确认按原尺寸执行，"
+                    "请带 acknowledge_physics_risks=true 重新调用 submit_design_spec。"
+                )
             self.state.update(
                 spec=spec_dict,
                 spec_steps=steps,
                 physics_preflight=preflight,
             )
-            dim_pool.init_or_update_spec(self.state, spec_dict, self.state.get("message", ""))
+            dim_pool.init_or_update_spec(self.state, spec_dict, user_msg)
             self.progress("completed")
             self.parent = None if spec.intent == "new_design" else self.state["parent"]
             return {"intent": spec.intent}

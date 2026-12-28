@@ -1371,9 +1371,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           <div
             className="canvas-layer-legend"
             style={{
-              position: 'absolute',
-              left: 12,
-              bottom: 52,
               zIndex: 6,
               display: 'flex',
               flexWrap: 'wrap',

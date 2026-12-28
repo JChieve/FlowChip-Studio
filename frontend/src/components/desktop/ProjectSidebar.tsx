@@ -1,15 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Folder, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Folder, Pencil, Plus, Search, Settings, Trash2, X } from 'lucide-react';
 import type { ProjectSummary } from '../../types';
 
 export interface ProjectSidebarProps {
   projects: ProjectSummary[];
   activeProjectId: string | null;
   busy?: boolean;
+  settingsOpen?: boolean;
+  settingsAlert?: boolean;
   onNewProject: () => void;
   onSelectProject: (proj: ProjectSummary) => void;
   onRenameProject: (proj: ProjectSummary, newName: string) => Promise<void> | void;
   onDeleteProject: (proj: ProjectSummary) => Promise<void> | void;
+  onOpenSettings: () => void;
 }
 
 function formatShortDate(iso: string): string {
@@ -25,15 +28,28 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   projects,
   activeProjectId,
   busy = false,
+  settingsOpen = false,
+  settingsAlert = false,
   onNewProject,
   onSelectProject,
   onRenameProject,
   onDeleteProject,
+  onOpenSettings,
 }) => {
   const [query, setQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const committingRef = useRef(false);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmDeleteId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmDeleteId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -42,10 +58,16 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   }, [projects, query]);
 
   const commitRename = async (proj: ProjectSummary) => {
+    if (committingRef.current) return;
+    committingRef.current = true;
     const clean = editValue.trim();
     setEditingId(null);
-    if (!clean || clean === proj.name) return;
-    await onRenameProject(proj, clean);
+    try {
+      if (!clean || clean === proj.name) return;
+      await onRenameProject(proj, clean);
+    } finally {
+      committingRef.current = false;
+    }
   };
 
   return (
@@ -228,6 +250,28 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
             })}
           </div>
         )}
+      </div>
+
+      {/* Bottom-Left Settings Footer (Antigravity / VS Code / Linear style) */}
+      <div className="shrink-0 border-t border-[var(--border)] p-2">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title={settingsAlert ? '设置（有模型或角色配置待处理）' : '设置 (模型 / Agent / 第一性原理 / 引擎)'}
+          className={`relative flex h-8 w-full cursor-pointer items-center justify-between rounded-lg border-0 px-2.5 text-[12.5px] font-medium transition-colors ${
+            settingsOpen
+              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+              : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Settings className={`h-4 w-4 ${settingsOpen ? 'text-[var(--accent-text)]' : 'text-[var(--text-3)]'}`} />
+            <span>设置</span>
+          </span>
+          {settingsAlert && (
+            <span className="h-2 w-2 rounded-full bg-[var(--warning)]" />
+          )}
+        </button>
       </div>
     </aside>
   );

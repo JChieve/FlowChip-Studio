@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Eye,
   Loader2,
+  Play,
   Workflow,
   ShieldCheck,
   Sliders,
@@ -562,6 +563,33 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     />
                   )}
 
+                  {liveRun.status === 'needs_input' &&
+                    !liveRun.can_resume_cad &&
+                    !liveRun.pending &&
+                    !/(入口流量|动力黏度|仿真.*边界|参数校验|校验失败|未通过约束|没有可恢复)/.test(
+                      parsedLiveReply.cleanText
+                    ) && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isRunning || actionBusy}
+                          onClick={() =>
+                            void onSendPrompt(
+                              parsedLiveReply.questions
+                                ? '确认出图，直接按原尺寸开始绘制 CAD'
+                                : '确认出图，按当前讨论方案开始绘制 CAD'
+                            )
+                          }
+                          className={`fc-btn h-7 text-[11.5px] ${
+                            parsedLiveReply.questions ? 'fc-btn-secondary' : 'fc-btn-primary'
+                          }`}
+                        >
+                          <Play className="h-3 w-3" />
+                          <span>{parsedLiveReply.questions ? '直接按原方案开始绘图' : '开始绘图'}</span>
+                        </button>
+                      </div>
+                    )}
+
                   {/* Parameter Confirmation Card */}
                   {(liveRun.pending || liveRun.version_id) && (
                     <div className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]">
@@ -851,7 +879,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               <div className="flex min-w-0 items-center gap-1.5">
                 <Eye className="h-3.5 w-3.5 shrink-0" />
                 <span className="leading-snug">
-                  尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），图纸复核与仿真云图诊断将自动跳过。
+                  尚未配置图纸复核模型：若主模型为纯文本（如 DeepSeek），图纸复核与仿真云图诊断将自动跳过。
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -946,7 +974,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     title={
                       hasVisionOverride
                         ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
-                        : '尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
+                        : '尚未配置图纸复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
                     }
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors"
                     style={
@@ -964,7 +992,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     }
                   >
                     <Eye className="h-3 w-3 shrink-0" />
-                    <span>{hasVisionOverride ? '复核就绪' : '图形复核'}</span>
+                    <span>{hasVisionOverride ? '复核就绪' : '图纸复核'}</span>
                   </button>
                 );
               })()}

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from shapely.geometry import Point, Polygon
+from shapely.ops import unary_union
 
 _INLET_RE = re.compile(r"^(inlet|in_|\bin\b|input|feed|sample|sheath)", re.IGNORECASE)
 _OUTLET_RE = re.compile(r"^(outlet|out_|\bout\b|output|waste|collect|drain)", re.IGNORECASE)
@@ -434,6 +435,21 @@ def lint_shapes(
             )
         )
 
+    thin_wall_slits = detect_thin_wall_slits(list(fluid_by_layer.values()) or [polys])
+    if thin_wall_slits:
+        sample_str = ", ".join(
+            f"({s['x']}, {s['y']}, {s['thickness_um']}x{s['length_um']}um)"
+            for s in thin_wall_slits[:4]
+        )
+        warnings.append(
+            LintIssue(
+                "warning",
+                "THIN_WALL_SLIT",
+                f"Detected {len(thin_wall_slits)} razor-thin PDMS wall slit(s) (<16 um thick, e.g. {sample_str}). "
+                "Adjacent trunk/channel center-to-center spacing must exceed (w1 + w2)/2 + 40 um; increase stage length or use `bifurcation_tree`.",
+            )
+        )
+
     minx = min((p.bounds[0] for p in polys), default=0.0)
     miny = min((p.bounds[1] for p in polys), default=0.0)
     maxx = max((p.bounds[2] for p in polys), default=0.0)
@@ -450,5 +466,53 @@ def lint_shapes(
         "corner_notches_sample": corner_notches[:6],
         "v_notch_count": len(v_notches),
         "v_notches_sample": v_notches[:6],
+        "thin_wall_slit_count": len(thin_wall_slits),
+        "thin_wall_slits_sample": thin_wall_slits[:6],
     }
     return LintReport(ok=len(errors) == 0, errors=errors, warnings=warnings, summary=summary)
+
+
+def detect_thin_wall_slits(
+    layer_poly_groups: list[list[Polygon]],
+    *,
+    max_thickness_um: float = 16.0,
+    min_length_um: float = 60.0,
+    min_aspect: float = 4.0,
+) -> list[dict[str, float]]:
+    """Detect unmanufacturable razor-thin PDMS wall slits between nearby fluid channels.
+
+    Uses morphological closing (`buffer(+r).buffer(-r) - fluid`) per Z-layer so genuine
+    compact obstacles (micropillars, wedges) are ignored while elongated paper-thin slits
+    (e.g. 8.5 um x 500 um between overly close tree trunks) are caught deterministically.
+    """
+    r_close = max_thickness_um / 2.0
+    slits: list[dict[str, float]] = []
+    for group in layer_poly_groups:
+        if not group:
+            continue
+        try:
+            fluid = unary_union(group)
+            if fluid.is_empty:
+                continue
+            closed = fluid.buffer(r_close, join_style=2).buffer(-r_close, join_style=2)
+            diff = closed.difference(fluid)
+            if diff.is_empty:
+                continue
+            parts = list(diff.geoms) if hasattr(diff, "geoms") else [diff]
+            for p in parts:
+                if p.area < 1.0:
+                    continue
+                minx, miny, maxx, maxy = p.bounds
+                span = max(maxx - minx, maxy - miny)
+                thick = p.area / max(span, 1e-6)
+                if span >= min_length_um and thick <= max_thickness_um and (span / max(thick, 1e-6)) >= min_aspect:
+                    c = p.centroid
+                    slits.append({
+                        "x": round(c.x, 1),
+                        "y": round(c.y, 1),
+                        "thickness_um": round(thick, 1),
+                        "length_um": round(span, 1),
+                    })
+        except Exception:
+            continue
+    return slits

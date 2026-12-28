@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
-  ChevronDown,
   Command,
   Copy,
   LayoutGrid,
@@ -10,7 +9,6 @@ import {
   PanelLeft,
   PanelRight,
   Settings,
-  SlidersHorizontal,
   Square,
   Sun,
   X,
@@ -25,15 +23,13 @@ export interface TitleBarProps {
   onSelectNav: (nav: DesktopNav) => void;
   sidebarOpen: boolean;
   viewportOpen: boolean;
-  inspectorOpen: boolean;
-  inspectorBadgeCount?: number;
+  settingsOpen?: boolean;
   apiHealthy: boolean | null;
   apiBaseUrl?: string;
   settingsAlert?: boolean;
   theme: 'dark' | 'light';
   onToggleSidebar: () => void;
   onToggleViewport: () => void;
-  onToggleInspector: () => void;
   onOpenSettings: (tab?: 'providers' | 'agents' | 'engine') => void;
   onToggleTheme: () => void;
   onOpenCommandPalette: () => void;
@@ -58,15 +54,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onSelectNav,
   sidebarOpen,
   viewportOpen,
-  inspectorOpen,
-  inspectorBadgeCount = 0,
+  settingsOpen = false,
   apiHealthy,
   apiBaseUrl,
   settingsAlert = false,
   theme,
   onToggleSidebar,
   onToggleViewport,
-  onToggleInspector,
   onOpenSettings,
   onToggleTheme,
   onOpenCommandPalette,
@@ -88,7 +82,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       className="titlebar-drag flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-3"
       style={{ height: '42px' }}
     >
-      {/* Left: Brand Emblem + Collapsible Project Switcher + Live Status */}
+      {/* Left: Brand Emblem + Project Breadcrumb + Search Pill + Live Status */}
       <div className="titlebar-no-drag flex min-w-0 items-center gap-2">
         <button
           type="button"
@@ -117,23 +111,28 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <span className="hidden shrink-0 text-[var(--text-3)] lg:inline">/</span>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (activeNav !== 'workbench') onSelectNav('workbench');
-            onToggleSidebar();
-          }}
-          title={sidebarOpen ? '收起项目列表' : '展开项目列表与新建设计'}
-          className={`flex h-7 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[12px] font-medium transition-colors ${
-            sidebarOpen
-              ? 'border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)]'
-              : 'border-transparent bg-transparent text-[var(--text-2)] hover:border-[var(--border)] hover:bg-[var(--surface)] hover:text-[var(--text)]'
-          }`}
+        <span
+          title={projectName}
+          className="max-w-[160px] truncate text-[12px] font-medium text-[var(--text-2)]"
         >
-          <PanelLeft className="h-3.5 w-3.5 shrink-0 text-[var(--text-3)]" />
-          <span className="truncate">{projectName}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-3)]" />
-        </button>
+          {projectName}
+        </span>
+
+        {activeNav === 'workbench' && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="hidden h-[26px] w-[220px] shrink-0 cursor-pointer items-center justify-between whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--text-3)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
+          >
+            <span className="flex items-center gap-1.5">
+              <Command className="h-3 w-3" />
+              <span>搜索项目或命令…</span>
+            </span>
+            <kbd className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[10px]">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
 
         {statusMeta && (
           <span
@@ -151,23 +150,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Center: Command Palette Pill or Subview Return Pill */}
+      {/* Center: Subview Return Pill (when outside workbench) */}
       <div className="titlebar-no-drag flex shrink-0 items-center">
-        {activeNav === 'workbench' ? (
-          <button
-            type="button"
-            onClick={onOpenCommandPalette}
-            className="hidden h-[26px] w-[260px] cursor-pointer items-center justify-between whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[11.5px] text-[var(--text-3)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
-          >
-            <span className="flex items-center gap-1.5">
-              <Command className="h-3 w-3" />
-              <span>搜索项目或执行命令…</span>
-            </span>
-            <kbd className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[10px]">
-              Ctrl K
-            </kbd>
-          </button>
-        ) : (
+        {activeNav !== 'workbench' && (
           <div className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--text)]">
             <span>{activeNav === 'templates' ? '标准微流控模板库' : '用量与仿真统计'}</span>
             <button
@@ -189,7 +174,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title={
             apiHealthy === true
               ? `本地引擎在线${apiBaseUrl ? ` (${apiBaseUrl})` : ''} — 点击查看引擎设置`
-              : '引擎未连接 — 点击检查引擎设置'
+              : apiHealthy === false
+              ? '引擎未连接 — 点击检查引擎设置'
+              : '正在连接本地引擎…'
           }
           className="flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
         >
@@ -204,29 +191,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   : 'var(--warning)',
             }}
           />
-          <span className="hidden xl:inline">{apiHealthy ? '引擎就绪' : '未连接'}</span>
+          <span className="hidden xl:inline">
+            {apiHealthy === true ? '引擎就绪' : apiHealthy === false ? '未连接' : '连接中…'}
+          </span>
         </button>
-
-        {activeNav === 'workbench' && (
-          <button
-            type="button"
-            onClick={onToggleInspector}
-            title={inspectorOpen ? '收起右侧属性抽屉（参数 / 文件 / 版本）' : '展开右侧属性抽屉（参数 / 文件 / 版本）'}
-            className={`flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-[11.5px] font-medium transition-colors ${
-              inspectorOpen
-                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">属性</span>
-            {inspectorBadgeCount > 0 && (
-              <span className="mono rounded-full bg-[var(--surface-2)] px-1.5 text-[10px] text-[var(--text-2)]">
-                {inspectorBadgeCount}
-              </span>
-            )}
-          </button>
-        )}
 
         <div className="mx-0.5 h-3.5 w-[1px] bg-[var(--border)]" />
 
@@ -258,17 +226,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <button
           type="button"
-          onClick={onToggleViewport}
-          title={viewportOpen ? '隐藏右侧画布（纯对话）' : '显示右侧画布'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent transition-colors hover:bg-[var(--surface-hover)] ${
-            viewportOpen ? 'text-[var(--text)]' : 'text-[var(--text-3)]'
-          }`}
-        >
-          <PanelRight className="h-3.5 w-3.5" />
-        </button>
-
-        <button
-          type="button"
           onClick={onToggleTheme}
           title={theme === 'dark' ? '切换浅色精密实验室主题' : '切换深色暗夜蓝图主题'}
           className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
@@ -276,16 +233,51 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
         </button>
 
+        {(!sidebarOpen || activeNav !== 'workbench') && (
+          <button
+            type="button"
+            onClick={() => onOpenSettings()}
+            title={settingsAlert ? '设置（有模型或角色配置待处理）' : '设置 (模型 / Agent / 第一性原理 / 引擎)'}
+            className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 transition-colors ${
+              settingsOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            {settingsAlert && (
+              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[var(--warning)]" />
+            )}
+          </button>
+        )}
+
+        <div className="mx-0.5 h-3.5 w-[1px] bg-[var(--border)]" />
+
+        {/* Layout Toggles (Left Sidebar + Right Viewport) grouped at the end */}
         <button
           type="button"
-          onClick={() => onOpenSettings()}
-          title={settingsAlert ? '设置（有模型或角色配置待处理）' : '设置 (模型 / Agent / 第一性原理 / 引擎)'}
-          className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+          onClick={onToggleSidebar}
+          title={sidebarOpen && activeNav === 'workbench' && !settingsOpen ? '隐藏左侧项目栏' : '显示左侧项目栏'}
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 transition-colors hover:bg-[var(--surface-hover)] ${
+            sidebarOpen && activeNav === 'workbench' && !settingsOpen
+              ? 'bg-[var(--surface-hover)] text-[var(--text)]'
+              : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text)]'
+          }`}
         >
-          <Settings className="h-3.5 w-3.5" />
-          {settingsAlert && (
-            <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-[var(--warning)]" />
-          )}
+          <PanelLeft className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleViewport}
+          title={viewportOpen && activeNav === 'workbench' && !settingsOpen ? '隐藏右侧画布（纯对话）' : '显示右侧画布'}
+          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 transition-colors hover:bg-[var(--surface-hover)] ${
+            viewportOpen && activeNav === 'workbench' && !settingsOpen
+              ? 'bg-[var(--surface-hover)] text-[var(--text)]'
+              : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text)]'
+          }`}
+        >
+          <PanelRight className="h-3.5 w-3.5" />
         </button>
 
         {desktop && (

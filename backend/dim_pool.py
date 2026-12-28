@@ -112,6 +112,8 @@ def record_actual_geometry(
         "corner_notches_sample": summary.get("corner_notches_sample") or [],
         "v_notch_count": summary.get("v_notch_count", 0),
         "v_notches_sample": summary.get("v_notches_sample") or [],
+        "thin_wall_slit_count": summary.get("thin_wall_slit_count", 0),
+        "thin_wall_slits_sample": summary.get("thin_wall_slits_sample") or [],
         "lint_warnings": [w.to_dict() for w in report.warnings[:8]],
     }
     pool["actual_dims"] = actual_dims
@@ -188,6 +190,13 @@ def format_pool_for_prompt(
             lines.append(
                 f"- ⚠ 确定性体检告警: 检测到 {v_notches} 处斜接锐角 V 形尖刺凹口（典型原因：斜向 taper/channel 用了 cap='flat' 直接拼接水平道），"
                 f"示例坐标={json.dumps(vsamples[:4], ensure_ascii=False)}"
+            )
+        slits = int(actual.get("thin_wall_slit_count") or 0)
+        if slits > 0:
+            ssamples = actual.get("thin_wall_slits_sample") or []
+            lines.append(
+                f"- ⚠ 确定性体检告警: 检测到 {slits} 处极薄 PDMS 窄缝壁（<16 μm，典型原因：相邻立柱/通道中心距小于两级半宽之和 + 40 μm），"
+                f"示例坐标={json.dumps(ssamples[:4], ensure_ascii=False)}"
             )
     if script_ref.get("key_params"):
         lines.append(f"- CAD 声明关键参数: {json.dumps(script_ref['key_params'], ensure_ascii=False)}")

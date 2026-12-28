@@ -1297,9 +1297,17 @@ class ChipBuilder:
                         ratio=self._adaptive_fillet_cfg["ratio"],
                         min_radius=self._adaptive_fillet_cfg["min_radius"],
                     )
-                    chk = Polygon(raw_ext)
-                    if not chk.is_valid or chk.is_empty:
+                    raw_holes = [
+                        list(ring.coords)
+                        for ring in poly.interiors
+                        if Polygon(ring).area > 1e-3
+                    ]
+                    if len(raw_ext) < 3:
                         raw_ext = list(poly.exterior.coords)
+                    else:
+                        chk = Polygon(raw_ext, raw_holes)
+                        if not chk.is_valid or chk.is_empty:
+                            raw_ext = list(poly.exterior.coords)
                 ext = _clean_ring(raw_ext, ccw=True)
                 holes = [
                     _clean_ring(list(ring.coords), ccw=False)

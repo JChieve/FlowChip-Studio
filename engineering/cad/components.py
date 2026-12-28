@@ -88,13 +88,15 @@ def bifurcation_tree(
     # Build canonical left-to-right split tree rooted flush at x=0 with zero back-wall stubs
     def _build(x: float, y: float, level_idx: int, span: float) -> list[tuple[float, float]]:
         w = w_seq[level_idx]
-        x_mid = x + branch_length * 0.5
         if level_idx == lv:
-            x_end = x + branch_length
+            x_end = x + max(branch_length, w / 2.0 + 40.0)
             # Overlap inside parent vertical bar (x - w/2) to exact leaf tip x_end (flat)
             parts.append(LineString([(x - w / 2.0, y), (x_end, y)]).buffer(w / 2.0, cap_style=2))
             return [(x_end, y)]
         w_child = w_seq[level_idx + 1]
+        # Guarantee >= 40 um PDMS wall clearance between consecutive vertical trunks
+        min_step = (w_child / 2.0 + 40.0) if level_idx == 0 else ((w + w_child) / 2.0 + max(40.0, 0.35 * w_child))
+        x_mid = x + max(branch_length * 0.5, min_step)
         dy = span / 2.0
         # Horizontal parent arm stops flush with child bar back-wall (x_mid + w_child/2), zero stub!
         x_start = x if level_idx == 0 else (x - w / 2.0)

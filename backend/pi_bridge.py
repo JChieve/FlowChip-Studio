@@ -200,7 +200,10 @@ class Capabilities:
                 root.parents = [key]
                 v_dict = dict(v)
                 if not v_dict.get("skipped") and v_dict.get("status") in ("revise_cad", "revise_main") and v_dict.get("issue"):
-                    dim_pool.record_governance(root.state, actor="cad_vision", decision=v_dict["status"], note=v_dict["issue"])
+                    raw_vision_issue = str(v_dict["issue"]).strip()
+                    dim_pool.record_governance(root.state, actor="cad_vision", decision=v_dict["status"], note=raw_vision_issue)
+                    # Vision reports its raw finding to Chief Engineer (`main`), never directly duplicating to CAD
+                    team.tell("cad_vision", "main", raw_vision_issue)
                     # Chief Engineer (`main`) Arbitration Gate: validate whether vision's rework request is reasonable
                     arb_key, arb = team.auxiliary(
                         "main",
@@ -209,19 +212,21 @@ class Capabilities:
                         user_request=root.state["message"],
                         dim_pool_summary=pool_summary,
                         vision_status=v_dict["status"],
-                        vision_issue=v_dict["issue"],
+                        vision_issue=raw_vision_issue,
                         model_config=team.models.get("main") or llm.active_config.get(),
                     )
                     root.parents = [arb_key]
                     if not (arb or {}).get("skipped") and (arb or {}).get("decision") in ("approve_rework", "overrule_pass", "ask_user"):
                         decision = str(arb["decision"])
-                        directive = str(arb.get("directive") or v_dict["issue"]).strip()
+                        directive = str(arb.get("directive") or raw_vision_issue).strip()
                         reason = str(arb.get("reason") or "").strip()
                         dim_pool.record_governance(root.state, actor="main", decision=decision, note=reason or directive)
+                        v_dict["arbitrated"] = True
                         if decision == "overrule_pass":
                             v_dict["status"] = "pass"
                             v_dict["issue"] = ""
                             note = f"总控驳回视觉过度修改（{reason}）" if reason else "总控裁决放行"
+                            team.tell("main", "cad_vision", note)
                             v_dict["watch_notes"] = f"{v_dict.get('watch_notes') or ''}；{note}".strip("；")
                         elif decision == "ask_user":
                             v_dict["status"] = "revise_main"

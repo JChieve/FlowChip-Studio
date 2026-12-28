@@ -159,30 +159,99 @@ def _load_prompt(role: str) -> str:
     return body
 
 
-def run_physics_preflight(spec: dict[str, Any]) -> dict[str, Any]:
-    """Fast deterministic physics & fabrication preflight run alongside CAD."""
+def _extract_channel_widths_um(text: str) -> list[float]:
+    """Extract explicit channel/throat widths in μm from spec text, ignoring wells, outer chip bounds, pillars, and pitches."""
+    if not text:
+        return []
+    widths: list[float] = []
+    # Strip non-channel dimension phrases so wells, outer chip size, pillars, and spacings are ignored
+    cleaned = re.sub(
+        r"(?:储液孔|进液口|出液口|进样口|出样口|打孔|圆孔|well|port|diameter|直径|Ø|芯片(?:外框|总|尺寸)?|总宽|总长|外尺寸|微柱|障碍物|柱径|壁厚|间距|步长|pitch|spacing)[^，,。;；\n]{0,24}",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+    patterns = (
+        r"(?:通道宽(?:度)?|主干宽(?:度)?|支路宽(?:度)?|流道宽(?:度)?|窄缝(?:宽)?|throat\s*width|channel\s*width)\s*(?:为|约|=|:|：)?\s*(\d+(?:\.\d+)?)\s*(μm|um|mm)",
+        r"(?:通道|主干|支路|流道|窄缝)[^，,。;；\n]{0,8}?(\d+(?:\.\d+)?)\s*(μm|um|mm)\s*宽",
+    )
+    for pat in patterns:
+        for m in re.finditer(pat, cleaned, flags=re.IGNORECASE):
+            val = float(m.group(1))
+            unit = m.group(2).lower()
+            w_um = val * 1000.0 if unit == "mm" else val
+            if 1.0 <= w_um <= 5000.0:
+                widths.append(w_um)
+    return widths
+
+
+def run_physics_preflight(
+    spec: dict[str, Any],
+    user_request: str = "",
+    parent_design: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fast deterministic physics & fabrication preflight (gating + CAD guidance)."""
     notes: list[str] = []
-    h_um = float(spec.get("channel_height_um") or spec.get("channel_height") or 50.0)
+    blocking_risks: list[str] = []
+    raw_h = spec.get("channel_height_um") or spec.get("channel_height")
+    if raw_h is None and isinstance(parent_design, dict):
+        raw_h = (parent_design.get("geometry") or {}).get("channel_height")
+    h_um = float(raw_h) if raw_h is not None else 50.0
     sim_req = bool(spec.get("request_simulation"))
     flows = (spec.get("simulation_spec") or {}).get("inlet_flow_ul_min") or spec.get("inlet_flow_ul_min") or []
     if isinstance(flows, (int, float)):
         flows = [float(flows)]
     total_flow_ul_min = sum(float(f) for f in flows if isinstance(f, (int, float)) and f > 0)
 
+    context_text = " ".join(
+        str(x or "")
+        for x in (
+            user_request,
+            spec.get("topology_notes"),
+            spec.get("dimensions_um"),
+        )
+    )
+    is_multilayer = bool(re.search(r"多层|双层|堆叠|多孔膜|membrane|chip\.layer|z_bottom", context_text, flags=re.IGNORECASE))
+    widths = _extract_channel_widths_um(context_text)
+    has_support_pillars = bool(re.search(r"支撑柱|支撑微柱|微柱|柱阵|pillar", context_text, flags=re.IGNORECASE))
+    if widths and h_um > 0 and not is_multilayer:
+        max_w = max(widths)
+        min_w = min(widths)
+        wh_ratio = max_w / h_um
+        hw_ratio = h_um / min_w
+        if wh_ratio > 15.0 and not has_support_pillars:
+            msg = (
+                f"PDMS 顶面塌陷风险：通道/腔室最大宽度 {max_w:.0f} μm 与高度 {h_um:.1f} μm 的宽高比达 "
+                f"{wh_ratio:.1f}:1（常规 PDMS 软光刻无支撑柱安全上限通常 ≤15:1），极易塌陷粘底"
+            )
+            notes.append(msg)
+            blocking_risks.append(msg)
+        if hw_ratio > 10.0:
+            msg = (
+                f"高深宽比加工风险：通道高度 {h_um:.1f} μm 与最窄处 {min_w:.1f} μm 的深宽比达 "
+                f"{hw_ratio:.1f}:1（常规 SU-8 光刻建议 ≤10:1），脱模易断裂或塌壁"
+            )
+            notes.append(msg)
+            blocking_risks.append(msg)
+
     # Rough Reynolds number estimate for water (nu = 1e-6 m^2/s) at characteristic width ~ 200 um
     if sim_req and total_flow_ul_min > 0:
         q_m3_s = total_flow_ul_min * 1e-9 / 60.0
-        w_m = 200e-6
+        w_m = (widths[0] if widths else 200.0) * 1e-6
         h_m = max(h_um, 1.0) * 1e-6
         dh = 2.0 * w_m * h_m / (w_m + h_m)
         vel = q_m3_s / max(w_m * h_m, 1e-15)
         re_est = vel * dh / 1e-6
         if re_est > 100.0:
-            notes.append(f"估算特征雷诺数 Re≈{re_est:.0f}（偏高，需关注是否仍满足稳态层流假设）")
+            msg = f"估算特征雷诺数 Re≈{re_est:.0f}（偏高，需关注是否仍满足稳态层流假设）"
+            notes.append(msg)
+            blocking_risks.append(msg)
 
     # Check high/low channel height fabrication limits
     if h_um < 5.0:
-        notes.append(f"通道高度 {h_um:.1f} μm 极浅，常规 SU-8 光刻与 PDMS 键合对洁净度要求极高")
+        msg = f"通道高度 {h_um:.1f} μm 极浅，常规 SU-8 光刻与 PDMS 键合对洁净度要求极高"
+        notes.append(msg)
+        blocking_risks.append(msg)
     elif h_um > 500.0:
         notes.append(f"通道高度 {h_um:.0f} μm 较深，建议关注深宽比与 2D 平面拉伸近似误差")
 
@@ -190,6 +259,7 @@ def run_physics_preflight(spec: dict[str, Any]) -> dict[str, Any]:
         "total_flow_ul_min": round(total_flow_ul_min, 4),
         "channel_height_um": h_um,
         "preflight_notes": notes,
+        "blocking_risks": blocking_risks,
     }
 
 
@@ -401,6 +471,7 @@ def arbitrate_cad_vision(
     """
     cfg = model_config or llm.active_config.get() or llm.environment_config()
     fallback = {
+        "skipped": True,
         "decision": "approve_rework" if vision_status == "revise_cad" else "ask_user",
         "directive": vision_issue,
         "reason": "未启用总控裁决，按视觉意见执行",
@@ -409,9 +480,9 @@ def arbitrate_cad_vision(
         return fallback
     try:
         sys_prompt = (
-            "你是 FlowChip Studio 的设计总控（Chief Architect）。图形复核 Agent 申请打回当前 CAD 图纸，请你作为最高设计裁决者，"
+            "你是 FlowChip Studio 的设计总控（Chief Architect）。图纸复核 Agent 申请打回当前 CAD 图纸，请你作为最高设计裁决者，"
             "严格按优先级【用户明确规格 > Shapely 几何实测 > 视觉建议】判断该打回意见是否合理。\n"
-            "- approve_rework：缺陷属实（如外拐角锯齿缺口、关键尺寸缩水/间距错误、拓扑缺失、粘连、未挖空），且修改不违背用户需求 → 输出精准无歧义的 CAD 修改指令（directive）；\n"
+            "- approve_rework：缺陷属实（如外拐角锯齿缺口、极薄 PDMS 窄缝壁、关键尺寸缩水/间距错误、拓扑缺失、粘连、未挖空），且修改不违背用户需求 → 输出精准无歧义的 CAD 几何修正指令（directive，聚焦物理尺寸与坐标；注意 ChipBuilder 挖空障碍物必须用 add=False 再 chip.subtract(...)，严禁建议去掉 add=False）；\n"
             "- overrule_pass：视觉看花眼，或视觉要求过度设计/违背用户明确尺寸（例如强行加渐扩段会破坏用户指定的精确间距）→ 驳回视觉意见并放行；\n"
             "- ask_user：确实是用户原始需求存在物理冲突或歧义 → 整理清晰问题交用户确认。\n"
             '严格只输出一个 JSON 对象：{"decision":"approve_rework"|"overrule_pass"|"ask_user","directive":"给CAD或用户的精简指令(200字内)","reason":"裁决依据(80字内)"}'
@@ -419,7 +490,7 @@ def arbitrate_cad_vision(
         user_msg = (
             f"用户原始需求：{user_request[:1200]}\n\n"
             f"{dim_pool_summary}\n\n"
-            f"图形复核意见（建议 {vision_status}）：{vision_issue}\n"
+            f"图纸复核意见（建议 {vision_status}）：{vision_issue}\n"
             "请做出裁决并输出严格 JSON。"
         )
         messages = [

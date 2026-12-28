@@ -151,7 +151,7 @@ export const TemplatesView: React.FC<TemplatesViewProps> = ({ onApplyTemplate })
       {/* Template Geometry Preview Modal */}
       {previewTemplate && modalPreviewData && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
           onClick={() => setPreviewTemplate(null)}
         >
           <div

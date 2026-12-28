@@ -43,10 +43,11 @@ export function parseClarification(text: string): {
         return { cleanText, questions: validQuestions };
       }
     }
+    return { cleanText: text.replace(match[0], '').trim(), questions: null };
   } catch {
     // fallback to plain text
   }
-  return { cleanText: text, questions: null };
+  return { cleanText: text.replace(match[0], '').trim(), questions: null };
 }
 
 interface Props {

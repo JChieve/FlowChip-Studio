@@ -398,15 +398,21 @@ def apply_blocks_patch(
 
 
 @tool
-def submit_design_spec(summary_steps: str, spec: DesignSpec) -> str:
-    """Submit a validated design/simulation specification to downstream CAD or COMSOL Agents."""
+def submit_design_spec(
+    summary_steps: str,
+    spec: DesignSpec,
+    acknowledge_physics_risks: bool = False,
+) -> str:
+    """Submit a validated design/simulation specification to downstream CAD or COMSOL Agents.
+    Set acknowledge_physics_risks=True only when the user has already confirmed proceeding despite physics/fabrication warnings.
+    """
     return "需求单已提交下游处理"
 
 
 @tool
-def ask_clarification(summary: str, questions: list[ClarificationItem]) -> str:
-    """Ask the user for missing dimensions, boundary conditions, or design choices using structured options."""
-    return "待用户补充参数"
+def ask_clarification(summary: str, questions: list[ClarificationItem] | None = None) -> str:
+    """Reply to the user for engineering Q&A/discussion (questions=[]) or ask for missing dimensions, boundary conditions, or design confirmation using structured options."""
+    return "待用户确认或补充"
 
 
 @tool
@@ -538,10 +544,12 @@ def _constraint_reply(hint: str) -> str:
 
 
 def _format_clarification_reply(lead_text: str, args: dict[str, Any]) -> str:
-    """优先使用工具参数 summary，避免与模型正文重复输出两遍相同的追问文案。"""
+    """优先使用工具参数 summary，避免与模型正文重复输出两遍相同的追问文案；无选项时作为纯工程对话返回。"""
     summary = str(args.get("summary") or "").strip()
     text = summary or lead_text.strip() or "请补充以下关键参数（也可直接在下方打字描述）："
-    questions = args.get("questions") or []
+    questions = [q for q in (args.get("questions") or []) if isinstance(q, dict)]
+    if not questions:
+        return text[:6000]
     payload = json.dumps({"questions": questions}, ensure_ascii=False)
     return f"{text}\n\n```flowchip-options\n{payload}\n```"[:6000]
 

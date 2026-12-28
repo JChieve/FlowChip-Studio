@@ -25,7 +25,7 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.polygon(points, add=True) -> ShapeRef` — arbitrary closed polygon (triangles, 60° wedges, trapezoids, hexagons); pass `add=False` when creating a polygon obstacle to pass to `chip.subtract(...)`!
 - `chip.channel(p1, p2, width, cap="flat", add=True) -> ShapeRef` (`p1`/`p2` can be `(x, y)` tuples, `Anchor`, or `ShapeRef`; `cap="flat"` prevents protruding round ears at bifurcations—route channels to well centers `(cx, cy)` or extend endpoints slightly into adjacent channels for clean unions)
 - `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
-- `chip.taper(p1, p2, w1, w2)` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
+- `chip.taper(p1, p2, width_start, width_end, cap="flat")` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
 

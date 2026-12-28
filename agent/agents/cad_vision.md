@@ -19,7 +19,7 @@ tools: []
 4. **流场第一性原理预判（看图预判流体灾难）**：检查是否存在肉眼可见的低阻短路通道（如障碍物阵列与外壁之间留出明显大于内部间隙的宽缝）、悬空未接通的死胡同支路、或缺失端口。
 5. **连通性与可加工性**：检查是否存在断裂缝隙、相邻储液孔粘连成“8 字形”、通道异常融合或无法加工的极细瓶颈。
 6. **教学式纠偏与跨阶段交接**：
-   - 你的打回意见将提交给 **设计总控（`main`）裁决**。判定 `revise_cad` 时，必须在 `issue` 中写清【具体缺陷 + 精确坐标/实测偏差 + 推荐 CAD 图元改法】（如 `chip.polyline_channel`、`chip.pillar(...)` 或 `chip.circle(..., add=False) + chip.subtract(...)`、`chip.spline_channel`/`chip.bezier_channel`/`chip.arc_channel`）。
+   - 你的打回意见将提交给 **设计总控（`main`）裁决**。判定 `revise_cad` 时，必须在 `issue` 中写清【具体几何缺陷 + 精确坐标/实测 μm 偏差 + 目标物理尺寸】（不要臆测错误的 Python 参数；如需提及挖空障碍物，记住 `ChipBuilder` 中障碍物必须使用 `add=False` 再传入 `chip.subtract(...)`，严禁建议去掉 `add=False`）。
    - 在 `watch_notes` 中同时指导下游 **COMSOL 仿真师**与 **流场视觉诊断 Agent**。
 
 **严格只输出一个 JSON 对象（不要输出其他多余文字）**：

@@ -208,7 +208,8 @@ class Workspace:
             s = self.summary or {}
             c_notches = int(s.get("corner_notch_count") or 0)
             v_notches = int(s.get("v_notch_count") or 0)
-            if c_notches > 0 or v_notches > 0:
+            slits = int(s.get("thin_wall_slit_count") or 0)
+            if c_notches > 0 or v_notches > 0 or slits > 0:
                 warns: list[str] = []
                 if c_notches > 0:
                     warns.append(
@@ -220,7 +221,12 @@ class Workspace:
                         f"检测到 {v_notches} 处斜接锐角 V 形尖刺凹口（示例 {s.get('v_notches_sample', [])[:3]}），"
                         "请改用正交等宽 polyline_channel 或在斜接节点加 cap='round' 封口"
                     )
-                return f"基础连通通过，但检测到几何缺口告警（建议先 patch 修复再 finalize）：{'；'.join(warns)} | 摘要: {encode(self.summary)}"
+                if slits > 0:
+                    warns.append(
+                        f"检测到 {slits} 处极薄 PDMS 窄缝壁（厚度<16 μm，示例 {s.get('thin_wall_slits_sample', [])[:3]}），"
+                        "相邻分级立柱中心距必须大于 (w1+w2)/2 + 40 μm，请增大分级步长或直接调用 bifurcation_tree"
+                    )
+                return f"基础连通通过，但检测到几何缺口/薄壁告警（建议先 patch 修复再 finalize）：{'；'.join(warns)} | 摘要: {encode(self.summary)}"
             return f"自动校验通过（可直接 finalize）: {encode(self.summary)}"
         except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
             hint = agent._format_constraint_hint(exc)[:600]

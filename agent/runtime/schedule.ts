@@ -209,8 +209,10 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
             if (v.issue && ["revise_cad","revise_main"].includes(v.status)) {
               force=v.status==="revise_cad";
               target=force?"cad":"user";
-              await rpc("tell",{recipient:force?"cad":"main",issue:v.issue});
-              issue=(force?"【图纸复核发现几何缺陷】":"【图纸复核提醒】")+v.issue;
+              const prefix = force
+                ? (v.arbitrated ? "【总控裁决返工】" : "【图纸复核发现几何缺陷】")
+                : (v.arbitrated ? "【总控请确认】" : "【图纸复核提醒】");
+              issue=prefix+v.issue;
               if(force){revisions++;prior=v.issue;}
             } else {
               if(prior) await rpc("distill",{source:"cad_vision",error:prior});

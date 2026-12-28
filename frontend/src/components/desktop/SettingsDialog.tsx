@@ -639,7 +639,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     : '未检测到（仅 CAD 设计可用）'}
                 </span>
                 <span>
-                  图形复核模型：
+                  图纸复核模型：
                   {hasVisionConfigured
                     ? '已配置（图纸复核 + 仿真云图诊断已启用）'
                     : '未配置（保存主模型后，建议在「Agent 与角色」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
@@ -651,7 +651,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {!needsApiSetup && !hasVisionConfigured && (activeTab === 'providers' || activeTab === 'agents') && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning)]/35 bg-[var(--warning-soft)] px-5 py-2 text-[11.5px] text-[var(--warning)]">
               <span>
-                <span className="font-semibold">建议配置图形复核模型：</span>
+                <span className="font-semibold">建议配置图纸复核模型：</span>
                 尚未为「图纸复核」与「仿真云图诊断」指定多模态模型（若主模型为纯文本如 DeepSeek，图纸复核与云图诊断将自动跳过）。
               </span>
               {activeTab === 'providers' && (

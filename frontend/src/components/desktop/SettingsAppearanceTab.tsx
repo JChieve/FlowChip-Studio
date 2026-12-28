@@ -26,7 +26,7 @@ export const SettingsAppearanceTab: React.FC<SettingsAppearanceTabProps> = ({
           >
             <Moon className="h-4 w-4 text-[var(--accent-text)]" />
             <div>
-              <div className="text-[12.5px] font-medium text-[var(--text)]">石墨深色（默认）</div>
+              <div className="text-[12.5px] font-medium text-[var(--text)]">石墨深色</div>
               <div className="text-[11px] text-[var(--text-3)]">
                 低眩光工程暗色，适合长时间 CAD 建模与设计
               </div>
@@ -43,7 +43,7 @@ export const SettingsAppearanceTab: React.FC<SettingsAppearanceTabProps> = ({
           >
             <Sun className="h-4 w-4 text-[var(--warning)]" />
             <div>
-              <div className="text-[12.5px] font-medium text-[var(--text)]">图纸浅色</div>
+              <div className="text-[12.5px] font-medium text-[var(--text)]">图纸浅色（默认）</div>
               <div className="text-[11px] text-[var(--text-3)]">明亮制图纸风格，适合汇报演示</div>
             </div>
           </button>

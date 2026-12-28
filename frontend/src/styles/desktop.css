@@ -735,7 +735,7 @@ option:disabled {
 .agent-mode-menu {
   position: absolute;
   left: 0;
-  z-index: 80;
+  z-index: 30;
   width: 280px;
   padding: 5px;
   border-radius: 9px;
@@ -1523,9 +1523,23 @@ option:disabled {
   pointer-events: none;
 }
 
+.canvas-layer-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 52px;
+}
+
 @container (max-width: 740px) {
   .canvas-hud-left {
     bottom: 54px;
+  }
+
+  .canvas-layer-legend {
+    bottom: 92px;
+  }
+
+  .canvas-3d-legend {
+    bottom: 56px;
   }
 }
 
