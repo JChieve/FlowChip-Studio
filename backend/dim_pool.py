@@ -1,0 +1,193 @@
+"""Shared Dimension & Fact Pool (`dim_pool`) for Multi-Agent CAD Governance.
+
+Acts like a versioned per-run shared memory table across `main`, `cad`,
+`cad_vision`, `review`, `audit`, and `simulation`:
+  - `spec_dims`: owned by `main` (target design parameters, read-only to others)
+  - `actual_dims`: owned by the deterministic Shapely geometry engine (cannot be
+    hallucinated by any LLM; atomically replaced on every CAD revision)
+  - `script_ref`: latest CAD script & declared `key_params`
+  - `governance`: revision-bound `cad_vision` findings & `main` arbitration outcomes
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from engineering.cad.linter import lint_shapes
+
+
+def get_pool(state: dict[str, Any]) -> dict[str, Any]:
+    pool = state.get("dim_pool")
+    if not isinstance(pool, dict):
+        pool = {
+            "revision": 0,
+            "spec_dims": {},
+            "actual_dims": {},
+            "script_ref": {},
+            "governance": [],
+        }
+        state["dim_pool"] = pool
+    return pool
+
+
+def init_or_update_spec(
+    state: dict[str, Any],
+    spec: dict[str, Any],
+    user_request: str = "",
+) -> dict[str, Any]:
+    """Owned by `main`: write authoritative target dimensions into `spec_dims`."""
+    pool = get_pool(state)
+    spec_dims: dict[str, Any] = {
+        "intent": spec.get("intent"),
+        "chip_summary": str(spec.get("chip_summary") or "")[:300] or None,
+        "chip_type": spec.get("chip_type"),
+        "channel_height_um": spec.get("channel_height_um") or spec.get("channel_height"),
+        "fillet_radius_um": spec.get("fillet_radius_um"),
+        "request_simulation": bool(spec.get("request_simulation")),
+    }
+    if isinstance(spec.get("dimensions_um"), dict) and spec["dimensions_um"]:
+        spec_dims["dimensions_um"] = spec["dimensions_um"]
+    if spec.get("topology_notes"):
+        spec_dims["topology_notes"] = str(spec["topology_notes"])[:800]
+    if isinstance(spec.get("simulation_spec"), dict) and spec["simulation_spec"]:
+        spec_dims["simulation_spec"] = spec["simulation_spec"]
+    for k in (
+        "continuous_channel_width",
+        "dispersed_channel_width",
+        "outlet_width",
+        "continuous_channel_length",
+        "dispersed_channel_length",
+        "outlet_length",
+        "inlet_port_diameter",
+        "outlet_port_diameter",
+    ):
+        v = spec.get(k)
+        if v is not None:
+            spec_dims[k] = v
+    if spec.get("design_notes"):
+        spec_dims["design_notes"] = str(spec["design_notes"])[:600]
+    if user_request:
+        spec_dims["user_request_excerpt"] = str(user_request).strip()[:1200]
+    pool["spec_dims"] = {k: v for k, v in spec_dims.items() if v is not None}
+    return pool
+
+
+def record_actual_geometry(
+    state: dict[str, Any],
+    draft_design: dict[str, Any],
+    preview_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Owned by the deterministic Shapely geometry engine: bump revision & refresh `actual_dims`."""
+    pool = get_pool(state)
+    pool["revision"] = int(pool.get("revision") or 0) + 1
+    rev = pool["revision"]
+
+    shapes = preview_data.get("shapes") or []
+    ports = preview_data.get("ports") or []
+    report = lint_shapes(shapes, ports, allow_multi_region=True)
+    summary = dict(report.summary or {})
+
+    port_table = [
+        {
+            "name": str(p.get("name") or ""),
+            "center_um": [round(float(c), 1) for c in (p.get("center_um") or [0.0, 0.0])[:2]],
+            "diameter_um": round(float(p.get("diameter_um") or p.get("port_diameter_um") or 0.0), 1) or None,
+            "layer": str(p.get("layer") or "main"),
+        }
+        for p in ports[:32]
+    ]
+
+    geom = draft_design.get("geometry") or {}
+    actual_dims: dict[str, Any] = {
+        "revision": rev,
+        "chip_type": draft_design.get("chip_type"),
+        "channel_height_um": geom.get("channel_height"),
+        "bbox_um": summary.get("bbox_um"),
+        "span_um": summary.get("span_um"),
+        "fluid_regions": summary.get("shape_count", 0),
+        "hole_count": summary.get("hole_count", 0),
+        "port_count": summary.get("port_count", len(ports)),
+        "ports": port_table,
+        "corner_notch_count": summary.get("corner_notch_count", 0),
+        "corner_notches_sample": summary.get("corner_notches_sample") or [],
+        "lint_warnings": [w.to_dict() for w in report.warnings[:8]],
+    }
+    pool["actual_dims"] = actual_dims
+
+    script_ref: dict[str, Any] = {
+        "revision": rev,
+        "script_summary": str(geom.get("script_summary") or "")[:400],
+        "key_params": geom.get("key_params") if isinstance(geom.get("key_params"), dict) else {},
+        "script_code": str(geom.get("script_code") or ""),
+    }
+    pool["script_ref"] = script_ref
+    return pool
+
+
+def record_governance(
+    state: dict[str, Any],
+    *,
+    actor: str,
+    decision: str,
+    note: str,
+) -> dict[str, Any]:
+    """Append a revision-bound governance event (`cad_vision` finding or `main` arbitration)."""
+    pool = get_pool(state)
+    rev = int(pool.get("revision") or 0)
+    gov = list(pool.get("governance") or [])
+    gov.append({
+        "revision": rev,
+        "actor": str(actor),
+        "decision": str(decision),
+        "note": str(note)[:500],
+    })
+    pool["governance"] = gov[-12:]
+    return pool
+
+
+def format_pool_for_prompt(
+    state: dict[str, Any],
+    *,
+    include_script: bool = True,
+    max_script_chars: int = 3600,
+) -> str:
+    """Format a compact, high-signal hot summary of `dim_pool` for LLM agents."""
+    pool = state.get("dim_pool")
+    if not isinstance(pool, dict):
+        return ""
+    rev = pool.get("revision", 0)
+    spec_dims = pool.get("spec_dims") or {}
+    actual = pool.get("actual_dims") or {}
+    script_ref = pool.get("script_ref") or {}
+
+    lines = [f"【共享尺寸与事实池 rev={rev}（以下实测数据由几何引擎精确计算，不可伪造）】"]
+    if spec_dims:
+        compact_spec = {k: v for k, v in spec_dims.items() if k != "user_request_excerpt" and v is not None}
+        if compact_spec:
+            lines.append(f"- 目标规格(main): {json.dumps(compact_spec, ensure_ascii=False)}")
+    if actual:
+        span = actual.get("span_um") or []
+        bbox = actual.get("bbox_um") or []
+        lines.append(
+            f"- 几何实测(Shapely): 外包框={bbox} μm, 总尺寸={span[0] if len(span) >= 2 else '?'}×{span[1] if len(span) >= 2 else '?'} μm, "
+            f"通道高={actual.get('channel_height_um')} μm, 流体域={actual.get('fluid_regions')}, "
+            f"内孔/微柱={actual.get('hole_count')}, 端口数={actual.get('port_count')}"
+        )
+        notches = int(actual.get("corner_notch_count") or 0)
+        if notches > 0:
+            samples = actual.get("corner_notches_sample") or []
+            lines.append(
+                f"- ⚠ 确定性体检告警: 检测到 {notches} 处 90° 外拐角方形阶梯缺口（典型原因：两段 cap='flat' 直线拼直角而非 polyline_channel），"
+                f"示例坐标={json.dumps(samples[:4], ensure_ascii=False)}"
+            )
+    if script_ref.get("key_params"):
+        lines.append(f"- CAD 声明关键参数: {json.dumps(script_ref['key_params'], ensure_ascii=False)}")
+    if include_script and script_ref.get("script_code"):
+        code = str(script_ref["script_code"]).strip()
+        if len(code) > max_script_chars:
+            code = code[:max_script_chars] + "\n# ... (truncated)"
+        lines.append(f"- 当前 CAD 脚本代码（可用于核对精确坐标与净长）:\n```python\n{code}\n```")
+    gov = [g for g in (pool.get("governance") or []) if g.get("revision") == rev]
+    if gov:
+        lines.append("- 本版裁决记录: " + " | ".join(f"{g['actor']}:{g['decision']}({g['note'][:80]})" for g in gov[-3:]))
+    return "\n".join(lines)

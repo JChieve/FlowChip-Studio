@@ -87,7 +87,8 @@ class Workspace:
         checkpoint = dict(kind="cad-v1", spec=state["spec"], steps=state["spec_steps"],
                           request=state["message"], current=self.current, valid=self.valid,
                           revision=self.revision, issue=self.issue,
-                          cad_vision_notes=state.get("cad_vision_notes", ""))
+                          cad_vision_notes=state.get("cad_vision_notes", ""),
+                          dim_pool=state.get("dim_pool"))
         with db(write=True) as conn:
             conn.execute("""UPDATE runs SET checkpoint_state=? WHERE id=?
                             AND status IN ('parsing','engineering')""", (encode(checkpoint), self.run_id))

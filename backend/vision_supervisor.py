@@ -17,13 +17,18 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 from pathlib import Path
 from typing import Any
 
 from backend import agent_team, capabilities, llm
 from backend.llm_client import LLMMessage
-from engineering.cad.render import render_preview_png_b64, render_zoom_preview_png_b64
+from engineering.cad.render import (
+    measure_region_geometry,
+    render_preview_png_b64,
+    render_region_png_b64,
+)
 
 LOG = logging.getLogger("flowchip.vision")
 
@@ -217,10 +222,13 @@ def run_cad_vision_supervision(
     model_config: dict[str, Any] | None = None,
     invoke=None,
     learned_principles: str = "",
+    dim_pool_summary: str = "",
 ) -> dict[str, Any]:
-    """Run Residual CAD Visual Supervisor on a rendered 2D CAD preview PNG.
+    """Run Active-Microscope CAD Visual Supervisor with Shared Dimension Pool.
 
-    Returns `{skipped, status, issue, watch_notes}`.
+    Supports up to 2 on-demand microscope rounds (`status: "inspect_regions"`)
+    where the VLM picks arbitrary physical `(x_min, y_min, x_max, y_max)` windows
+    and receives high-res zoomed PNGs + deterministic Shapely measurements.
     Never raises on text-only models (residual identity pass-through).
     """
     cfg = model_config or llm.active_config.get() or llm.environment_config()
@@ -235,50 +243,130 @@ def run_cad_vision_supervision(
 
     try:
         h_um = float((draft_design.get("geometry") or {}).get("channel_height") or spec.get("channel_height_um") or spec.get("channel_height") or 50.0)
-        png_b64 = render_preview_png_b64(preview_data, channel_height_um=h_um)
-        zoom_b64 = render_zoom_preview_png_b64(preview_data, channel_height_um=h_um)
+        overview_b64 = render_preview_png_b64(preview_data, channel_height_um=h_um)
     except Exception as exc:
         LOG.warning("CAD vision render failed; skipping residual vision check: %s", exc)
         return {"skipped": True, "reason": "render_failed", "status": "skipped", "issue": "", "watch_notes": ""}
 
-    images = [png_b64] + ([zoom_b64] if zoom_b64 else [])
-    img_note = (
-        "附带 2 张 2D 工程渲染图：图 1 为整片宏观布局，图 2 为系统自动裁切的微结构高倍放大特写（请结合两张图共同核对宏观拓扑与微米级局部细节）。"
-        if zoom_b64
-        else "请仔细观察附带的 2D 工程渲染图并输出严格 JSON 审查结论。"
-    )
     ports_summary = [
         {"name": p.get("name"), "center_um": p.get("center_um"), "diameter_um": p.get("diameter_um") or p.get("port_diameter_um")}
         for p in (preview_data.get("ports") or [])
     ]
     principles_block = f"\n{learned_principles.strip()}\n" if learned_principles and learned_principles.strip() else ""
+    pool_block = f"\n{dim_pool_summary.strip()}\n" if dim_pool_summary and dim_pool_summary.strip() else ""
     user_prompt = (
         f"用户原始需求：{user_request[:1200]}\n"
         f"构型：{draft_design.get('chip_type')}，通道高度：{h_um} μm\n"
         f"端口清单：{json.dumps(ports_summary, ensure_ascii=False)}\n"
+        f"{pool_block}"
         f"{principles_block}"
-        f"{img_note}"
+        "附带 1200×780 带真实物理 μm 坐标轴与比例尺的整片总览图。\n"
+        "请结合【共享尺寸与事实池（含目标规格、几何实测与脚本代码）】和总览图审查：\n"
+        "- 若结构简单或已能明确判定，请直接输出最终 JSON（status 为 pass / revise_cad / revise_main）；\n"
+        "- 若为复杂多区芯片、需核查细微结构（窄缝、障碍物、分叉拐角等），可输出 "
+        '{"status":"inspect_regions","regions":[{"label":"区名","x_min":...,"y_min":...,"x_max":...,"y_max":...}]} '
+        "（单轮最多 4 个区域），系统将立即返回高清局部放大图与 Shapely 实测数据。"
     )
 
     try:
-        messages = [
+        messages: list[LLMMessage] = [
             LLMMessage(role="system", content=_load_prompt("cad_vision")),
-            LLMMessage(role="user", content=user_prompt, images_b64=images),
+            LLMMessage(role="user", content=user_prompt, images_b64=[overview_b64]),
         ]
-        reply = _invoke_vision(cfg, messages, invoke)
-        llm.record_usage(reply, "cad_vision", config=cfg)
-        parsed = _extract_json_obj(reply.text)
-        if not parsed and (reply.text or "").strip():
-            LOG.warning("cad_vision returned non-JSON output (head=%r); retrying text-only JSON format", (reply.text or "")[:160])
-            parsed = _retry_json_format(
-                cfg,
-                reply.text,
-                '{"status":"pass"|"revise_cad"|"revise_main","issue":"具体问题","watch_notes":"关注点"}',
-                invoke=invoke,
-                stage="cad_vision",
-            )
+        parsed: dict[str, Any] | None = None
+        max_microscope_rounds = 2
+        for round_idx in range(max_microscope_rounds + 1):
+            reply = _invoke_vision(cfg, messages, invoke)
+            llm.record_usage(reply, "cad_vision", config=cfg)
+            parsed = _extract_json_obj(reply.text)
+            if not parsed and (reply.text or "").strip():
+                LOG.warning("cad_vision returned non-JSON output (head=%r); retrying text-only JSON format", (reply.text or "")[:160])
+                parsed = _retry_json_format(
+                    cfg,
+                    reply.text,
+                    '{"status":"pass"|"revise_cad"|"revise_main","issue":"具体问题","watch_notes":"关注点"}',
+                    invoke=invoke,
+                    stage="cad_vision",
+                )
+            if not parsed:
+                LOG.warning("cad_vision still non-JSON after retry; passing through")
+                return {"skipped": True, "reason": "non_json", "status": "skipped", "issue": "", "watch_notes": ""}
+            status = str(parsed.get("status") or "").strip().lower()
+            if status == "inspect_regions" and round_idx < max_microscope_rounds:
+                raw_regions = parsed.get("regions") if isinstance(parsed.get("regions"), list) else []
+                # Compute safe coordinate clamp envelope from chip shapes
+                all_xs: list[float] = []
+                all_ys: list[float] = []
+                for sh in preview_data.get("shapes") or []:
+                    for pt in sh.get("exterior") or []:
+                        if len(pt) >= 2:
+                            all_xs.append(float(pt[0]))
+                            all_ys.append(float(pt[1]))
+                if all_xs and all_ys:
+                    gminx, gmaxx = min(all_xs), max(all_xs)
+                    gminy, gmaxy = min(all_ys), max(all_ys)
+                    margin = max(gmaxx - gminx, gmaxy - gminy, 2000.0) * 0.5
+                    clamp_x0, clamp_x1 = gminx - margin, gmaxx + margin
+                    clamp_y0, clamp_y1 = gminy - margin, gmaxy + margin
+                else:
+                    clamp_x0, clamp_x1, clamp_y0, clamp_y1 = -1e5, 1e5, -1e5, 1e5
+
+                zoom_imgs: list[str] = []
+                meas_lines: list[str] = []
+                for idx, reg in enumerate(raw_regions[:4], start=1):
+                    if not isinstance(reg, dict):
+                        continue
+                    try:
+                        x0 = float(reg["x_min"])
+                        y0 = float(reg["y_min"])
+                        x1 = float(reg["x_max"])
+                        y1 = float(reg["y_max"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+                        continue
+                    x0 = max(clamp_x0, min(clamp_x1, x0))
+                    x1 = max(clamp_x0, min(clamp_x1, x1))
+                    y0 = max(clamp_y0, min(clamp_y1, y0))
+                    y1 = max(clamp_y0, min(clamp_y1, y1))
+                    lbl = str(reg.get("label") or f"Z{idx}")[:12]
+                    try:
+                        zoom_imgs.append(
+                            render_region_png_b64(
+                                preview_data,
+                                x_min=x0,
+                                y_min=y0,
+                                x_max=x1,
+                                y_max=y1,
+                                channel_height_um=h_um,
+                                label=lbl,
+                            )
+                        )
+                        m = measure_region_geometry(preview_data, x_min=x0, y_min=y0, x_max=x1, y_max=y1)
+                        meas_lines.append(f"- 放大图 {len(zoom_imgs)} [{lbl}]: {json.dumps(m, ensure_ascii=False)}")
+                    except Exception as reg_exc:
+                        LOG.warning("Region render/measure failed for %s: %s", lbl, reg_exc)
+                        continue
+                if zoom_imgs:
+                    messages.append(LLMMessage(role="assistant", content=(reply.text or "")[:1200]))
+                    final_hint = (
+                        "这是最后一轮显微放大，请务必输出最终审查结论 JSON（status 只能为 pass / revise_cad / revise_main）。"
+                        if round_idx + 1 >= max_microscope_rounds
+                        else "请结合局部高清放大图与 Shapely 实测数据输出最终结论 JSON，若仍有未查盲区可再申请 1 轮 inspect_regions。"
+                    )
+                    messages.append(
+                        LLMMessage(
+                            role="user",
+                            content="已按你指定的物理坐标渲染高清显微放大图并完成 Shapely 区域实测：\n"
+                            + "\n".join(meas_lines)
+                            + f"\n{final_hint}",
+                            images_b64=zoom_imgs,
+                        )
+                    )
+                    continue
+            break
+
         if not parsed:
-            LOG.warning("cad_vision still non-JSON after retry; passing through")
             return {"skipped": True, "reason": "non_json", "status": "skipped", "issue": "", "watch_notes": ""}
         status = str(parsed.get("status") or "").strip().lower()
         if status not in {"pass", "revise_cad", "revise_main"} or (status != "pass" and not str(parsed.get("issue") or "").strip()):
@@ -290,8 +378,78 @@ def run_cad_vision_supervision(
             "watch_notes": str(parsed.get("watch_notes") or "").strip()[:400],
         }
     except Exception as exc:
-        LOG.info("cad_vision skipped (residual identity pass-through): %s", type(exc).__name__)
-        return {"skipped": True, "reason": type(exc).__name__, "status": "skipped", "issue": "", "watch_notes": ""}
+        reason = "budget" if "AGENT_BUDGET" in str(exc) else type(exc).__name__
+        LOG.info("cad_vision skipped (residual identity pass-through): %s", reason)
+        return {"skipped": True, "reason": reason, "status": "skipped", "issue": "", "watch_notes": ""}
+
+
+def arbitrate_cad_vision(
+    *,
+    user_request: str,
+    dim_pool_summary: str,
+    vision_status: str,
+    vision_issue: str,
+    model_config: dict[str, Any] | None = None,
+    invoke=None,
+) -> dict[str, Any]:
+    """Chief Engineer (`main`) Arbitration Gate for `cad_vision` rework requests.
+
+    Evaluates whether `cad_vision`'s requested revision is geometrically valid and
+    faithful to the user's explicit specifications. Prevents vision hallucinations
+    or over-engineering (e.g. inserting unrequested ramps that alter specified gaps).
+    Returns `{decision: 'approve_rework'|'overrule_pass'|'ask_user', directive, reason}`.
+    """
+    cfg = model_config or llm.active_config.get() or llm.environment_config()
+    fallback = {
+        "decision": "approve_rework" if vision_status == "revise_cad" else "ask_user",
+        "directive": vision_issue,
+        "reason": "未启用总控裁决，按视觉意见执行",
+    }
+    if not cfg or not vision_issue.strip():
+        return fallback
+    try:
+        sys_prompt = (
+            "你是 FlowChip Studio 的设计总控（Chief Architect）。图形复核 Agent 申请打回当前 CAD 图纸，请你作为最高设计裁决者，"
+            "严格按优先级【用户明确规格 > Shapely 几何实测 > 视觉建议】判断该打回意见是否合理。\n"
+            "- approve_rework：缺陷属实（如外拐角锯齿缺口、关键尺寸缩水/间距错误、拓扑缺失、粘连、未挖空），且修改不违背用户需求 → 输出精准无歧义的 CAD 修改指令（directive）；\n"
+            "- overrule_pass：视觉看花眼，或视觉要求过度设计/违背用户明确尺寸（例如强行加渐扩段会破坏用户指定的精确间距）→ 驳回视觉意见并放行；\n"
+            "- ask_user：确实是用户原始需求存在物理冲突或歧义 → 整理清晰问题交用户确认。\n"
+            '严格只输出一个 JSON 对象：{"decision":"approve_rework"|"overrule_pass"|"ask_user","directive":"给CAD或用户的精简指令(200字内)","reason":"裁决依据(80字内)"}'
+        )
+        user_msg = (
+            f"用户原始需求：{user_request[:1200]}\n\n"
+            f"{dim_pool_summary}\n\n"
+            f"图形复核意见（建议 {vision_status}）：{vision_issue}\n"
+            "请做出裁决并输出严格 JSON。"
+        )
+        messages = [
+            LLMMessage(role="system", content=sys_prompt),
+            LLMMessage(role="user", content=user_msg),
+        ]
+        reply = _invoke_vision(cfg, messages, invoke)
+        llm.record_usage(reply, "main", config=cfg)
+        parsed = _extract_json_obj(reply.text)
+        if not parsed and (reply.text or "").strip():
+            parsed = _retry_json_format(
+                cfg,
+                reply.text,
+                '{"decision":"approve_rework"|"overrule_pass"|"ask_user","directive":"精简指令","reason":"依据"}',
+                invoke=invoke,
+                stage="main",
+            )
+        if not parsed:
+            return fallback
+        decision = str(parsed.get("decision") or "").strip().lower()
+        if decision not in {"approve_rework", "overrule_pass", "ask_user"}:
+            return fallback
+        return {
+            "decision": decision,
+            "directive": str(parsed.get("directive") or vision_issue).strip()[:450],
+            "reason": str(parsed.get("reason") or "").strip()[:200],
+        }
+    except Exception as exc:
+        LOG.info("main arbitration skipped; falling back to vision verdict: %s", type(exc).__name__)
+        return fallback
 
 
 def run_comsol_vision_supervision(

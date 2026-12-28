@@ -10,7 +10,7 @@ import time
 
 from backend.llm_client import HumanMessage, SystemMessage
 
-from backend import agent, capabilities, llm, pi_review, principles, vision_supervisor
+from backend import agent, capabilities, dim_pool, llm, pi_review, principles, vision_supervisor
 from backend.model_trace import model_end
 from backend.storage import db, encode, uid
 from backend.agent_team import ROOT, Team, profile, setting
@@ -78,6 +78,10 @@ class Round:
             self.workspace = Workspace(self.team.run_id, saved)
             self.state.update(spec=saved["spec"], spec_steps=saved["steps"], message=saved["request"],
                               cad_vision_notes=saved.get("cad_vision_notes", ""))
+            if isinstance(saved.get("dim_pool"), dict):
+                self.state["dim_pool"] = saved["dim_pool"]
+            if not (self.state.get("dim_pool") or {}).get("spec_dims"):
+                dim_pool.init_or_update_spec(self.state, saved["spec"], saved["request"])
             self.parent = None if saved["spec"]["intent"] == "new_design" else parent
         return bool(saved)
 
@@ -254,12 +258,14 @@ class Round:
             raw = args.get("spec", args)
             spec = agent.DesignSpec.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
             steps = str(args.get("summary_steps") or self.text).replace("\\n", "\n").strip()[:2000]
-            preflight = vision_supervisor.run_physics_preflight(spec.model_dump(mode="json"))
+            spec_dict = spec.model_dump(mode="json")
+            preflight = vision_supervisor.run_physics_preflight(spec_dict)
             self.state.update(
-                spec=spec.model_dump(mode="json"),
+                spec=spec_dict,
                 spec_steps=steps,
                 physics_preflight=preflight,
             )
+            dim_pool.init_or_update_spec(self.state, spec_dict, self.state.get("message", ""))
             self.progress("completed")
             self.parent = None if spec.intent == "new_design" else self.state["parent"]
             return {"intent": spec.intent}
@@ -299,14 +305,22 @@ class Round:
             self.checkpoint()
         else:
             raise RuntimeError("INVALID_MODEL_OUTPUT")
+        from engineering.cad import preview as cad_preview
         draft = design.model_dump(mode="json")
         summary = agent._summarize_compiled_design(draft)
         body = self.state["spec_steps"] or self.text
         self.progress("completed")
         self.state.update(draft_design=draft, cad_summary=f"{body}\n\n{summary}".strip())
+        preview_data = None
+        try:
+            preview_data = cad_preview(design)
+            dim_pool.record_actual_geometry(self.state, draft, preview_data)
+        except Exception:
+            LOG.debug("dim_pool geometry snapshot skipped", exc_info=True)
         issue = pi_review.check_geometry(self.state["spec"], draft["geometry"])
         self.candidate = {"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]}
         self.visual_input = (design, summary)
+        self.visual_preview = preview_data
         return {"issue": issue}
 
     def start_cad(self):

@@ -50,6 +50,104 @@ class LintReport:
         return "\n".join(lines)
 
 
+def detect_corner_notches(
+    polys: list[Polygon],
+    *,
+    min_step_um: float = 4.0,
+    max_step_um: float = 600.0,
+) -> list[dict[str, float]]:
+    """Detect W/2 x W/2 inward staircase notches at 90-deg outer bends caused by joining two cap='flat' segments."""
+    notches: list[dict[str, float]] = []
+
+    def _merge_collinear(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(pts) < 4:
+            return pts
+        out: list[tuple[float, float]] = []
+        n = len(pts)
+        for i in range(n):
+            p0 = pts[(i - 1) % n]
+            p1 = pts[i]
+            p2 = pts[(i + 1) % n]
+            dx1, dy1 = p1[0] - p0[0], p1[1] - p0[1]
+            dx2, dy2 = p2[0] - p1[0], p2[1] - p1[1]
+            l1, l2 = math.hypot(dx1, dy1), math.hypot(dx2, dy2)
+            if l1 < 1e-6 or l2 < 1e-6:
+                continue
+            cross = abs(dx1 * dy2 - dy1 * dx2) / (l1 * l2)
+            dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2)
+            if cross < 0.01 and dot > 0.99:
+                continue
+            out.append(p1)
+        return out
+
+    def _signed_area2(pts: list[tuple[float, float]]) -> float:
+        n = len(pts)
+        return sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+
+    def _scan_ring(coords: list[tuple[float, float]], *, is_exterior: bool) -> None:
+        pts = list(coords)
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        pts = _merge_collinear(pts)
+        n = len(pts)
+        if n < 6:
+            return
+        # Exterior ring in CCW (+area): an inward notch has convex(+)->concave(-)->convex(+) turns.
+        # Hole ring in CW (-area): an inward notch into fluid also has outer-convex->inner-concave->outer-convex.
+        area2 = _signed_area2(pts)
+        ccw = area2 > 0
+        # For CCW exterior: convex turn is c > 0, concave turn is c < 0.
+        # For CW hole: fluid is on the RIGHT, so a notch cutting into fluid has convex-to-hole c < 0, concave c > 0.
+        # Wait: on exterior (CCW, fluid on LEFT), a notch cutting INTO fluid turns LEFT(+)->RIGHT(-)->LEFT(+).
+        # On hole (CW, fluid on LEFT of reversed = RIGHT of CW), a notch cutting INTO fluid turns RIGHT(-)->LEFT(+)->RIGHT(-).
+        expected_convex_sign = 1.0 if (ccw == is_exterior) else -1.0
+
+        vecs: list[tuple[float, float, float]] = []
+        for i in range(n):
+            dx = pts[(i + 1) % n][0] - pts[i][0]
+            dy = pts[(i + 1) % n][1] - pts[i][1]
+            L = math.hypot(dx, dy)
+            vecs.append((dx, dy, L))
+        for i in range(n):
+            dx0, dy0, l0 = vecs[i]
+            dx1, dy1, l1 = vecs[(i + 1) % n]
+            dx2, dy2, l2 = vecs[(i + 2) % n]
+            dx3, dy3, l3 = vecs[(i + 3) % n]
+            if not (min_step_um <= l1 <= max_step_um and min_step_um <= l2 <= max_step_um):
+                continue
+            ratio = l1 / max(l2, 1e-9)
+            if not (0.65 <= ratio <= 1.55):
+                continue
+            if l0 <= l2 * 1.15 or l3 <= l1 * 1.15:
+                continue
+            u0x, u0y = dx0 / l0, dy0 / l0
+            u1x, u1y = dx1 / l1, dy1 / l1
+            u2x, u2y = dx2 / l2, dy2 / l2
+            u3x, u3y = dx3 / l3, dy3 / l3
+            if abs(u0x * u1x + u0y * u1y) > 0.06:
+                continue
+            if abs(u1x * u2x + u1y * u2y) > 0.06:
+                continue
+            if abs(u2x * u3x + u2y * u3y) > 0.06:
+                continue
+            if (u0x * u2x + u0y * u2y) < 0.99 or (u1x * u3x + u1y * u3y) < 0.99:
+                continue
+            c01 = u0x * u1y - u0y * u1x
+            c12 = u1x * u2y - u1y * u2x
+            c23 = u2x * u3y - u2y * u3x
+            if (c01 * expected_convex_sign > 0) and (c12 * expected_convex_sign < 0) and (c23 * expected_convex_sign > 0):
+                vx, vy = pts[(i + 2) % n]
+                notches.append({"x": round(vx, 1), "y": round(vy, 1), "size_um": round((l1 + l2) / 2.0, 1)})
+
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        _scan_ring(list(poly.exterior.coords), is_exterior=True)
+        for interior in poly.interiors:
+            _scan_ring(list(interior.coords), is_exterior=False)
+    return notches
+
+
 def lint_shapes(
     shapes: list[dict[str, Any]],
     ports: list[dict[str, Any]],
@@ -236,6 +334,18 @@ def lint_shapes(
                 )
             )
 
+    corner_notches = detect_corner_notches(polys)
+    if corner_notches:
+        sample_str = ", ".join(f"({n['x']}, {n['y']}, ~{n['size_um']}um)" for n in corner_notches[:4])
+        warnings.append(
+            LintIssue(
+                "warning",
+                "CORNER_NOTCH",
+                f"Detected {len(corner_notches)} staircase notch(es) at 90-deg bends (e.g. {sample_str}). "
+                "Use `chip.polyline_channel([p1, p2, p3], width=W, rounded=False)` instead of joining two `cap='flat'` segments.",
+            )
+        )
+
     minx = min((p.bounds[0] for p in polys), default=0.0)
     miny = min((p.bounds[1] for p in polys), default=0.0)
     maxx = max((p.bounds[2] for p in polys), default=0.0)
@@ -248,5 +358,7 @@ def lint_shapes(
         "port_names": port_names,
         "bbox_um": [round(minx, 2), round(miny, 2), round(maxx, 2), round(maxy, 2)],
         "span_um": [round(maxx - minx, 2), round(maxy - miny, 2)],
+        "corner_notch_count": len(corner_notches),
+        "corner_notches_sample": corner_notches[:6],
     }
     return LintReport(ok=len(errors) == 0, errors=errors, warnings=warnings, summary=summary)

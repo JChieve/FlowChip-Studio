@@ -1,5 +1,6 @@
 """Run-scoped capabilities for the Pi v2 protocol. No provider credentials cross the pipe."""
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -7,10 +8,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 
-from backend import agent, llm, pi_review, principles, vision_supervisor
+from backend import agent, dim_pool, llm, pi_review, principles, vision_supervisor
 from backend.llm_client import HumanMessage, SystemMessage, ToolMessage, AIMessage
 from backend.pi_runtime import Round, command, setting, _clip_issue
 from backend.storage import encode
+
+LOG = logging.getLogger("flowchip.pi.bridge")
 
 
 def plan(session):
@@ -180,15 +183,59 @@ class Capabilities:
             from engineering.cad import preview
             try:
                 design, _ = root.visual_input
+                preview_data = getattr(root, "visual_preview", None) or preview(design)
+                draft = root.state["draft_design"]
+                cur_pool = root.state.get("dim_pool") or {}
+                cur_code = str((draft.get("geometry") or {}).get("script_code") or "")
+                cached_code = str((cur_pool.get("script_ref") or {}).get("script_code") or "")
+                if not cur_pool.get("actual_dims") or (cur_code and cur_code != cached_code):
+                    dim_pool.record_actual_geometry(root.state, draft, preview_data)
+                pool_summary = dim_pool.format_pool_for_prompt(root.state, include_script=True)
                 key, v = team.auxiliary(op, vision_supervisor.run_cad_vision_supervision,
                     parents=root.parents, user_request=root.state["message"], spec=root.state["spec"],
-                    draft_design=root.state["draft_design"], preview_data=preview(design),
+                    draft_design=draft, preview_data=preview_data,
                     model_config=team.models.get(op) or llm.active_config.get(),
-                    learned_principles=root.state.get("learned_principles_text", ""))
+                    learned_principles=root.state.get("learned_principles_text", ""),
+                    dim_pool_summary=pool_summary)
                 root.parents = [key]
-                return dict(v, remaining=team.remaining)
-            except Exception:
-                return {"skipped": True, "remaining": team.remaining}
+                v_dict = dict(v)
+                if not v_dict.get("skipped") and v_dict.get("status") in ("revise_cad", "revise_main") and v_dict.get("issue"):
+                    dim_pool.record_governance(root.state, actor="cad_vision", decision=v_dict["status"], note=v_dict["issue"])
+                    # Chief Engineer (`main`) Arbitration Gate: validate whether vision's rework request is reasonable
+                    arb_key, arb = team.auxiliary(
+                        "main",
+                        vision_supervisor.arbitrate_cad_vision,
+                        parents=root.parents,
+                        user_request=root.state["message"],
+                        dim_pool_summary=pool_summary,
+                        vision_status=v_dict["status"],
+                        vision_issue=v_dict["issue"],
+                        model_config=team.models.get("main") or llm.active_config.get(),
+                    )
+                    root.parents = [arb_key]
+                    if not (arb or {}).get("skipped") and (arb or {}).get("decision") in ("approve_rework", "overrule_pass", "ask_user"):
+                        decision = str(arb["decision"])
+                        directive = str(arb.get("directive") or v_dict["issue"]).strip()
+                        reason = str(arb.get("reason") or "").strip()
+                        dim_pool.record_governance(root.state, actor="main", decision=decision, note=reason or directive)
+                        if decision == "overrule_pass":
+                            v_dict["status"] = "pass"
+                            v_dict["issue"] = ""
+                            note = f"总控驳回视觉过度修改（{reason}）" if reason else "总控裁决放行"
+                            v_dict["watch_notes"] = f"{v_dict.get('watch_notes') or ''}；{note}".strip("；")
+                        elif decision == "ask_user":
+                            v_dict["status"] = "revise_main"
+                            v_dict["issue"] = directive
+                        else:
+                            v_dict["status"] = "revise_cad"
+                            v_dict["issue"] = directive
+                elif not v_dict.get("skipped"):
+                    dim_pool.record_governance(root.state, actor="cad_vision", decision="pass", note=v_dict.get("watch_notes", ""))
+                return dict(v_dict, remaining=team.remaining)
+            except Exception as exc:
+                LOG.warning("cad_vision bridge failed: %s", exc, exc_info=True)
+                reason = "budget" if "AGENT_BUDGET" in str(exc) else type(exc).__name__
+                return {"skipped": True, "reason": reason, "remaining": team.remaining}
         if op == "vision_skipped":
             root.trace(op, reason="text_only_model")
             return
@@ -211,9 +258,8 @@ class Capabilities:
                             "spec_steps" if source == "user_correction" else "message"],
                         error_detail=f["error"], fix_summary=f.get("fix") or root.visual_input[1],
                         model_config=llm.active_config.get())
-                except Exception:
-                    if source == "user_correction":
-                        raise
+                except Exception as exc:
+                    LOG.info("Principle distillation skipped (%s): %s", source, type(exc).__name__)
             return
         s = self.tasks[f["task_id"]]
         if s.task_id != f["task_id"] or s.role != f["role"]:

@@ -34,6 +34,7 @@ import { AgentRunCard } from '../AgentRunCard';
 import { AgentTraceDialog } from '../AgentTraceDialog';
 import { MarkdownMessage } from '../MarkdownMessage';
 import { ModelPicker } from './ModelPicker';
+import { WelcomeHero } from './WelcomeHero';
 import { designToParamRows } from '../../utils/designHelpers';
 import type { StandardChipTemplate } from '../../presets/standardChips';
 
@@ -86,24 +87,6 @@ export interface ChatWorkbenchProps {
   getAgentBoardEntry: (runId: string) => AgentBoardEntry | null;
   onLoadAgentBoard: (runId: string, opts?: { force?: boolean; runStatus?: RunStatus }) => void;
 }
-
-const STARTER_PROMPTS = [
-  {
-    title: 'T 型液滴芯片',
-    tag: '液滴生成',
-    prompt: '设计一个 T 型液滴芯片，水相入口 100 μm，油相入口 100 μm，出口 150 μm，通道高度 50 μm',
-  },
-  {
-    title: 'Y 型微流控混合器',
-    tag: '被动混合',
-    prompt: '设计一个 Y 型微流控混合器，双入口宽 80 μm，出口宽 120 μm，通道高度 50 μm，配置 2D 层流仿真，双入口流量 2 μL/min',
-  },
-  {
-    title: '蛇形模块化混合道',
-    tag: '模块化拼接',
-    prompt: '设计一个模块化芯片：直通道入口接 4 周期蛇形混合通道，通道宽 100 μm，高度 50 μm',
-  },
-];
 
 export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   projectId,
@@ -339,38 +322,10 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       {/* Message Stream */}
       <div ref={scrollRef} onScroll={handleScroll} className="fc-scroll flex-1 px-4 py-4">
         {isEmpty ? (
-          <div className="mx-auto flex h-full max-w-[600px] flex-col items-center justify-center text-center">
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--accent-text)]">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <h2 className="m-0 text-[16px] font-semibold text-[var(--text)]">
-              新建微流控芯片设计
-            </h2>
-            <p className="mt-1.5 mb-5 max-w-[420px] text-[12.5px] leading-relaxed text-[var(--text-2)]">
-              描述流道拓扑、通道尺寸或层流仿真目标，多 Agent 协作生成 CAD 几何并进入人工确认。
-            </p>
-            <div className="grid w-full grid-cols-1 gap-2 text-left sm:grid-cols-3">
-              {STARTER_PROMPTS.map((item) => (
-                <button
-                  key={item.title}
-                  type="button"
-                  disabled={isRunning}
-                  onClick={() => void onSendPrompt(item.prompt)}
-                  className="flex cursor-pointer flex-col gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-left transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12.5px] font-medium text-[var(--text)]">{item.title}</span>
-                    <span className="mono rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)]">
-                      {item.tag}
-                    </span>
-                  </div>
-                  <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--text-2)]">
-                    {item.prompt}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
+          <WelcomeHero
+            disabled={isRunning}
+            onSelectPrompt={(prompt) => void onSendPrompt(prompt)}
+          />
         ) : (
           <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
             {/* Loaded Template Opening Assistant Inquiry */}

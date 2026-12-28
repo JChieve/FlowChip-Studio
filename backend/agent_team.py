@@ -191,6 +191,16 @@ class Team:
         status = (result or {}).get("status")
         if role == "principle_distiller":
             stage, note = "completed", "新经验待审核" if result else "未新增经验"
+        elif role == "main":
+            decision = str((result or {}).get("decision") or "")
+            if (result or {}).get("skipped"):
+                stage, note = "completed", "总控裁决已跳过"
+            elif decision == "overrule_pass":
+                stage, note = "completed", "总控驳回过度修改并放行"
+            elif decision == "ask_user":
+                stage, note = "needs_input", "总控建议请用户确认"
+            else:
+                stage, note = "rework", "总控采纳并下发修改指令"
         elif result.get("skipped"):
             _skip_labels = {
                 "text_only_model": "当前为纯文本模型",

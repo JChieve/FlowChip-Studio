@@ -184,8 +184,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [showDims, setShowDims] = useState<boolean>(true);
   const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
+  const [cursorUm, setCursorUm] = useState<{ x: number; y: number } | null>(null);
+  const [canvasTick, setCanvasTick] = useState(0);
   const measuredWidthsRef = useRef<Record<string, number>>({});
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const worldMapRef = useRef<{ cx: number; cy: number; centerX: number; centerY: number; scale: number } | null>(null);
   const textRefs = useRef<Record<string, SVGTextElement | null>>({});
   const dimTextRef = useRef<SVGTextElement | null>(null);
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
@@ -199,7 +203,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const chipTypeStr = String(design.chip_type);
   const isModular = chipTypeStr === 'modular';
   const isBlocks = chipTypeStr === 'blocks';
-  const isCustomLayout = isModular || isBlocks;
+  const isScript = chipTypeStr === 'script';
+  const isCustomLayout = isModular || isBlocks || isScript;
   const simDimension = design.simulation?.dimension || '2D';
 
   const g = design.geometry;
@@ -272,6 +277,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const el = canvasContainerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      if (mode === 'simulation') return;
       e.preventDefault();
       const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
@@ -294,9 +300,10 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   }, [mode, simConverged]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
+    if (mode === 'simulation') return;
     // Do not hijack clicks on floating toolbar buttons, mode switcher, or badges
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, select, .canvas-toolbar, .canvas-mode-switch, .canvas-info')) {
+    if (target?.closest('button, a, input, select, .canvas-toolbar, .canvas-mode-switch, .canvas-info, .canvas-layer-legend')) {
       return;
     }
     // Allow direct left-click pan when zoomed in (>100%) or panMode enabled, plus middle-click anytime
@@ -312,18 +319,51 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     };
   };
 
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setCanvasTick((t) => t + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, simConverged]);
+
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!dragRef.current.active) return;
-    const nextPan = {
-      x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-      y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-    };
-    zoomPanRef.current = { zoom: zoomPanRef.current.zoom, pan: nextPan };
-    setPan(nextPan);
+    if (dragRef.current.active) {
+      const nextPan = {
+        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
+        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+      };
+      zoomPanRef.current = { zoom: zoomPanRef.current.zoom, pan: nextPan };
+      setPan(nextPan);
+    }
+    const map = worldMapRef.current;
+    const svgEl = svgRef.current;
+    if (mode === 'preview' && map && svgEl) {
+      const rect = svgEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const baseS = Math.min(rect.width / 600, rect.height / 380);
+        const { zoom: curZ, pan: curP } = zoomPanRef.current;
+        const effS = baseS * Math.max(0.25, curZ / 100);
+        if (effS > 0) {
+          const vx = 300 + (e.clientX - (rect.left + rect.width / 2) - curP.x) / effS;
+          const vy = 190 + (e.clientY - (rect.top + rect.height / 2) - curP.y) / effS;
+          const xUm = map.cx + (vx - map.centerX) / map.scale;
+          const yUm = -(map.cy + (vy - map.centerY) / map.scale);
+          if (Number.isFinite(xUm) && Number.isFinite(yUm)) {
+            setCursorUm({ x: xUm, y: yUm });
+          }
+        }
+      }
+    }
   };
 
   const handleMouseUp = () => {
     dragRef.current.active = false;
+  };
+
+  const handleMouseLeave = () => {
+    dragRef.current.active = false;
+    setCursorUm(null);
   };
 
   const resetView = () => {
@@ -423,6 +463,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const scale = Math.min(targetW / spanX, targetH / spanY);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
+    worldMapRef.current = { cx, cy, centerX, centerY, scale };
 
     const mapPt = (x: number, yUm: number): [number, number] => {
       const y = -yUm;
@@ -472,10 +513,10 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       return Math.max(7, Math.min(18, Math.max(halfWPx + 2.5, halfWPx * 1.35)));
     };
 
-    const schematicPorts = isBlocks
+    const schematicPorts = isBlocks || isScript
       ? []
       : ports
-          .filter((p) => !p.port_diameter_um)
+          .filter((p) => !(p.port_diameter_um || (p as { diameter_um?: number }).diameter_um))
           .map((port) => {
             const [px, py] = mapPt(port.center_um[0], port.center_um[1]);
             return { port, px, py, r: getSchematicRadius(port) };
@@ -486,11 +527,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     const fillMaskId = `union-fill-mask-${safeId}`;
 
     const portCircles = ports.map((port) => {
-      const hasReal = Boolean(port.port_diameter_um && port.reservoir_center_um);
-      const anchor = hasReal ? port.reservoir_center_um! : port.center_um;
+      const diamUm = port.port_diameter_um || (port as { diameter_um?: number }).diameter_um;
+      const hasReal = Boolean(diamUm && (port.reservoir_center_um || isScript));
+      const anchor = port.reservoir_center_um || port.center_um;
       const [px, py] = mapPt(anchor[0], anchor[1]);
-      const rPx = hasReal
-        ? (port.port_diameter_um! / 2) * scale
+      const rPx = hasReal && diamUm
+        ? (diamUm / 2) * scale
         : isBlocks
         ? 2.2
         : getSchematicRadius(port);
@@ -676,7 +718,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       });
     })();
 
-    const strokeW = totalHoles > 30 ? 1.15 : 1.5;
+    const strokeW = totalHoles > 40 ? (zoom < 180 ? 0.65 : 1.0) : totalHoles > 15 ? 0.95 : 1.35;
 
     return (
       <g>
@@ -919,7 +961,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           </g>
         )}
 
-        {showFullPortLabels
+        {zoom <= 260 && (showFullPortLabels
           ? placedLabels.map(
               ({ port, label, isOutlet, lx, ly, pillW, pillH, dotOffset, textStartOffset, lblFontSize, leader }) => {
                 const accent = isOutlet ? 'var(--warning)' : 'var(--accent)';
@@ -935,6 +977,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                         stroke="var(--border-strong)"
                         strokeWidth={1}
                         strokeDasharray="2.5 2.5"
+                        vectorEffect="non-scaling-stroke"
                       />
                     )}
                     <rect
@@ -946,6 +989,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                       fill="var(--surface)"
                       stroke="var(--border-strong)"
                       strokeWidth={0.9}
+                      vectorEffect="non-scaling-stroke"
                     />
                     <circle
                       cx={pillLeft + dotOffset}
@@ -972,9 +1016,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             )
           : portCircles.map(({ port, px, py }) => {
               const baseLabel = getPortLabel(port.name);
-              const tip = port.port_diameter_um
-                ? `${baseLabel} · Ø${port.port_diameter_um} μm`
-                : baseLabel;
+              const diam = port.port_diameter_um || (port as { diameter_um?: number }).diameter_um;
+              const tip = diam ? `${baseLabel} · Ø${diam} μm` : baseLabel;
               const isOutlet = isOutletPort(port.name);
               const accent = isOutlet ? 'var(--warning)' : 'var(--accent)';
               return (
@@ -986,17 +1029,18 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                   fill={accent}
                   stroke="var(--surface)"
                   strokeWidth={0.9}
+                  vectorEffect="non-scaling-stroke"
                 >
                   <title>{tip}</title>
                 </circle>
               );
-            })}
+            }))}
 
-        {showDims && (
+        {showDims && zoom <= 260 && (
           <g className="dim" style={{ pointerEvents: 'none' }}>
-            <line className="dim-line" x1={90} y1={dimY} x2={510} y2={dimY} />
-            <line className="dim-line" x1={90} y1={dimY - 3.5} x2={90} y2={dimY + 3.5} />
-            <line className="dim-line" x1={510} y1={dimY - 3.5} x2={510} y2={dimY + 3.5} />
+            <line className="dim-line" x1={90} y1={dimY} x2={510} y2={dimY} vectorEffect="non-scaling-stroke" />
+            <line className="dim-line" x1={90} y1={dimY - 3.5} x2={90} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
+            <line className="dim-line" x1={510} y1={dimY - 3.5} x2={510} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
             <rect
               x={300 - dimPillW / 2}
               y={dimY - 10}
@@ -1006,6 +1050,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               fill="var(--surface)"
               stroke="var(--border-strong)"
               strokeWidth={0.9}
+              vectorEffect="non-scaling-stroke"
             />
             <text
               ref={dimTextRef}
@@ -1025,6 +1070,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   };
 
   const renderTJunctionSchematic = () => {
+    worldMapRef.current = null;
     const outHalf = Math.max(22, Math.min(42, (ow / 150) * 30));
     const inHalf = Math.max(16, Math.min(34, (cw / 100) * 20));
     const topHalf = Math.max(16, Math.min(34, (dw / 100) * 20));
@@ -1194,7 +1240,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
+      onMouseLeave={handleMouseLeave}
     >
       <div className="canvas-info">
         {mode === 'preview' ? (
@@ -1267,39 +1313,58 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }}
           />
         </div>
-      ) : (
-        <svg
-          className="chip-svg"
-          viewBox="0 0 600 380"
-          preserveAspectRatio="xMidYMid meet"
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})`,
-            transformOrigin: 'center center',
-          }}
-        >
-          {mode === 'preview' ? (
-            (preferServerOutline || isCustomLayout) && hasServerShapes ? (
-              renderPolygonOutline()
-            ) : isCustomLayout ? (
+      ) : (() => {
+        void canvasTick;
+        const zFactor = Math.max(0.25, zoom / 100);
+        const containerEl = canvasContainerRef.current;
+        const cwPx = containerEl?.clientWidth || 600;
+        const chPx = containerEl?.clientHeight || 380;
+        const baseSvgScale = Math.min(cwPx / 600, chPx / 380) || 1;
+        const effSvgScale = baseSvgScale * zFactor;
+        const vbW = 600 / zFactor;
+        const vbH = 380 / zFactor;
+        const vbX = 300 - pan.x / effSvgScale - vbW / 2;
+        const vbY = 190 - pan.y / effSvgScale - vbH / 2;
+        const svgViewBox = `${vbX.toFixed(3)} ${vbY.toFixed(3)} ${vbW.toFixed(3)} ${vbH.toFixed(3)}`;
+        const willRenderPolygon =
+          mode === 'preview' &&
+          (((preferServerOutline || isCustomLayout) && hasServerShapes) ||
+            (!isCustomLayout && design.chip_type !== 'T_junction'));
+        if (!willRenderPolygon) {
+          worldMapRef.current = null;
+        }
+        return (
+          <svg
+            ref={svgRef}
+            className="chip-svg"
+            viewBox={svgViewBox}
+            preserveAspectRatio="xMidYMid meet"
+            style={{ width: '100%', height: '100%' }}
+          >
+            {mode === 'preview' ? (
+              (preferServerOutline || isCustomLayout) && hasServerShapes ? (
+                renderPolygonOutline()
+              ) : isCustomLayout ? (
+                <g>
+                  <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
+                    正在等待服务端生成二维轮廓…
+                  </text>
+                </g>
+              ) : design.chip_type === 'T_junction' ? (
+                renderTJunctionSchematic()
+              ) : (
+                renderPolygonOutline()
+              )
+            ) : (
               <g>
                 <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
-                  正在等待服务端生成二维轮廓…
+                  仿真图片尚未加载
                 </text>
               </g>
-            ) : design.chip_type === 'T_junction' ? (
-              renderTJunctionSchematic()
-            ) : (
-              renderPolygonOutline()
-            )
-          ) : (
-            <g>
-              <text x="300" y="185" textAnchor="middle" className="lbl-text" style={{ fontSize: 13 }}>
-                仿真图片尚未加载
-              </text>
-            </g>
-          )}
-        </svg>
-      )}
+            )}
+          </svg>
+        );
+      })()}
 
       {mode === 'preview' && (() => {
         const rawShapes = previewData?.shapes || [];
@@ -1313,10 +1378,11 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
         if (layerMap.size === 0) return null;
         return (
           <div
+            className="canvas-layer-legend"
             style={{
               position: 'absolute',
               left: 12,
-              bottom: 12,
+              bottom: 52,
               zIndex: 6,
               display: 'flex',
               flexWrap: 'wrap',
@@ -1364,6 +1430,66 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 </button>
               );
             })}
+          </div>
+        );
+      })()}
+
+      {mode === 'preview' && (() => {
+        void canvasTick;
+        let scaleBar: { label: string; widthPx: number } | null = null;
+        const map = worldMapRef.current;
+        const svgEl = svgRef.current;
+        if (map && svgEl) {
+          const rect = svgEl.getBoundingClientRect();
+          const baseS = Math.min(rect.width / 600, rect.height / 380);
+          const effS = baseS * Math.max(0.25, zoom / 100);
+          const pxPerUm = effS * map.scale;
+          if (pxPerUm > 0 && Number.isFinite(pxPerUm)) {
+            const targetUm = 74 / pxPerUm;
+            const exp = Math.floor(Math.log10(Math.max(targetUm, 1e-6)));
+            let bestUm = Math.pow(10, exp);
+            let bestDist = Infinity;
+            for (const e of [exp - 1, exp, exp + 1]) {
+              const base = Math.pow(10, e);
+              for (const m of [1, 2, 5]) {
+                const cand = m * base;
+                const px = cand * pxPerUm;
+                if (px >= 32 && px <= 136) {
+                  const dist = Math.abs(px - 76);
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    bestUm = cand;
+                  }
+                }
+              }
+            }
+            const widthPx = Math.max(24, Math.min(140, Math.round(bestUm * pxPerUm)));
+            const fmt = (v: number) => (Math.abs(v - Math.round(v)) < 1e-3 ? `${Math.round(v)}` : v.toFixed(1));
+            const label =
+              bestUm >= 1000
+                ? `${fmt(bestUm / 1000)} mm`
+                : bestUm < 1
+                ? `${fmt(bestUm * 1000)} nm`
+                : `${fmt(bestUm)} μm`;
+            scaleBar = { label, widthPx };
+          }
+        }
+        if (!scaleBar && !cursorUm) return null;
+        return (
+          <div className="canvas-hud-left" aria-hidden="true">
+            {scaleBar && (
+              <div className="canvas-scalebar">
+                <span className="canvas-scalebar-line" style={{ width: scaleBar.widthPx }} />
+                <span className="mono">{scaleBar.label}</span>
+              </div>
+            )}
+            {cursorUm && (
+              <div className="canvas-coords mono">
+                <span>X {cursorUm.x.toFixed(1)}</span>
+                <span className="opacity-40">·</span>
+                <span>Y {cursorUm.y.toFixed(1)} μm</span>
+              </div>
+            )}
           </div>
         );
       })()}

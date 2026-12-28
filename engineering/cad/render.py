@@ -8,13 +8,14 @@ without requiring matplotlib or Pillow.
 from __future__ import annotations
 
 import base64
+import math
 import struct
 import zlib
 from typing import Any
 
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import Polygon, box as shapely_box
 from shapely.ops import unary_union
 
 # Compact 5x7 uppercase/symbol bitmap font for crisp port & scale annotations
@@ -38,18 +39,23 @@ _FONT_5X7: dict[str, tuple[str, ...]] = {
     "G": ("01110", "10001", "10000", "10111", "10001", "10001", "01110"),
     "H": ("10001", "10001", "10001", "11111", "10001", "10001", "10001"),
     "I": ("01110", "00100", "00100", "00100", "00100", "00100", "01110"),
+    "J": ("00111", "00010", "00010", "00010", "10010", "10010", "01100"),
+    "K": ("10001", "10010", "10100", "11000", "10100", "10010", "10001"),
     "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
     "M": ("10001", "11011", "10101", "10101", "10001", "10001", "10001"),
     "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
     "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
     "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "Q": ("01110", "10001", "10001", "10001", "10101", "10010", "01101"),
     "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
     "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
     "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
     "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "V": ("10001", "10001", "10001", "10001", "10001", "01010", "00100"),
     "W": ("10001", "10001", "10001", "10101", "10101", "11011", "10001"),
     "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
     "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    "Z": ("11111", "00001", "00010", "00100", "01000", "10000", "11111"),
     "_": ("00000", "00000", "00000", "00000", "00000", "00000", "11111"),
     "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
     "=": ("00000", "00000", "11111", "00000", "11111", "00000", "00000"),
@@ -196,16 +202,159 @@ def _draw_annotations(
                 _draw_text(img, mx, my, lbl, col, scale=2)
 
 
+def _nice_step_um(span_um: float, target_ticks: int = 6) -> float:
+    raw = max(float(span_um) / max(target_ticks, 1), 1e-3)
+    exp = math.floor(math.log10(raw))
+    base = 10.0 ** exp
+    for m in (1.0, 2.0, 2.5, 5.0, 10.0):
+        cand = m * base
+        if cand >= raw * (1.0 - 1e-9):
+            return cand
+    return 10.0 * base
+
+
+def _format_um_label(val: float) -> str:
+    if abs(val - round(val)) < 1e-3:
+        return f"{int(round(val))}UM"
+    return f"{val:.1f}UM"
+
+
+def _draw_physical_grid(
+    img: np.ndarray,
+    cx_world: float,
+    cy_world: float,
+    cx_px: float,
+    cy_px: float,
+    scale: float,
+    pad_left: int,
+    pad_top: int,
+    pad_bot: int,
+) -> float:
+    """Draw subtle physical coordinate grid lines inside the plot viewport and return grid step."""
+    h, w, _ = img.shape
+    x_left = (float(pad_left) - cx_px) / scale + cx_world
+    x_right = (float(w) - cx_px) / scale + cx_world
+    y_top = (cy_px - float(pad_top)) / scale + cy_world
+    y_bot = (cy_px - float(h - pad_bot)) / scale + cy_world
+
+    step = _nice_step_um(max(x_right - x_left, y_top - y_bot), target_ticks=7)
+    grid_col = (229, 236, 245)
+
+    kx0 = int(math.ceil(x_left / step))
+    kx1 = int(math.floor(x_right / step))
+    if kx1 - kx0 <= 200:
+        for k in range(kx0, kx1 + 1):
+            px = int(round((k * step - cx_world) * scale + cx_px))
+            if pad_left <= px < w - 8:
+                img[pad_top : h - pad_bot, px] = grid_col
+
+    ky0 = int(math.ceil(y_bot / step))
+    ky1 = int(math.floor(y_top / step))
+    if ky1 - ky0 <= 200:
+        for k in range(ky0, ky1 + 1):
+            py = int(round(cy_px - (k * step - cy_world) * scale))
+            if pad_top <= py < h - pad_bot:
+                img[py, pad_left : w - 8] = grid_col
+    return step
+
+
+def _draw_axes_and_scale_bar(
+    img: np.ndarray,
+    cx_world: float,
+    cy_world: float,
+    cx_px: float,
+    cy_px: float,
+    scale: float,
+    step: float,
+    pad_left: int,
+    pad_top: int,
+    pad_bot: int,
+) -> None:
+    """Draw clean ruler gutters, X/Y physical ticks, and physical scale bar ABOVE fluid rasterization."""
+    h, w, _ = img.shape
+    bg = (248, 250, 252)
+    border_col = (203, 213, 225)
+    tick_col = (71, 85, 105)
+
+    # Clean axis gutters so zoomed fluid never bleeds over coordinate labels
+    img[pad_top:h, 0:pad_left] = bg
+    img[h - pad_bot : h, :] = bg
+    img[pad_top : h - pad_bot, pad_left] = border_col
+    img[h - pad_bot, pad_left:w] = border_col
+
+    x_left = (float(pad_left) - cx_px) / scale + cx_world
+    x_right = (float(w) - cx_px) / scale + cx_world
+    y_top = (cy_px - float(pad_top)) / scale + cy_world
+    y_bot = (cy_px - float(h - pad_bot)) / scale + cy_world
+
+    # Bottom X ticks
+    kx0 = int(math.ceil(x_left / step))
+    kx1 = int(math.floor(x_right / step))
+    last_lbl_x = -999
+    if kx1 - kx0 <= 200:
+        for k in range(kx0, kx1 + 1):
+            wx = k * step
+            px = int(round((wx - cx_world) * scale + cx_px))
+            if pad_left + 4 <= px < w - 180:
+                img[h - pad_bot : min(h, h - pad_bot + 5), px] = tick_col
+                if px - last_lbl_x >= 84:
+                    lbl = f"{int(round(wx))}" if abs(wx - round(wx)) < 1e-3 else f"{wx:.1f}"
+                    tx = max(pad_left + 2, min(w - 185, px - len(lbl) * 3))
+                    _draw_text(img, tx, h - pad_bot + 8, lbl, tick_col, scale=1)
+                    last_lbl_x = px
+
+    # Left Y ticks (right-aligned inside pad_left gutter)
+    ky0 = int(math.ceil(y_bot / step))
+    ky1 = int(math.floor(y_top / step))
+    last_lbl_y = -999
+    if ky1 - ky0 <= 200:
+        for k in range(ky0, ky1 + 1):
+            wy = k * step
+            py = int(round(cy_px - (wy - cy_world) * scale))
+            if pad_top + 8 <= py < h - pad_bot - 6:
+                img[py, max(0, pad_left - 5) : pad_left + 1] = tick_col
+                if abs(py - last_lbl_y) >= 34:
+                    lbl = f"{int(round(wy))}" if abs(wy - round(wy)) < 1e-3 else f"{wy:.1f}"
+                    tx = max(2, pad_left - 8 - len(lbl) * 6)
+                    _draw_text(img, tx, max(pad_top + 2, py - 3), lbl, tick_col, scale=1)
+                    last_lbl_y = py
+
+    # Exact physical scale bar in bottom-right corner (never clamps length without adjusting bar_um)
+    target_um = 110.0 / max(scale, 1e-9)
+    exp = math.floor(math.log10(max(target_um, 1e-6)))
+    best_um = 10.0 ** exp
+    best_dist = float("inf")
+    for e in (exp - 1, exp, exp + 1):
+        b = 10.0 ** e
+        for m in (1.0, 2.0, 5.0):
+            cand = m * b
+            px_len = cand * scale
+            if 36.0 <= px_len <= 160.0:
+                d = abs(px_len - 105.0)
+                if d < best_dist:
+                    best_dist = d
+                    best_um = cand
+    bar_px = max(12, min(168, int(round(best_um * scale))))
+    bx1 = w - 16
+    bx0 = max(pad_left + 8, bx1 - bar_px)
+    by = h - 10
+    lbl = _format_um_label(best_um)
+    img[by - 2 : by, bx0:bx1] = (15, 23, 42)
+    img[by - 5 : by + 1, bx0 : bx0 + 2] = (15, 23, 42)
+    img[by - 5 : by + 1, bx1 - 2 : bx1] = (15, 23, 42)
+    _draw_text(img, max(bx0, (bx0 + bx1) // 2 - len(lbl) * 3), by - 13, lbl, (15, 23, 42), scale=1)
+
+
 def _render_window(
     preview_data: dict[str, Any],
     *,
-    width: int = 840,
-    height: int = 540,
+    width: int = 1200,
+    height: int = 780,
     channel_height_um: float | None = None,
     window_bounds: tuple[float, float, float, float] | None = None,
     title_prefix: str = "SPAN",
 ) -> bytes:
-    """Render a high-contrast 2D CAD preview PNG for either the full chip or a zoomed sub-window."""
+    """Render a high-contrast 2D CAD preview PNG with true physical coordinate axes & scale bar."""
     shapes = preview_data.get("shapes") or []
     ports = preview_data.get("ports") or []
     annotations = preview_data.get("annotations") or []
@@ -240,8 +389,6 @@ def _render_window(
                 layered_polys.append((p, rgb, alpha))
 
     img = np.full((height, width, 3), (248, 250, 252), dtype=np.uint8)
-    img[::40, :, :] = (232, 238, 246)
-    img[:, ::40, :] = (232, 238, 246)
 
     if not polys:
         _draw_text(img, 24, 24, "EMPTY GEOMETRY", (220, 38, 38), scale=2)
@@ -252,17 +399,20 @@ def _render_window(
     span_x = max(maxx - minx, 1.0)
     span_y = max(maxy - miny, 1.0)
 
-    pad_x = 90 if window_bounds is None else 48
-    pad_top = 56
-    pad_bot = 46 if window_bounds is None else 28
-    draw_w = max(width - 2 * pad_x, 100)
+    pad_left = 68
+    pad_right = 56 if window_bounds is None else 36
+    pad_top = 48
+    pad_bot = 36
+    draw_w = max(width - pad_left - pad_right, 100)
     draw_h = max(height - pad_top - pad_bot, 100)
     scale = min(draw_w / span_x, draw_h / span_y)
 
     cx_world = (minx + maxx) / 2.0
     cy_world = (miny + maxy) / 2.0
-    cx_px = width / 2.0
+    cx_px = pad_left + draw_w / 2.0
     cy_px = pad_top + draw_h / 2.0
+
+    grid_step = _draw_physical_grid(img, cx_world, cy_world, cx_px, cy_px, scale, pad_left, pad_top, pad_bot)
 
     xs = (np.arange(width, dtype=np.float64) - cx_px) / scale + cx_world
     ys = (cy_px - np.arange(height, dtype=np.float64)) / scale + cy_world
@@ -288,6 +438,8 @@ def _render_window(
         edge[1:, :] |= mask[1:, :] ^ mask[:-1, :]
         edge[:, 1:] |= mask[:, 1:] ^ mask[:, :-1]
         img[edge] = (15, 23, 42)
+
+    _draw_axes_and_scale_bar(img, cx_world, cy_world, cx_px, cy_px, scale, grid_step, pad_left, pad_top, pad_bot)
 
     if annotations:
         _draw_annotations(img, annotations, cx_world, cy_world, cx_px, cy_px, scale)
@@ -320,8 +472,8 @@ def _render_window(
 def render_preview_png_bytes(
     preview_data: dict[str, Any],
     *,
-    width: int = 840,
-    height: int = 540,
+    width: int = 1200,
+    height: int = 780,
     channel_height_um: float | None = None,
 ) -> bytes:
     """Render a high-contrast 2D CAD preview PNG with fluid domain, holes, annotations, and port labels."""
@@ -410,8 +562,8 @@ def _pick_zoom_bounds(preview_data: dict[str, Any]) -> tuple[float, float, float
 def render_zoom_preview_png_bytes(
     preview_data: dict[str, Any],
     *,
-    width: int = 840,
-    height: int = 540,
+    width: int = 1200,
+    height: int = 780,
     channel_height_um: float | None = None,
 ) -> bytes | None:
     bounds = _pick_zoom_bounds(preview_data)
@@ -427,11 +579,101 @@ def render_zoom_preview_png_bytes(
     )
 
 
+def render_region_png_b64(
+    preview_data: dict[str, Any],
+    *,
+    x_min: float,
+    y_min: float,
+    x_max: float,
+    y_max: float,
+    width: int = 1080,
+    height: int = 720,
+    channel_height_um: float | None = None,
+    label: str = "ZOOM",
+) -> str:
+    """Render an arbitrary physical bounding box (in um) on demand for Active Vision inspection."""
+    lo_x, hi_x = min(float(x_min), float(x_max)), max(float(x_min), float(x_max))
+    lo_y, hi_y = min(float(y_min), float(y_max)), max(float(y_min), float(y_max))
+    if hi_x - lo_x < 10.0:
+        cx = (lo_x + hi_x) / 2.0
+        lo_x, hi_x = cx - 5.0, cx + 5.0
+    if hi_y - lo_y < 10.0:
+        cy = (lo_y + hi_y) / 2.0
+        lo_y, hi_y = cy - 5.0, cy + 5.0
+    raw = _render_window(
+        preview_data,
+        width=width,
+        height=height,
+        channel_height_um=channel_height_um,
+        window_bounds=(lo_x, lo_y, hi_x, hi_y),
+        title_prefix=label[:10].upper(),
+    )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def measure_region_geometry(
+    preview_data: dict[str, Any],
+    *,
+    x_min: float,
+    y_min: float,
+    x_max: float,
+    y_max: float,
+) -> dict[str, Any]:
+    """Deterministic Shapely inspection of fluid geometry & holes inside an arbitrary box (in um)."""
+    lo_x, hi_x = min(float(x_min), float(x_max)), max(float(x_min), float(x_max))
+    lo_y, hi_y = min(float(y_min), float(y_max)), max(float(y_min), float(y_max))
+    if hi_x - lo_x < 1.0:
+        cx = (lo_x + hi_x) / 2.0
+        lo_x, hi_x = cx - 5.0, cx + 5.0
+    if hi_y - lo_y < 1.0:
+        cy = (lo_y + hi_y) / 2.0
+        lo_y, hi_y = cy - 5.0, cy + 5.0
+    clip = shapely_box(lo_x, lo_y, hi_x, hi_y)
+
+    fluid_polys: list[Polygon] = []
+    hole_summaries: list[dict[str, Any]] = []
+    for sh in preview_data.get("shapes") or []:
+        if str(sh.get("kind") or "fluid").lower() != "fluid":
+            continue
+        ext = sh.get("exterior") or []
+        holes = sh.get("holes") or []
+        if len(ext) < 3:
+            continue
+        p = Polygon(ext, holes)
+        if not p.is_valid:
+            p = p.buffer(0)
+        if not p.is_empty and p.intersects(clip):
+            fluid_polys.append(p)
+        for h in holes:
+            if len(h) >= 3:
+                hp = Polygon(h)
+                if hp.intersects(clip):
+                    hx0, hy0, hx1, hy1 = hp.bounds
+                    hole_summaries.append({
+                        "bbox_um": [round(hx0, 1), round(hy0, 1), round(hx1, 1), round(hy1, 1)],
+                        "size_um": [round(hx1 - hx0, 1), round(hy1 - hy0, 1)],
+                    })
+
+    if not fluid_polys:
+        return {"window_um": [round(lo_x, 1), round(lo_y, 1), round(hi_x, 1), round(hi_y, 1)], "fluid_present": False}
+
+    clipped = unary_union(fluid_polys).intersection(clip)
+    cb = clipped.bounds if not clipped.is_empty else (0.0, 0.0, 0.0, 0.0)
+    return {
+        "window_um": [round(lo_x, 1), round(lo_y, 1), round(hi_x, 1), round(hi_y, 1)],
+        "fluid_present": not clipped.is_empty,
+        "fluid_area_um2": round(float(clipped.area), 1),
+        "fluid_bbox_um": [round(cb[0], 1), round(cb[1], 1), round(cb[2], 1), round(cb[3], 1)],
+        "holes_in_window": len(hole_summaries),
+        "hole_samples": hole_summaries[:8],
+    }
+
+
 def render_preview_png_b64(
     preview_data: dict[str, Any],
     *,
-    width: int = 840,
-    height: int = 540,
+    width: int = 1200,
+    height: int = 780,
     channel_height_um: float | None = None,
 ) -> str:
     return base64.b64encode(
@@ -447,8 +689,8 @@ def render_preview_png_b64(
 def render_zoom_preview_png_b64(
     preview_data: dict[str, Any],
     *,
-    width: int = 840,
-    height: int = 540,
+    width: int = 1200,
+    height: int = 780,
     channel_height_um: float | None = None,
 ) -> str | None:
     raw = render_zoom_preview_png_bytes(

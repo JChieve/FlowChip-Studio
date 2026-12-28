@@ -424,37 +424,51 @@ function buildLoadingHtml() {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
 <title>FlowChip Studio</title>
 <style>
-  html,body{margin:0;height:100%;background:radial-gradient(circle at 50% 42%,#161c28 0%,#0e1014 68%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none}
-  .box{display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
-  .logo{width:56px;height:56px;border-radius:14px;background:linear-gradient(135deg,#2563eb 0%,#38bdf8 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 12px 32px rgba(37,99,235,.35)}
+  html,body{margin:0;height:100%;background:radial-gradient(ellipse at 50% 38%,#152036 0%,#0e1014 66%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
+  .grid{position:fixed;inset:0;background-image:radial-gradient(rgba(148,163,184,.12) 1px,transparent 1px);background-size:22px 22px;mask-image:radial-gradient(circle at 50% 45%,#000 10%,transparent 70%);pointer-events:none}
+  .box{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
+  .logo-wrap{position:relative;display:flex;align-items:center;justify-content:center}
+  .glow{position:absolute;width:88px;height:88px;border-radius:50%;background:radial-gradient(circle,rgba(56,189,248,.34) 0%,rgba(37,99,235,0) 72%);animation:breathe 2.6s ease-in-out infinite}
+  .logo{position:relative;width:60px;height:60px;border-radius:16px;background:linear-gradient(145deg,#1d4ed8 0%,#2563eb 52%,#38bdf8 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(37,99,235,.42),inset 0 1px 0 rgba(255,255,255,.28)}
+  .flow{stroke-dasharray:10 14;animation:flow 1.6s linear infinite}
   .brand{display:flex;align-items:center;gap:8px}
-  .name{font-size:19px;font-weight:700;letter-spacing:.3px;color:#f8fafc}
-  .ver{font-size:11px;font-weight:600;color:#60a5fa;background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.28);padding:2px 7px;border-radius:999px}
-  .status{display:flex;align-items:center;gap:9px;margin-top:2px;font-size:12.5px;color:#94a3b8}
-  .spin{width:15px;height:15px;border:2px solid rgba(148,163,184,.22);border-top-color:#60a5fa;border-radius:50%;animation:s .8s linear infinite}
+  .name{font-size:20px;font-weight:700;letter-spacing:.25px;color:#f8fafc}
+  .ver{font-size:11px;font-weight:600;color:#7dd3fc;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.28);padding:2px 8px;border-radius:999px}
+  .sub{margin-top:-8px;font-size:12px;color:#7c8aa1;letter-spacing:.2px}
+  .status{display:flex;align-items:center;gap:9px;margin-top:4px;font-size:12px;color:#94a3b8}
+  .spin{width:14px;height:14px;border:2px solid rgba(148,163,184,.2);border-top-color:#38bdf8;border-radius:50%;animation:s .8s linear infinite}
   @keyframes s{to{transform:rotate(360deg)}}
+  @keyframes flow{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
+  @keyframes breathe{0%,100%{transform:scale(.94);opacity:.72}50%{transform:scale(1.08);opacity:1}}
 </style>
 </head>
 <body>
+  <div class="grid"></div>
   <div class="box">
-    <div class="logo">
-      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="4" y="4" width="16" height="16" rx="3" />
-        <path d="M8 12h8" />
-        <path d="M12 8v8" />
-        <circle cx="8" cy="12" r="1.5" fill="#ffffff" stroke="none" />
-        <circle cx="16" cy="12" r="1.5" fill="#ffffff" stroke="none" />
-        <circle cx="12" cy="8" r="1.5" fill="#ffffff" stroke="none" />
-        <circle cx="12" cy="16" r="1.5" fill="#ffffff" stroke="none" />
-      </svg>
+    <div class="logo-wrap">
+      <div class="glow"></div>
+      <div class="logo">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" stroke-opacity="0.45" />
+          <path d="M7.5 12h9" stroke-opacity="0.35" />
+          <path d="M12 7.5v9" stroke-opacity="0.35" />
+          <path d="M7.5 12h9" class="flow" stroke="#e0f2fe" stroke-width="2.2" />
+          <path d="M12 7.5v9" class="flow" stroke="#e0f2fe" stroke-width="2.2" />
+          <circle cx="7.5" cy="12" r="1.6" fill="#ffffff" stroke="none" />
+          <circle cx="16.5" cy="12" r="1.6" fill="#ffffff" stroke="none" />
+          <circle cx="12" cy="7.5" r="1.6" fill="#ffffff" stroke="none" />
+          <circle cx="12" cy="16.5" r="1.6" fill="#ffffff" stroke="none" />
+        </svg>
+      </div>
     </div>
     <div class="brand">
       <span class="name">FlowChip Studio</span>
       <span class="ver">v${escapeHtml(app.getVersion())}</span>
     </div>
+    <div class="sub">AI 微流控芯片 CAD 与层流仿真工作台</div>
     <div class="status">
       <span class="spin"></span>
-      <span>正在初始化微流控 CAD 与 AI 协作引擎…</span>
+      <span>正在初始化微流控几何引擎与多 Agent 协作内核…</span>
     </div>
   </div>
 </body>

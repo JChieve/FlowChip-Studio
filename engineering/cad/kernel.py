@@ -398,10 +398,12 @@ class ChipBuilder:
     def set_fillet(self, radius_um: float | None) -> "ChipBuilder":
         if radius_um is None or radius_um <= 0:
             self.fillet_radius_um = None
+            self._adaptive_fillet_cfg = None
         else:
             if radius_um > 5000:
                 raise ValueError(f"fillet_radius_um must be <= 5000 um, got {radius_um}")
             self.fillet_radius_um = float(radius_um)
+            self._adaptive_fillet_cfg = None
         return self
 
     # --- Multi-layer stackable chip API ---
