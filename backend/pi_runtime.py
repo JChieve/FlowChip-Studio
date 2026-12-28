@@ -341,7 +341,12 @@ class Round:
             dim_pool.record_actual_geometry(self.state, draft, preview_data)
         except Exception:
             LOG.debug("dim_pool geometry snapshot skipped", exc_info=True)
-        issue = pi_review.check_geometry(self.state["spec"], draft["geometry"])
+        issue = pi_review.check_geometry(
+            self.state["spec"],
+            draft["geometry"],
+            preview_data=preview_data,
+            user_request=self.state.get("message", ""),
+        )
         self.candidate = {"proposal": draft, "answer": f"{body}\n\n{summary}。请核对后确认生成 CAD。".strip()[:6000]}
         self.visual_input = (design, summary)
         self.visual_preview = preview_data

@@ -1,11 +1,18 @@
 """Read-only proposal review for the Pi runtime."""
 import hashlib
 import json
-from typing import Literal
+import re
+from typing import Any, Literal
 
 from backend.llm_client import tool
 
 from backend.schema import Design
+
+_EQUAL_LEAD_RE = re.compile(
+    r"(?:进|入)[^\n。；;]{0,16}出[^\n。；;]{0,20}(?:相同|一样|等长|一致|对称)"
+    r"|(?:相同|一样|等长|一致)(?:的)?(?:主干道|引出段|主流道|长度)"
+    r"|主干道(?:长度)?(?:相同|一样|等长|一致)"
+)
 
 
 @tool
@@ -20,7 +27,13 @@ def geometry_hash(design: dict) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def check_geometry(spec: dict, geometry: dict) -> str | None:
+def check_geometry(
+    spec: dict,
+    geometry: dict,
+    *,
+    preview_data: dict[str, Any] | None = None,
+    user_request: str = "",
+) -> str | None:
     for key, field, label in (("channel_height_um", "channel_height", "通道高度"),
                               ("fillet_radius_um", "fillet_radius_um", "圆角半径")):
         expected = spec.get(key)
@@ -28,6 +41,28 @@ def check_geometry(spec: dict, geometry: dict) -> str | None:
         actual = (raw_actual or 0) if field != "fillet_radius_um" else raw_actual
         if expected is not None and expected != actual:
             return f"{label}应为 {expected} μm，草稿为 {actual} μm。"
+
+    if preview_data:
+        ports = preview_data.get("ports") or []
+        inlets = [p for p in ports if "inlet" in str(p.get("name") or "").lower()]
+        outlets = [p for p in ports if "outlet" in str(p.get("name") or "").lower()]
+        if (
+            len(inlets) == 1
+            and len(outlets) == 1
+            and inlets[0].get("lead_length_um")
+            and outlets[0].get("lead_length_um")
+        ):
+            combined_req = f"{user_request}\n{spec.get('chip_summary') or ''}\n{spec.get('topology_notes') or ''}"
+            if _EQUAL_LEAD_RE.search(combined_req):
+                in_len = float(inlets[0]["lead_length_um"])
+                out_len = float(outlets[0]["lead_length_um"])
+                diff = abs(in_len - out_len)
+                if diff > max(50.0, 0.15 * max(in_len, out_len)):
+                    return (
+                        f"用户明确要求进/出口主干道等长，但内核实测入口引出直段为 {in_len:.0f} μm、"
+                        f"出口引出直段为 {out_len:.0f} μm（相差 {diff:.0f} μm）。"
+                        "请用同一参数（如 l_main）从流道主体左右边界对称延伸进/出口直段净长（注意同时计入孔半径 d_port/2）。"
+                    )
     return None
 
 

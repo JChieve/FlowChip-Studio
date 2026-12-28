@@ -190,11 +190,16 @@ class Workspace:
             xs = [pt[0] for s in fluid for pt in (s.get("exterior") or [])]
             ys = [pt[1] for s in fluid for pt in (s.get("exterior") or [])]
             bbox_txt = f"{round(max(xs)-min(xs))}×{round(max(ys)-min(ys))} μm" if xs and ys else "empty"
-            port_names = [str(p.get("name") or "?") for p in ports]
+            port_descs = []
+            for p in ports:
+                desc = str(p.get("name") or "?")
+                if p.get("lead_width_um") and p.get("lead_length_um"):
+                    desc += f"(W{round(p['lead_width_um'])}×L{round(p['lead_length_um'])})"
+                port_descs.append(desc)
             layers = sorted({str(s.get("layer") or "main") for s in shapes})
             return (
                 f"[实测草稿几何: 流体域={len(fluid)}, bbox={bbox_txt}, 孔洞/微柱={holes}, "
-                f"端口={port_names}, 标注={len(annotations)}, 图层={layers}] "
+                f"端口={port_descs}, 标注={len(annotations)}, 图层={layers}] "
             )
         except Exception:
             return ""

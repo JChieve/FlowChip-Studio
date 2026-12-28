@@ -99,38 +99,55 @@ def record_actual_geometry(
         for p in ports[:32]
     ]
 
-    # Compute deterministic inlet/outlet lead symmetry when single inlet + single outlet flank a core body with holes
+    # Compute deterministic inlet/outlet lead symmetry: prefer exact kernel-measured lead_length_um
     lead_symmetry_note = ""
-    inlet_pts = [p["center_um"] for p in port_table if "inlet" in p["name"].lower()]
-    outlet_pts = [p["center_um"] for p in port_table if "outlet" in p["name"].lower()]
-    # Exclude tiny support-pillar holes (span <= 120 um) when larger structural voids (e.g. tree loops) exist
-    all_hole_xs: list[float] = []
-    struct_hole_xs: list[float] = []
-    for sh in shapes:
-        if sh.get("kind", "fluid") != "fluid":
-            continue
-        for ring in sh.get("holes") or []:
-            if not ring:
+    inlet_ports = [p for p in port_table if "inlet" in p["name"].lower()]
+    outlet_ports = [p for p in port_table if "outlet" in p["name"].lower()]
+    if (
+        len(inlet_ports) == 1
+        and len(outlet_ports) == 1
+        and inlet_ports[0].get("lead_length_um")
+        and outlet_ports[0].get("lead_length_um")
+    ):
+        left_lead = float(inlet_ports[0]["lead_length_um"])
+        right_lead = float(outlet_ports[0]["lead_length_um"])
+        diff = abs(left_lead - right_lead)
+        if diff > max(80.0, 0.2 * max(left_lead, right_lead)):
+            lead_symmetry_note = (
+                f"入口引出直段实测 {left_lead:.0f} μm，出口引出直段实测 {right_lead:.0f} μm（相差 {diff:.0f} μm），"
+                "若设计要求进/出口主干道等长或对称请统一引出段净长"
+            )
+    if not lead_symmetry_note:
+        inlet_pts = [p["center_um"] for p in inlet_ports]
+        outlet_pts = [p["center_um"] for p in outlet_ports]
+        # Exclude tiny support-pillar holes (span <= 120 um) when larger structural voids (e.g. tree loops) exist
+        all_hole_xs: list[float] = []
+        struct_hole_xs: list[float] = []
+        for sh in shapes:
+            if sh.get("kind", "fluid") != "fluid":
                 continue
-            rxs = [float(pt[0]) for pt in ring]
-            rys = [float(pt[1]) for pt in ring]
-            all_hole_xs.extend(rxs)
-            if max(max(rxs) - min(rxs), max(rys) - min(rys)) > 120.0:
-                struct_hole_xs.extend(rxs)
-    hole_xs = struct_hole_xs or all_hole_xs
-    if len(inlet_pts) == 1 and len(outlet_pts) == 1 and hole_xs:
-        in_x, in_y = inlet_pts[0]
-        out_x, out_y = outlet_pts[0]
-        if abs(in_y - out_y) <= 50.0 and out_x > in_x:
-            left_lead = round(min(hole_xs) - in_x, 1)
-            right_lead = round(out_x - max(hole_xs), 1)
-            if left_lead > 0 and right_lead > 0:
-                diff = abs(left_lead - right_lead)
-                if diff > max(120.0, 0.25 * max(left_lead, right_lead)):
-                    lead_symmetry_note = (
-                        f"入口引出段约 {left_lead} μm，出口引出段约 {right_lead} μm（相差 {diff:.0f} μm），"
-                        "若设计要求左右对称请统一进出口引出长度"
-                    )
+            for ring in sh.get("holes") or []:
+                if not ring:
+                    continue
+                rxs = [float(pt[0]) for pt in ring]
+                rys = [float(pt[1]) for pt in ring]
+                all_hole_xs.extend(rxs)
+                if max(max(rxs) - min(rxs), max(rys) - min(rys)) > 120.0:
+                    struct_hole_xs.extend(rxs)
+        hole_xs = struct_hole_xs or all_hole_xs
+        if len(inlet_pts) == 1 and len(outlet_pts) == 1 and hole_xs:
+            in_x, in_y = inlet_pts[0]
+            out_x, out_y = outlet_pts[0]
+            if abs(in_y - out_y) <= 50.0 and out_x > in_x:
+                left_lead = round(min(hole_xs) - in_x, 1)
+                right_lead = round(out_x - max(hole_xs), 1)
+                if left_lead > 0 and right_lead > 0:
+                    diff = abs(left_lead - right_lead)
+                    if diff > max(120.0, 0.25 * max(left_lead, right_lead)):
+                        lead_symmetry_note = (
+                            f"入口引出段约 {left_lead} μm，出口引出段约 {right_lead} μm（相差 {diff:.0f} μm），"
+                            "若设计要求左右对称请统一进出口引出长度"
+                        )
 
     geom = draft_design.get("geometry") or {}
     actual_dims: dict[str, Any] = {
@@ -234,6 +251,17 @@ def format_pool_for_prompt(
                 f"- ⚠ 确定性体检告警: 检测到 {slits} 处极薄 PDMS 窄缝壁（<16 μm，典型原因：相邻立柱/通道中心距小于两级半宽之和 + 40 μm），"
                 f"示例坐标={json.dumps(ssamples[:4], ensure_ascii=False)}"
             )
+        ports_info = actual.get("ports") or []
+        if ports_info:
+            port_strs: list[str] = []
+            for p in ports_info[:8]:
+                seg = p.get("name", "?")
+                if p.get("diameter_um"):
+                    seg += f" Ø{p['diameter_um']:g}"
+                if p.get("lead_width_um") and p.get("lead_length_um"):
+                    seg += f"(引出W{p['lead_width_um']:g}×L{p['lead_length_um']:g}μm)"
+                port_strs.append(seg)
+            lines.append(f"- 端口实测(Shapely): {', '.join(port_strs)}")
         if actual.get("lead_symmetry_note"):
             lines.append(f"- ⚠ 左右对称性实测: {actual['lead_symmetry_note']}")
     if script_ref.get("key_params"):

@@ -228,6 +228,27 @@ def validate_script_ast(code: str) -> ast.Module:
     return tree
 
 
+def find_unused_chip_params(code: str) -> list[str]:
+    """Return variable names assigned from `chip.param(...)` that are never read anywhere in the script."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    declared: list[str] = []
+    loaded: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Attribute) and fn.attr == "param":
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                        if tgt.id not in declared:
+                            declared.append(tgt.id)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            loaded.add(node.id)
+    return [name for name in declared if name not in loaded]
+
+
 def execute_cad_script_bundle(
     code: str,
     *,

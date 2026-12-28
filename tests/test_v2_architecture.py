@@ -220,3 +220,25 @@ def build(chip):
     assert (tmp_path / "out" / "geometry.dxf").is_file()
     assert (tmp_path / "out" / "preview.json").is_file()
 
+    # Guard 1: unused chip.param variable must be caught by AST check
+    from engineering.cad.sandbox import find_unused_chip_params
+    bad_code = code.replace("w1 = chip.well(d_in, (-1000 - l_lead - d_in / 2, 0))", "w1 = chip.well(d_in, (-1700, 0))").replace("w2 = chip.well(d_out, (1000 + l_lead + d_out / 2, 0))", "w2 = chip.well(d_out, (1500, 0))")
+    assert find_unused_chip_params(code) == []
+    assert find_unused_chip_params(bad_code) == ["l_lead"]
+
+    # Guard 2: equal-lead check triggers only when requested AND asymmetric
+    from backend import pi_review
+    asym_preview = {"ports": [
+        {"name": "inlet", "lead_length_um": 740.0},
+        {"name": "outlet", "lead_length_um": 299.4},
+    ]}
+    assert pi_review.check_geometry({}, {"channel_height": 15}, preview_data=asym_preview, user_request="画一个普通芯片") is None
+    msg = pi_review.check_geometry({}, {"channel_height": 15}, preview_data=asym_preview, user_request="入口与出口主干道统一设为相同长度")
+    assert msg is not None and "740" in msg and "299" in msg
+    sym_preview = {"ports": [
+        {"name": "inlet", "lead_length_um": 600.0},
+        {"name": "outlet", "lead_length_um": 600.0},
+    ]}
+    assert pi_review.check_geometry({}, {"channel_height": 15}, preview_data=sym_preview, user_request="入口与出口主干道统一设为相同长度") is None
+
+

@@ -479,6 +479,13 @@ def inspect_cad_script(args: dict[str, Any], spec: dict[str, Any]) -> tuple[Desi
     report = lint_design(design)
     if not report.ok:
         raise ValueError(report.to_prompt_feedback())
+    from engineering.cad.sandbox import find_unused_chip_params
+    unused_params = find_unused_chip_params(script_obj.script_code)
+    if unused_params:
+        raise ValueError(
+            f"脚本声明了参数化变量 {', '.join(unused_params)}（chip.param），但在几何代码中从未使用（疑似仍写死了旧常量）；"
+            "请把对应坐标/尺寸改为引用这些变量后再提交。"
+        )
     return design, report.summary
 
 
