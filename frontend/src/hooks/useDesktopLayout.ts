@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DesktopNav } from '../components/desktop/ActivityRail';
 import type { DesktopSettingsTab } from '../components/desktop/SettingsDialog';
 import type { ViewportTab } from '../components/desktop/ViewportPanel';
+
+export type DesktopNav = 'workbench' | 'templates' | 'telemetry';
 
 const THEME_KEY = 'flowchip_desktop_theme';
 const LEGACY_THEME_KEY = 'fc-desktop-theme';
@@ -15,9 +16,9 @@ export function useDesktopLayout() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [activeNav, setActiveNav] = useState<DesktopNav>('workbench');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewportOpen, setViewportOpen] = useState(true);
-  const [viewportPct, setViewportPct] = useState(62);
+  const [viewportPct, setViewportPct] = useState(50);
   const [resizing, setResizing] = useState(false);
   const [viewportTab, setViewportTab] = useState<ViewportTab>('preview');
   const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('2d');

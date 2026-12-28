@@ -615,21 +615,6 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
 
   return (
     <div className="canvas canvas-3d">
-      <div className="canvas-info">
-        <span className="badge mono badge-3d">
-          {versionLabel}
-          {geometryId ? ` · ${geometryId.slice(0, 8)}` : ''}
-        </span>
-        <span className="badge mono badge-3d">
-          H = {hUm} μm{zScale > 1 ? ` (Z ×${zScale})` : ' (1:1)'}
-        </span>
-        <span className="badge mono badge-3d">
-          {design.chip_type}
-          {outlineCount > 1 ? ` · ${outlineCount} 组流道` : ''}
-          {holeCount > 0 ? ` · ${holeCount} 内孔` : ''}
-        </span>
-      </div>
-
       {onSwitchTo2D && (
         <div className="canvas-mode-switch dark">
           <button type="button" onClick={onSwitchTo2D}>

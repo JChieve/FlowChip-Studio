@@ -41,6 +41,7 @@ export interface ViewportPanelProps {
   activeTab: ViewportTab;
   onChangeTab: (tab: ViewportTab) => void;
   canvasViewMode: CanvasViewMode;
+  onChangeCanvasViewMode: (mode: CanvasViewMode) => void;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
   onChangeInspectorTab: (tab: InspectorTab) => void;
@@ -79,6 +80,7 @@ export interface ViewportPanelProps {
 
 export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   canvasViewMode,
+  onChangeCanvasViewMode,
   inspectorOpen,
   inspectorTab,
   onChangeInspectorTab,
@@ -134,10 +136,41 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
     }
   }, [has3DFieldArt, simViewMode, simField3D, sim3DLoading, onLoadSimField3D]);
 
+  const modeItems: Array<{ id: CanvasViewMode; label: string; icon: React.ReactNode; pulse?: boolean }> = [
+    { id: '2d', label: '2D 图纸', icon: <Layers className="h-3 w-3" />, pulse: Boolean(cadBuffer) },
+    { id: '3d', label: '3D 模型', icon: <Box className="h-3 w-3" /> },
+    { id: 'sim', label: '流场仿真', icon: <Waves className="h-3 w-3" />, pulse: Boolean(simBuffer) },
+  ];
+
   return (
     <aside className="flex min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
       {/* Edge-to-Edge Frameless CAD / Simulation Canvas */}
-      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="@container relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* Top-Center Floating Viewport Mode Pill (anchored to preview canvas) */}
+        <div className="absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface)]/88 p-0.5 shadow-[var(--shadow-md)] backdrop-blur-md">
+          {modeItems.map((m) => {
+            const active = canvasViewMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onChangeCanvasViewMode(m.id)}
+                className={`relative flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11.5px] font-medium transition-all ${
+                  active
+                    ? 'border border-[var(--border)] bg-[var(--accent-soft)] text-[var(--accent-text)] shadow-xs'
+                    : 'border border-transparent bg-transparent text-[var(--text-2)] hover:text-[var(--text)]'
+                }`}
+              >
+                {m.icon}
+                <span>{m.label}</span>
+                {m.pulse && (
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
         {(canvasViewMode === '2d' || canvasViewMode === '3d') && (
           <div className="relative h-full w-full">
             {!hasDesign && !cadBuffer ? (
@@ -199,9 +232,9 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
               </ErrorBoundary>
             )}
 
-            {/* Pending Draft Preview Banner */}
+            {/* Pending Draft Preview Banner (below floating mode pill) */}
             {hasPendingConfirmation && !cadBuffer && (
-              <div className="pointer-events-none absolute top-4 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
+              <div className="pointer-events-none absolute top-14 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
                 <span className="font-medium text-[var(--warning)]">候选方案预览 · 尚未生成正式 CAD</span>
                 <span className="hidden text-[11px] text-[var(--text-2)] sm:inline">
@@ -210,11 +243,11 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
               </div>
             )}
 
-            {/* Floating Viewport HUD (bottom-right in 2D to avoid colliding with scalebar/coords at bottom-left) */}
+            {/* Floating Viewport HUD (shown only when canvas container is wide enough to avoid dock collision) */}
             <div
               className={`pointer-events-none absolute bottom-3 ${
                 canvasViewMode === '2d' ? 'right-3' : 'left-3'
-              } hidden max-w-[340px] flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/90 px-2.5 py-1.5 text-[11px] backdrop-blur xl:flex`}
+              } hidden max-w-[340px] flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/90 px-2.5 py-1.5 text-[11px] backdrop-blur @[840px]:flex`}
             >
               <span className="font-medium text-[var(--text)]">
                 {CHIP_TYPE_LABELS[design.chip_type] || design.chip_type}
@@ -253,7 +286,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
         )}
 
         {canvasViewMode === 'sim' && (
-          <div className="relative flex h-full flex-col overflow-hidden">
+          <div className="relative flex h-full flex-col overflow-hidden pt-11">
             <div className="fc-scroll flex h-full flex-col gap-3 p-3.5">
             {!simConverged ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">

@@ -1,36 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
-  Box,
   ChevronDown,
+  Command,
   Copy,
-  Layers,
   LayoutGrid,
   Minus,
   Moon,
   PanelLeft,
   PanelRight,
-  Search,
   Settings,
   SlidersHorizontal,
   Square,
   Sun,
-  Waves,
   X,
 } from 'lucide-react';
 import type { RunStatus } from '../../types';
-import type { DesktopNav } from './ActivityRail';
-import type { CanvasViewMode } from '../../hooks/useDesktopLayout';
+import type { DesktopNav } from '../../hooks/useDesktopLayout';
 
 export interface TitleBarProps {
   projectName: string;
   runStatus?: RunStatus | null;
   activeNav: DesktopNav;
   onSelectNav: (nav: DesktopNav) => void;
-  canvasViewMode: CanvasViewMode;
-  onChangeCanvasViewMode: (mode: CanvasViewMode) => void;
-  cadBuffering?: boolean;
-  simBuffering?: boolean;
   sidebarOpen: boolean;
   viewportOpen: boolean;
   inspectorOpen: boolean;
@@ -64,10 +56,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   runStatus,
   activeNav,
   onSelectNav,
-  canvasViewMode,
-  onChangeCanvasViewMode,
-  cadBuffering = false,
-  simBuffering = false,
   sidebarOpen,
   viewportOpen,
   inspectorOpen,
@@ -94,12 +82,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   const statusMeta = runStatus ? STATUS_BADGE[runStatus] : null;
   const isLiveStatus = runStatus === 'queued' || runStatus === 'parsing' || runStatus === 'engineering';
-
-  const modeItems: Array<{ id: CanvasViewMode; label: string; icon: React.ReactNode; pulse?: boolean }> = [
-    { id: '2d', label: '2D 图纸', icon: <Layers className="h-3 w-3" />, pulse: cadBuffering },
-    { id: '3d', label: '3D 模型', icon: <Box className="h-3 w-3" /> },
-    { id: 'sim', label: '流场仿真', icon: <Waves className="h-3 w-3" />, pulse: simBuffering },
-  ];
 
   return (
     <header
@@ -169,32 +151,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      {/* Center: Global Viewport Mode Switcher (2D | 3D | Simulation) */}
+      {/* Center: Command Palette Pill or Subview Return Pill */}
       <div className="titlebar-no-drag flex shrink-0 items-center">
         {activeNav === 'workbench' ? (
-          <div className="flex items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] p-0.5 shadow-xs">
-            {modeItems.map((m) => {
-              const active = canvasViewMode === m.id && viewportOpen;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => onChangeCanvasViewMode(m.id)}
-                  className={`relative flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[11.5px] font-medium transition-all ${
-                    active
-                      ? 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-xs'
-                      : 'border border-transparent bg-transparent text-[var(--text-2)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {m.icon}
-                  <span>{m.label}</span>
-                  {m.pulse && (
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            className="hidden h-[26px] w-[260px] cursor-pointer items-center justify-between whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[11.5px] text-[var(--text-3)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
+          >
+            <span className="flex items-center gap-1.5">
+              <Command className="h-3 w-3" />
+              <span>搜索项目或执行命令…</span>
+            </span>
+            <kbd className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[10px]">
+              Ctrl K
+            </kbd>
+          </button>
         ) : (
           <div className="flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[11.5px] font-medium text-[var(--text)]">
             <span>{activeNav === 'templates' ? '标准微流控模板库' : '用量与仿真统计'}</span>
@@ -257,15 +229,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
 
         <div className="mx-0.5 h-3.5 w-[1px] bg-[var(--border)]" />
-
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          title="命令面板与项目搜索 (Ctrl+K)"
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
-        >
-          <Search className="h-3.5 w-3.5" />
-        </button>
 
         <button
           type="button"

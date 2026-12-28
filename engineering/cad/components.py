@@ -68,10 +68,12 @@ def bifurcation_tree(
     """
     x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
     lv = max(1, min(8, int(levels)))
+    if float(branch_length) <= 0 or float(leaf_pitch) <= 0:
+        raise ValueError(f"bifurcation_tree requires branch_length > 0 and leaf_pitch > 0, got {branch_length}, {leaf_pitch}")
     n_leaves = 2 ** lv
     is_merge = str(direction or "split").strip().lower() in ("merge", "collect", "collector", "reverse")
 
-    if widths is not None and len(widths) >= 2:
+    if widths is not None and len(widths) >= 1:
         w_seq = [max(1.0, float(w)) for w in widths]
         while len(w_seq) < lv + 1:
             w_seq.append(w_seq[-1])
@@ -80,17 +82,20 @@ def bifurcation_tree(
         w_seq = [max(1.0, float(channel_width))] * (lv + 1)
 
     parts = []
-    # Build canonical left-to-right split tree rooted at x=0, then shift/mirror if merge
+    # Build canonical left-to-right split tree rooted flush at x=0 with zero back-wall stubs
     def _build(x: float, y: float, level_idx: int, span: float) -> list[tuple[float, float]]:
         w = w_seq[level_idx]
         x_mid = x + branch_length * 0.5
-        parts.append(LineString([(x, y), (x_mid, y)]).buffer(w / 2.0, cap_style=3))
         if level_idx == lv:
             x_end = x + branch_length
-            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(w / 2.0, cap_style=2))
+            # Overlap inside parent vertical bar (x - w/2) to exact leaf tip x_end (flat)
+            parts.append(LineString([(x - w / 2.0, y), (x_end, y)]).buffer(w / 2.0, cap_style=2))
             return [(x_end, y)]
         w_child = w_seq[level_idx + 1]
         dy = span / 2.0
+        # Horizontal parent arm stops flush with child bar back-wall (x_mid + w_child/2), zero stub!
+        x_start = x if level_idx == 0 else (x - w / 2.0)
+        parts.append(LineString([(x_start, y), (x_mid + w_child / 2.0, y)]).buffer(w / 2.0, cap_style=2))
         parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(w_child / 2.0, cap_style=3))
         upper = _build(x_mid, y + dy, level_idx + 1, span / 2.0)
         lower = _build(x_mid, y - dy, level_idx + 1, span / 2.0)

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   Check,
   Cpu,
@@ -91,6 +92,7 @@ const FALLBACK_PROVIDERS: ModelProviderInfo[] = [
 
 export interface SettingsDialogProps {
   isOpen: boolean;
+  suppressEscape?: boolean;
   needsApiSetup?: boolean;
   activeTab: DesktopSettingsTab;
   onChangeTab: (tab: DesktopSettingsTab) => void;
@@ -120,6 +122,7 @@ export interface SettingsDialogProps {
 
 export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   isOpen,
+  suppressEscape = false,
   needsApiSetup = false,
   activeTab,
   onChangeTab,
@@ -254,13 +257,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   }, [isOpen, activeTab, provider, baseUrl, apiKey, editingId]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || suppressEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, suppressEscape, onClose]);
 
   if (!isOpen) return null;
 
@@ -520,82 +523,101 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="桌面设置"
+      className="fixed inset-x-0 bottom-0 z-40 flex overflow-hidden bg-[var(--bg)]"
+      style={{ top: 'var(--titlebar-h)' }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="桌面设置"
-        className="flex h-[min(660px,86vh)] w-[min(880px,94vw)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] shadow-[var(--shadow-lg)]"
-      >
-        {/* Left Grouped Sidebar */}
-        <aside className="flex w-[196px] shrink-0 flex-col justify-between border-r border-[var(--border)] bg-[var(--bg-sidebar)] p-3">
-          <div className="flex flex-col gap-4">
-            {navGroups.map((group) => (
-              <div key={group.title} className="flex flex-col gap-1">
-                <div className="px-2 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-3)] uppercase">
-                  {group.title}
-                </div>
-                {group.items.map((item) => {
-                  const active = activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onChangeTab(item.id)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors ${
-                        active
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                          : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        {item.icon}
-                        <span>{item.label}</span>
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        {item.warn && <span className="h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />}
-                        {item.badge !== undefined && (
-                          <span className="mono rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]">
-                            {item.badge}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
+      {/* Left Spacious Grouped Navigation Sidebar (Antigravity / Linear style) */}
+      <aside className="flex w-[240px] shrink-0 flex-col justify-between border-r border-[var(--border)] bg-[var(--bg-sidebar)] p-3.5">
+        <div className="flex flex-col gap-5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-8 w-full cursor-pointer items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[12px] font-medium text-[var(--text-2)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+          >
+            <span className="flex items-center gap-1.5">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>返回工作台</span>
+            </span>
+            <kbd className="mono rounded border border-[var(--border)] bg-[var(--surface-2)] px-1 text-[10px] text-[var(--text-3)]">
+              Esc
+            </kbd>
+          </button>
+
+          {navGroups.map((group) => (
+            <div key={group.title} className="flex flex-col gap-1">
+              <div className="px-2.5 pb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-3)] uppercase">
+                {group.title}
               </div>
-            ))}
-          </div>
+              {group.items.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onChangeTab(item.id)}
+                    className={`relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 px-2.5 py-2 text-left text-[12.5px] font-medium transition-all ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute top-2 bottom-2 left-0 w-[3px] rounded-r bg-[var(--accent)]" />
+                    )}
+                    <span className="flex items-center gap-2.5">
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      {item.warn && <span className="h-1.5 w-1.5 rounded-full bg-[var(--warning)]" />}
+                      {item.badge !== undefined && (
+                        <span className="mono rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-2)]">
+                          {item.badge}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
 
-          <div className="mono border-t border-[var(--border)] pt-2.5 text-[10.5px] text-[var(--text-3)]">
-            FlowChip Studio v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.3.5'}
-          </div>
-        </aside>
+        <div className="mono flex items-center justify-between border-t border-[var(--border)] pt-3 text-[10.5px] text-[var(--text-3)]">
+          <span>FlowChip Studio</span>
+          <span>v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.6.2'}</span>
+        </div>
+      </aside>
 
-        {/* Right Content Area */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-5 py-3">
+      {/* Right Spacious Full-Height Settings Canvas */}
+      <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-7 py-4">
+          <div className="mx-auto flex w-full max-w-[920px] items-center justify-between gap-4">
             <div>
-              <div className="text-[13.5px] font-semibold text-[var(--text)]">
+              <h1 className="m-0 text-[16px] font-semibold tracking-tight text-[var(--text)]">
                 {headerTitle[activeTab].title}
-              </div>
-              <div className="mt-0.5 text-[11.5px] text-[var(--text-3)]">
+              </h1>
+              <p className="mt-0.5 mb-0 text-[12px] text-[var(--text-3)]">
                 {headerTitle[activeTab].desc}
-              </div>
+              </p>
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="关闭设置"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+              title="返回工作台 (Esc)"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
             >
               <X className="h-4 w-4" />
             </button>
-          </header>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col overflow-hidden">
 
           {needsApiSetup && activeTab === 'providers' && (
             <div className="shrink-0 border-b border-[var(--accent)]/30 bg-[var(--accent-soft)] px-5 py-2.5 text-[12px] text-[var(--accent-text)]">
@@ -1114,6 +1136,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {activeTab === 'appearance' && (
             <SettingsAppearanceTab theme={theme} onChangeTheme={onChangeTheme} />
           )}
+          </div>
         </div>
       </div>
     </div>

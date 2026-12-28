@@ -52,6 +52,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
       let boostedMaxTokens: number | undefined;
       let reasoningEffort: string | undefined;
       let disableThinking = false;
+      let triedDisableThinking = false;
       const partialChunks: string[] = [];
       for (;;) {
         if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
@@ -106,7 +107,8 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         const reasoningRunaway = Boolean(r.reasoning_runaway) || (
           Boolean(r.truncated) && !(r.text || "").trim() && !r.calls.length && !r.invalid
         );
-        if (reasoningRunaway && !disableThinking) {
+        if (reasoningRunaway && !triedDisableThinking && attempt < t.limit) {
+          triedDisableThinking = true;
           disableThinking = true;
           reasoningEffort = undefined;
           if (tools.length) force = true;
@@ -117,16 +119,12 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        if (reasoningRunaway) {
-          disableThinking = true;
-          reasoningEffort = undefined;
-          if (tools.length) force = true;
-        } else if (r.truncated && !["review","audit"].includes(role)) {
+        if (!reasoningRunaway && r.truncated && !["review","audit"].includes(role)) {
           const baseMax = Number(r.max_tokens) || 16384;
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }
         const retryNote = reasoningRunaway
-          ? (disableThinking ? "推理耗时过长，已切换直接输出模式继续生成几何" : "推理耗时较长，已自动提速并继续生成")
+          ? "推理耗时过长，已切换直接输出模式继续生成几何"
           : cut ? "输出达到长度上限，已自动提升上限并继续生成" : "正在修正输出";
         await rpc("progress",{...ref,stage:"retry",note:retryNote});
         if (reason==="missing_tool_call") force=true;

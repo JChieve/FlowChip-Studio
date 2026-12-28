@@ -1242,18 +1242,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseLeave}
     >
+      {mode !== 'preview' && (
       <div className="canvas-info">
-        {mode === 'preview' ? (
-          <>
-            <span className="badge mono whitespace-nowrap">
-              {versionLabel}
-              {geometryId ? ` · ${geometryId.slice(0, 8)}` : ''}
-            </span>
-            <span className="badge mono whitespace-nowrap">H = {h} μm</span>
-            <span className="badge mono whitespace-nowrap">{design.chip_type}</span>
-          </>
-        ) : (
-          <>
+        <>
             <span className="badge badge-success">
               <span className="dot"></span>已收敛
             </span>
@@ -1281,8 +1272,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               </div>
             )}
           </>
-        )}
       </div>
+      )}
 
       {(mode === 'preview' || (mode === 'simulation' && simConverged)) && onSwitchTo3D && (
         <div className="canvas-mode-switch canvas-mode-switch-astryx">

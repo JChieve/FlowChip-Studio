@@ -37,12 +37,12 @@ export const ViewportBufferOverlay: React.FC<ViewportBufferOverlayProps> = ({ bu
       aria-live="polite"
       aria-label={buffer.title}
     >
-      <div className="fc-buffer-card flex w-full max-w-[380px] flex-col items-center gap-4 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]/95 px-6 py-6 text-center shadow-[var(--shadow-lg)]">
+      <div className="fc-buffer-card flex w-full max-w-[330px] flex-col items-center gap-3 rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]/95 px-5 py-5 text-center shadow-[var(--shadow-lg)]">
         {/* Animated engineering emblem */}
-        <div className="relative flex h-14 w-14 items-center justify-center">
-          <span className="fc-buffer-ring absolute inset-0 rounded-2xl border border-[var(--accent)]/40" />
-          <div className="relative flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent-text)]">
-            <Icon className="h-5 w-5" />
+        <div className="relative flex h-11 w-11 items-center justify-center">
+          <span className="fc-buffer-ring absolute inset-0 rounded-xl border border-[var(--accent)]/40" />
+          <div className="relative flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <Icon className="h-4 w-4" />
           </div>
         </div>
 

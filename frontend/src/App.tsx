@@ -80,7 +80,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 
 const ACTIVE_PROJECT_KEY = 'fc-desktop-active-project';
 const ACTIVE_RUN_KEY = 'fc-desktop-active-run';
-const THEME_KEY = 'fc-desktop-theme';
 
 const TERMINAL_RUNS = new Set<RunStatus>([
   'completed',
@@ -1416,11 +1415,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (viewportTab === 'sim') {
       setCanvasViewMode('sim');
-    } else if (viewportTab === 'preview' && canvasViewMode === 'sim') {
-      setCanvasViewMode('2d');
+    } else if (viewportTab === 'preview') {
+      setCanvasViewMode((prev) => (prev === 'sim' ? '2d' : prev));
     } else if (viewportTab === 'params' || viewportTab === 'files' || viewportTab === 'versions') {
       setInspectorOpen(true);
       setInspectorTab(viewportTab);
+      setViewportTab('preview');
     }
   }, [viewportTab]);
 
@@ -1431,15 +1431,10 @@ export const App: React.FC = () => {
         projectName={activeProjectName}
         runStatus={liveRun?.status ?? null}
         activeNav={activeNav}
-        onSelectNav={setActiveNav}
-        canvasViewMode={canvasViewMode}
-        onChangeCanvasViewMode={(mode) => {
-          setViewportOpen(true);
-          setCanvasViewMode(mode);
-          setViewportTab(mode === 'sim' ? 'sim' : 'preview');
+        onSelectNav={(nav) => {
+          setSettingsOpen(false);
+          setActiveNav(nav);
         }}
-        cadBuffering={Boolean(viewportBuffers.cad)}
-        simBuffering={Boolean(viewportBuffers.sim)}
         sidebarOpen={sidebarOpen}
         viewportOpen={viewportOpen}
         inspectorOpen={inspectorOpen}
@@ -1452,13 +1447,24 @@ export const App: React.FC = () => {
           apiHealthy === false
         }
         theme={theme}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        onToggleViewport={() => setViewportOpen((v) => !v)}
+        onToggleSidebar={() => {
+          setSettingsOpen(false);
+          setSidebarOpen((v) => !v);
+        }}
+        onToggleViewport={() => {
+          setSettingsOpen(false);
+          setViewportOpen((v) => !v);
+        }}
         onToggleInspector={() => {
+          setSettingsOpen(false);
           setViewportOpen(true);
           setInspectorOpen((v) => !v);
         }}
         onOpenSettings={(tab) => {
+          if (!tab && settingsOpen) {
+            setSettingsOpen(false);
+            return;
+          }
           setSettingsTab(tab ?? (invalidAgentRoles.length > 0 ? 'agents' : 'providers'));
           setSettingsOpen(true);
           void refreshModelsAndCaps();
@@ -1575,12 +1581,20 @@ export const App: React.FC = () => {
                       description="CAD 或 3D 视图渲染发生错误，可点击重试或切换回 2D 视图。"
                       resetKey={`${activeProjectId ?? 'new'}-${viewportTab}`}
                       actionLabel="返回参数面板"
-                      onFallbackAction={() => setViewportTab('params')}
+                      onFallbackAction={() => {
+                        setCanvasViewMode('2d');
+                        setInspectorOpen(true);
+                        setInspectorTab('params');
+                      }}
                     >
                       <ViewportPanel
                         activeTab={viewportTab}
                         onChangeTab={setViewportTab}
                         canvasViewMode={canvasViewMode}
+                        onChangeCanvasViewMode={(mode) => {
+                          setCanvasViewMode(mode);
+                          setViewportTab(mode === 'sim' ? 'sim' : 'preview');
+                        }}
                         inspectorOpen={inspectorOpen}
                         inspectorTab={inspectorTab}
                         onChangeInspectorTab={setInspectorTab}
@@ -1699,6 +1713,7 @@ export const App: React.FC = () => {
       {/* 3. Settings Dialog */}
       <SettingsDialog
         isOpen={settingsOpen}
+        suppressEscape={commandOpen}
         needsApiSetup={Boolean(
           modelConfigsLoaded && !capabilities?.model_configured && modelConfigs.length === 0
         )}
@@ -1767,11 +1782,20 @@ export const App: React.FC = () => {
         agentMode={agentMode}
         supportsMultiAgent={supportsMultiAgent}
         isRunning={isRunActive}
-        onNewProject={startNewDesign}
-        onSelectProject={(p) => void handleSelectProject(p)}
+        onNewProject={() => {
+          setSettingsOpen(false);
+          startNewDesign();
+        }}
+        onSelectProject={(p) => {
+          setSettingsOpen(false);
+          void handleSelectProject(p);
+        }}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectAgentMode={setAgentMode}
-        onNavigate={setActiveNav}
+        onNavigate={(nav) => {
+          setSettingsOpen(false);
+          setActiveNav(nav);
+        }}
         onOpenSettings={(tab) => {
           setSettingsTab(tab);
           setSettingsOpen(true);
