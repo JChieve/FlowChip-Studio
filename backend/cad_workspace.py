@@ -205,6 +205,22 @@ class Workspace:
             return ""
         try:
             self.validate(spec)
+            s = self.summary or {}
+            c_notches = int(s.get("corner_notch_count") or 0)
+            v_notches = int(s.get("v_notch_count") or 0)
+            if c_notches > 0 or v_notches > 0:
+                warns: list[str] = []
+                if c_notches > 0:
+                    warns.append(
+                        f"检测到 {c_notches} 处 90° 外拐角阶梯缺口（示例 {s.get('corner_notches_sample', [])[:3]}），"
+                        "请改用单条 chip.polyline_channel([p1,p2,p3], width=W, rounded=False) 消除缺口"
+                    )
+                if v_notches > 0:
+                    warns.append(
+                        f"检测到 {v_notches} 处斜接锐角 V 形尖刺凹口（示例 {s.get('v_notches_sample', [])[:3]}），"
+                        "请改用正交等宽 polyline_channel 或在斜接节点加 cap='round' 封口"
+                    )
+                return f"基础连通通过，但检测到几何缺口告警（建议先 patch 修复再 finalize）：{'；'.join(warns)} | 摘要: {encode(self.summary)}"
             return f"自动校验通过（可直接 finalize）: {encode(self.summary)}"
         except (ValueError, TypeError, SyntaxError, TimeoutError) as exc:
             hint = agent._format_constraint_hint(exc)[:600]

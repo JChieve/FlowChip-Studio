@@ -881,9 +881,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </div>
         )}
 
-      {/* Bottom Docked Desktop Composer */}
-      <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg)] px-4 py-3">
-        <div className="mx-auto w-full max-w-[760px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] transition-colors focus-within:border-[var(--accent)]">
+      {/* Floating Desktop Command Composer */}
+      <div className="shrink-0 bg-[var(--bg)] px-4 pt-2 pb-3.5">
+        <div className="fc-composer-shell mx-auto w-full max-w-[760px]">
           <textarea
             ref={textareaRef}
             rows={2}
@@ -895,11 +895,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 handleSubmit();
               }
             }}
-            placeholder="输入微流控芯片设计需求或修改指令（Enter 发送，Shift+Enter 换行）…"
-            className="block max-h-[160px] min-h-[52px] w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
+            placeholder="描述微流控芯片拓扑、微米尺寸或仿真目标（Enter 发送，Shift+Enter 换行）…"
+            className="block max-h-[160px] min-h-[54px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           />
 
-          <div className="flex items-end gap-1.5 border-t border-[var(--border)] px-2.5 py-2">
+          <div className="flex items-end justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               {availableAgentModes.length > 0 && (
                 <AgentModePicker
@@ -928,7 +928,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                 value={reasoningDepth}
                 disabled={isRunning}
                 onChange={(e) => onSelectReasoningDepth(e.target.value as ReasoningDepth)}
-                className="h-7 cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-1.5 text-[11px] font-medium text-[var(--text-2)] outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-50"
+                className="h-7 cursor-pointer rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-2 text-[11px] font-medium text-[var(--text-2)] outline-none transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-50"
               >
                 <option value="auto">思考:自动</option>
                 <option value="off">关闭思考</option>
@@ -948,16 +948,16 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
                         : '尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
                     }
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors"
                     style={
                       hasVisionOverride
                         ? {
-                            borderColor: 'var(--success)',
+                            borderColor: 'color-mix(in srgb, var(--success) 45%, transparent)',
                             background: 'var(--success-soft)',
                             color: 'var(--success)',
                           }
                         : {
-                            borderColor: 'var(--border-strong)',
+                            borderColor: 'var(--border)',
                             background: 'var(--surface-2)',
                             color: 'var(--text-2)',
                           }
@@ -989,7 +989,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   onClick={() => void onCancelRun()}
                   aria-label="停止当前任务"
                   title={cancelling ? '正在停止…' : '停止整轮任务'}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-[var(--danger)] text-white transition-opacity hover:opacity-90 disabled:opacity-40"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border-0 bg-[var(--danger)] text-white shadow-xs transition-opacity hover:opacity-90 disabled:opacity-40"
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </button>
@@ -1000,7 +1000,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   onClick={handleSubmit}
                   aria-label="发送"
                   title="发送 (Enter)"
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-[var(--accent)] text-white transition-opacity hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35"
+                  className="fc-brand-cta flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg"
                 >
                   <ArrowUp className="h-4 w-4" />
                 </button>

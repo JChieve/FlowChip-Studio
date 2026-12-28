@@ -129,9 +129,9 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
-      {/* Top IDE Tab Bar */}
-      <div className="flex h-[36px] shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-rail)] px-2">
-        <div className="flex items-center gap-0.5">
+      {/* Top Engineering Viewport Bar */}
+      <div className="flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-2.5">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-0.5">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -139,22 +139,22 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => onChangeTab(tab.id)}
-                className={`relative flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md border-0 px-2.5 text-[12px] font-medium transition-colors ${
+                className={`relative flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-medium transition-all ${
                   active
-                    ? 'bg-[var(--surface)] text-[var(--text)]'
-                    : 'bg-transparent text-[var(--text-3)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-2)]'
+                    ? 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-xs'
+                    : 'border border-transparent bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
                 }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
                 {tab.buffering && (
                   <span
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse"
+                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]"
                     aria-label="处理中"
                   />
                 )}
                 {tab.count !== undefined && (
-                  <span className="mono rounded bg-[var(--surface-2)] px-1 text-[10px] text-[var(--text-2)]">
+                  <span className="mono rounded-full bg-[var(--surface-2)] px-1.5 text-[10px] text-[var(--text-2)]">
                     {tab.count}
                   </span>
                 )}
@@ -163,16 +163,16 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {activeTab === 'preview' && hasDesign && (
-            <div className="flex rounded-md border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px]">
+            <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px] shadow-xs">
               <button
                 type="button"
                 onClick={() => setPreviewMode('2d')}
-                className={`cursor-pointer rounded border-0 px-2 py-0.5 font-medium ${
+                className={`cursor-pointer rounded-md border-0 px-2.5 py-0.5 font-semibold transition-colors ${
                   previewMode === '2d'
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'bg-transparent text-[var(--text-3)]'
+                    : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
                 }`}
               >
                 2D
@@ -180,10 +180,10 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setPreviewMode('3d')}
-                className={`cursor-pointer rounded border-0 px-2 py-0.5 font-medium ${
+                className={`cursor-pointer rounded-md border-0 px-2.5 py-0.5 font-semibold transition-colors ${
                   previewMode === '3d'
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'bg-transparent text-[var(--text-3)]'
+                    : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
                 }`}
               >
                 3D
@@ -194,7 +194,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             type="button"
             disabled={exportingDxf || !hasDesign}
             onClick={onExportCurrentDxf}
-            className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
+            className="fc-btn fc-btn-secondary h-7 rounded-lg px-2.5 text-[11.5px] font-medium"
             title={hasDesign ? '导出当前几何的标准 DXF 图纸' : '生成或加载芯片设计后可导出 DXF'}
           >
             {exportingDxf ? (
@@ -202,7 +202,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             ) : (
               <Download className="h-3 w-3" />
             )}
-            <span>{exportingDxf ? '导出中…' : 'DXF'}</span>
+            <span>{exportingDxf ? '导出中…' : '导出 DXF'}</span>
           </button>
         </div>
       </div>
@@ -212,16 +212,28 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
         {activeTab === 'preview' && (
           <div className="relative h-full w-full">
             {!hasDesign && !cadBuffer ? (
-              <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text-3)]">
-                  <Layers className="h-5 w-5" />
+              <div className="fc-empty-canvas flex h-full flex-col items-center justify-center px-6 text-center">
+                <div className="flex max-w-[340px] flex-col items-center rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)]/85 px-7 py-6 shadow-md backdrop-blur-md">
+                  <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                    <Layers className="h-5 w-5" />
+                  </div>
+                  <div className="text-[14px] font-semibold tracking-tight text-[var(--text)]">
+                    2D / 3D CAD 工程视口就绪
+                  </div>
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--text-2)]">
+                    在左侧对话区输入微流控拓扑与尺寸需求，或点选蓝图示例，实时生成可 5000% 矢量缩放的精确 CAD 图纸。
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+                    {['实时 μm 坐标', '动态比例尺', 'DXF / STEP 导出'].map((tag) => (
+                      <span
+                        key={tag}
+                        className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-[10.5px] text-[var(--text-2)]"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                <div className="text-[13.5px] font-medium text-[var(--text)]">
-                  画布就绪 · 暂无芯片设计
-                </div>
-                <p className="mt-1.5 max-w-[300px] text-[12px] leading-relaxed text-[var(--text-3)]">
-                  在左侧对话区描述微流控结构需求、点击示例卡片，或切换到「参数」与左侧「模板库」开始构建 2D / 3D CAD 几何。
-                </p>
               </div>
             ) : (
               <>
@@ -271,8 +283,12 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
               </div>
             )}
 
-            {/* Floating Viewport HUD */}
-            <div className="pointer-events-none absolute bottom-3 left-3 max-w-[calc(100%-175px)] flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/92 px-2.5 py-1.5 text-[11px] backdrop-blur">
+            {/* Floating Viewport HUD (bottom-right in 2D to avoid colliding with scalebar/coords at bottom-left) */}
+            <div
+              className={`pointer-events-none absolute bottom-3 ${
+                previewMode === '2d' ? 'right-3' : 'left-3'
+              } max-w-[calc(100%-220px)] flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/92 px-2.5 py-1.5 text-[11px] backdrop-blur`}
+            >
               <span className="font-medium text-[var(--text)]">
                 {CHIP_TYPE_LABELS[design.chip_type] || design.chip_type}
               </span>

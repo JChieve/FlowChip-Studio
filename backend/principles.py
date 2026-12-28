@@ -227,6 +227,7 @@ def add_principle(
     tags: list[str] | None = None,
     source: str = "manual",
     dedupe: bool = True,
+    enabled: bool | None = None,
 ) -> dict[str, Any] | None:
     clean_text = (principle or "").strip()[:300]
     if len(clean_text) < 6:
@@ -238,6 +239,7 @@ def add_principle(
         if _is_near_duplicate(existing, clean_text):
             LOG.info("Skipping near-duplicate principle for owner=%s", owner)
             return None
+    is_enabled = int(bool(enabled)) if enabled is not None else int(source in ("manual", "builtin"))
     pid = uid()
     ts = now()
     with db(write=True) as conn:
@@ -245,7 +247,7 @@ def add_principle(
             """INSERT INTO engineering_principles(
                 id, owner, category, tags, principle, source, enabled, hit_count, created_at
             ) VALUES(?,?,?,?,?,?,?,0,?)""",
-            (pid, owner, clean_cat, encode(clean_tags), clean_text, source[:32], int(source in ("manual", "builtin")), ts),
+            (pid, owner, clean_cat, encode(clean_tags), clean_text, source[:32], is_enabled, ts),
         )
         row = conn.execute("SELECT * FROM engineering_principles WHERE id=?", (pid,)).fetchone()
     return _row_to_dict(row)
@@ -365,6 +367,81 @@ def _extract_json(text: str) -> dict[str, Any] | None:
         return None
 
 
+def _invoke_principle_llm(cfg: dict[str, Any], messages: list[LLMMessage], invoke=None):
+    model = llm.create_model(cfg)
+    if hasattr(model, "with_max_tokens"):
+        model = model.with_max_tokens(2048)
+    if hasattr(model, "with_reasoning_effort"):
+        model = model.with_reasoning_effort("low")
+    try:
+        return invoke(model, messages) if invoke else model.invoke(messages)
+    except RuntimeError as exc:
+        if "MODEL_MAX_TOKENS" in str(exc):
+            retry_model = model
+            if hasattr(retry_model, "with_max_tokens"):
+                retry_model = retry_model.with_max_tokens(4096)
+            if hasattr(retry_model, "with_disable_thinking"):
+                retry_model = retry_model.with_disable_thinking(True)
+            return invoke(retry_model, messages) if invoke else retry_model.invoke(messages)
+        raise
+
+
+def review_candidate_principle(
+    *,
+    candidate: str,
+    category: str,
+    existing_block: str,
+    cfg: dict[str, Any],
+    invoke=None,
+) -> dict[str, Any]:
+    """Independent AI Peer-Review Gate for auto-distilled first principles.
+
+    Audits candidate principles for chip-agnostic generality, physical/geometric
+    rigor (rejecting blanket rules with side effects like 'always use cap=flat'),
+    and non-contradiction with existing principles.
+    Returns `{decision: 'approve'|'revise'|'reject'|'skipped', principle, reason}`.
+    """
+    try:
+        sys_prompt = (
+            "你是微流控 CAD 第一性原理审定官。用户未必熟悉底层几何内核细节，因此你必须严格把关自动提炼出的工程原理：\n"
+            "1. 通用性：必须跨芯片通用，拒绝写死特定芯片数字（如“64路”“10×30μm”）；\n"
+            "2. 严谨性：严禁无边界条件的“一刀切”错误建议（例如“一律用 cap='flat'”会在 90°/斜接拐角产生缺口，应区分折角用 polyline_channel、斜接用 cap='round'、仅同轴窄缝用 cap='flat'）；\n"
+            "3. 无冲突：不得与已有原理或“用户明确规格优先”原则冲突；\n"
+            "4. 可执行：20–120字，简洁清晰。\n"
+            "判定：\n"
+            "- approve：完全严谨通用，可直接自动启用；\n"
+            "- revise：核心有价值但边界条件不严谨，请直接给出润色修正后的 principle，修正后自动启用；\n"
+            "- reject：过于局部、错误或与已有原理重复，直接拦截丢弃。\n"
+            '严格只输出一个 JSON 对象：{"decision":"approve"|"revise"|"reject","principle":"修正或保留的原理文本","reason":"简要审定依据(50字内)"}'
+        )
+        user_msg = (
+            f"候选原理（分类：{category}）：\n{candidate}\n\n"
+            f"已有原理库：\n{existing_block}\n\n"
+            "请审定并输出严格 JSON。"
+        )
+        messages = [
+            LLMMessage(role="system", content=sys_prompt),
+            LLMMessage(role="user", content=user_msg),
+        ]
+        reply = _invoke_principle_llm(cfg, messages, invoke)
+        llm.record_usage(reply, "principle_distiller", config=cfg)
+        parsed = _extract_json(reply.text)
+        if not parsed:
+            return {"decision": "skipped", "principle": candidate, "reason": "non_json"}
+        decision = str(parsed.get("decision") or "").strip().lower()
+        if decision not in {"approve", "revise", "reject"}:
+            return {"decision": "skipped", "principle": candidate, "reason": "invalid"}
+        refined = str(parsed.get("principle") or candidate).strip()[:300]
+        return {
+            "decision": decision,
+            "principle": refined or candidate,
+            "reason": str(parsed.get("reason") or "").strip()[:120],
+        }
+    except Exception as exc:
+        LOG.info("Principle AI review skipped (%s); keeping candidate disabled for manual review", type(exc).__name__)
+        return {"decision": "skipped", "principle": candidate, "reason": type(exc).__name__}
+
+
 def distill_principle_sync(
     *,
     owner: str,
@@ -375,7 +452,7 @@ def distill_principle_sync(
     invoke=None,
     model_config: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Synchronously invoke the First-Principles Distiller Agent and persist if novel."""
+    """Synchronously invoke the First-Principles Distiller Agent, AI-review it, and persist if approved."""
     cfg = model_config or llm.active_config.get() or llm.environment_config()
     if not cfg or not owner or not error_detail.strip():
         return None
@@ -391,23 +468,43 @@ def distill_principle_sync(
             f"已有原理库（避免重复）：\n{existing_block}\n\n"
             "请提炼 1 条跨芯片通用的第一性原理（严格输出 JSON）。"
         )
-        model = llm.create_model(cfg)
         messages = [
             LLMMessage(role="system", content=sys_prompt),
             LLMMessage(role="user", content=user_msg),
         ]
-        reply = invoke(model, messages) if invoke else model.invoke(messages)
+        reply = _invoke_principle_llm(cfg, messages, invoke)
         llm.record_usage(reply, "principle_distiller", config=cfg)
         parsed = _extract_json(reply.text)
         if not parsed or parsed.get("skip"):
             return None
+        cand_text = str(parsed.get("principle") or "").strip()
+        cand_cat = str(parsed.get("category") or "几何形态").strip()
+        cand_tags = parsed.get("tags") if isinstance(parsed.get("tags"), list) else []
+        if len(cand_text) < 6:
+            return None
+
+        # Independent AI Peer-Review Gate: auto-enable approved/revised principles; drop rejected ones
+        review = review_candidate_principle(
+            candidate=cand_text,
+            category=cand_cat,
+            existing_block=existing_block,
+            cfg=cfg,
+            invoke=invoke,
+        )
+        decision = review["decision"]
+        if decision == "reject":
+            LOG.info("Auto-distilled principle rejected by AI reviewer: %s", review.get("reason", ""))
+            return None
+        final_text = review["principle"] if decision == "revise" else cand_text
+        auto_enable = decision in ("approve", "revise")
         return add_principle(
             owner,
-            principle=str(parsed.get("principle") or ""),
-            category=str(parsed.get("category") or "几何形态"),
-            tags=parsed.get("tags") if isinstance(parsed.get("tags"), list) else [],
+            principle=final_text,
+            category=cand_cat,
+            tags=cand_tags,
             source=source,
             dedupe=True,
+            enabled=auto_enable,
         )
     except Exception as exc:
         LOG.info("Principle distillation skipped (%s): %s", source, type(exc).__name__)

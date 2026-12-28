@@ -252,12 +252,13 @@ class Capabilities:
             owner = root._run_owner()
             if owner:
                 try:
+                    vis_summary = (getattr(root, "visual_input", None) or ("", ""))[1]
                     team.auxiliary("principle_distiller", principles.distill_principle_sync,
                         parents=[self.sv_id] if source == "comsol_vision" else root.parents,
                         owner=owner, source=source, context_summary=root.state[
                             "spec_steps" if source == "user_correction" else "message"],
-                        error_detail=f["error"], fix_summary=f.get("fix") or root.visual_input[1],
-                        model_config=llm.active_config.get())
+                        error_detail=f["error"], fix_summary=f.get("fix") or vis_summary,
+                        model_config=team.models.get("principle_distiller") or team.models.get("main") or llm.active_config.get())
                 except Exception as exc:
                     LOG.info("Principle distillation skipped (%s): %s", source, type(exc).__name__)
             return

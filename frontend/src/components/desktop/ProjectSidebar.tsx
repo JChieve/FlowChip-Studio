@@ -49,13 +49,13 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
   };
 
   return (
-    <aside className="flex w-[236px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)]">
+    <aside className="flex w-[240px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)]">
       <div className="flex flex-col gap-2 border-b border-[var(--border)] p-2.5">
         <button
           type="button"
           disabled={busy}
           onClick={onNewProject}
-          className="fc-btn fc-btn-primary w-full justify-center"
+          className="fc-brand-cta flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>新建芯片设计</span>
@@ -105,14 +105,17 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
                       onSelectProject(proj);
                     }
                   }}
-                  className={`group relative flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
+                  className={`group relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 outline-none transition-all focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
                     active
-                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                      ? 'bg-[var(--surface-active)] text-[var(--text)] shadow-xs'
                       : 'text-[var(--text-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
                   }`}
                 >
                   {active && (
-                    <span className="absolute top-1.5 bottom-1.5 left-0 w-[2.5px] rounded-r bg-[var(--accent)]" />
+                    <span
+                      className="absolute top-2 bottom-2 left-0 w-[3px] rounded-r bg-[var(--accent)]"
+                      style={{ boxShadow: '0 0 8px var(--accent-glow)' }}
+                    />
                   )}
                   <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-3)]" />
 

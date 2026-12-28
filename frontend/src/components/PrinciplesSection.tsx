@@ -139,7 +139,7 @@ export const PrinciplesSection: React.FC<PrinciplesSectionProps> = ({ onToast })
             </span>
           </div>
           <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-2)]">
-            当图纸复核纠错、仿真云图诊断或您直接纠正图形后，后台原理提炼 Agent 会自动萃取跨芯片通用的第一性原理并沉淀于此，自动提炼的经验默认停用，请审核后启用。后续建模时按相关性选取最多 5 条已启用的原理。您也可手动录入实验室工艺规范。
+            当图纸复核纠错、仿真云图诊断或您直接纠正图形后，后台会自动提炼跨芯片通用的第一性原理，并经 AI 独立审定通用性与物理严谨性；审定通过（或经 AI 补充边界条件后）自动启用，不合格则自动拦截，您仍可随时编辑、停用或手动录入工艺规范。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -213,7 +213,7 @@ export const PrinciplesSection: React.FC<PrinciplesSectionProps> = ({ onToast })
               value={newText}
               onChange={(e) => setNewText(e.target.value)}
               placeholder="例如：本实验室 PDMS 软光刻最小可稳定脱模微柱间隙为 25 μm，阵列设计中柱间净距不得小于该阈值。"
-              className="fc-input w-full resize-none"
+              className="fc-input h-auto min-h-[64px] w-full resize-none py-2 leading-relaxed"
             />
           </label>
           <div className="flex justify-end gap-2">

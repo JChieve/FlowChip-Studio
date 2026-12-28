@@ -57,35 +57,48 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   }, [desktop]);
 
   const statusMeta = runStatus ? STATUS_BADGE[runStatus] : null;
+  const isLiveStatus = runStatus === 'queued' || runStatus === 'parsing' || runStatus === 'engineering';
 
   return (
     <header
-      className="titlebar-drag flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-rail)] px-2.5"
+      className="titlebar-drag flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-rail)] px-3"
       style={{ height: 'var(--titlebar-h)' }}
     >
-      {/* Left: Brand & Project */}
+      {/* Left: Unified Brand Emblem & Project Breadcrumb */}
       <div className="titlebar-no-drag flex min-w-0 items-center gap-2">
-        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
-            <path d="M4.6 6.9c3.5 1.3 4.9 3.4 6.9 4.8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <path d="M4.6 17.1c3.5-1.3 4.9-3.4 6.9-4.8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            <path d="M12.1 12h7.3" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" />
-            <circle cx="11.9" cy="12" r="1.2" fill="currentColor" />
+        <div
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white shadow-sm"
+          style={{ background: 'linear-gradient(135deg, #2563eb 0%, #38bdf8 100%)' }}
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" opacity="0.6" />
+            <path d="M7.5 12h9" />
+            <path d="M12 7.5v9" />
+            <circle cx="7.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="16.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="7.5" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="16.5" r="1.5" fill="currentColor" stroke="none" />
           </svg>
         </div>
-        <span className="text-[12.5px] font-semibold tracking-tight text-[var(--text)]">
+        <span className="shrink-0 whitespace-nowrap text-[12.5px] font-semibold tracking-tight text-[var(--text)]">
           FlowChip Studio
         </span>
-        <span className="text-[var(--text-3)]">/</span>
-        <span className="max-w-[200px] truncate text-[12px] text-[var(--text-2)]">
+        <span className="shrink-0 text-[var(--text-3)]">/</span>
+        <span className="max-w-[220px] truncate text-[12px] font-medium text-[var(--text-2)]">
           {projectName}
         </span>
         {statusMeta && (
           <span
-            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-medium"
             style={{ color: statusMeta.color, background: statusMeta.bg }}
           >
-            {statusMeta.label}
+            {isLiveStatus && (
+              <span
+                className="h-1.5 w-1.5 animate-pulse rounded-full"
+                style={{ background: statusMeta.color }}
+              />
+            )}
+            <span>{statusMeta.label}</span>
           </span>
         )}
       </div>
@@ -94,13 +107,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <button
         type="button"
         onClick={onOpenCommandPalette}
-        className="titlebar-no-drag hidden h-[24px] w-[260px] cursor-pointer items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--text-3)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
+        className="titlebar-no-drag hidden h-[26px] w-[280px] shrink-0 cursor-pointer items-center justify-between whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-[11.5px] text-[var(--text-3)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
       >
         <span className="flex items-center gap-1.5">
           <Command className="h-3 w-3" />
           <span>搜索项目或执行命令…</span>
         </span>
-        <kbd className="mono rounded border border-[var(--border)] bg-[var(--surface-2)] px-1 text-[10px]">
+        <kbd className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[10px]">
           Ctrl K
         </kbd>
       </button>

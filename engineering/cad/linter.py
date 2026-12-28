@@ -148,6 +148,82 @@ def detect_corner_notches(
     return notches
 
 
+def detect_v_notches(
+    polys: list[Polygon],
+    *,
+    max_angle_deg: float = 75.0,
+    min_leg_um: float = 2.0,
+    max_leg_um: float = 120.0,
+) -> list[dict[str, float]]:
+    """Detect acute inward V-notches caused by joining oblique flat-capped channels/tapers at a bend.
+
+    Requires the local `convex -> concave -> convex` indentation signature so intentional convex
+    solid obstacles (e.g. filleted 60-deg wedges, diamonds, chevrons) never false-positive.
+    """
+    v_notches: list[dict[str, float]] = []
+    cos_thresh = math.cos(math.radians(max_angle_deg))
+
+    def _signed_area2(pts: list[tuple[float, float]]) -> float:
+        n = len(pts)
+        return sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+
+    def _turn_cross(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float]) -> float:
+        e1x, e1y = p1[0] - p0[0], p1[1] - p0[1]
+        e2x, e2y = p2[0] - p1[0], p2[1] - p1[1]
+        l1, l2 = math.hypot(e1x, e1y), math.hypot(e2x, e2y)
+        if l1 < 1e-6 or l2 < 1e-6:
+            return 0.0
+        return (e1x * e2y - e1y * e2x) / (l1 * l2)
+
+    def _scan_ring(coords: list[tuple[float, float]], *, is_exterior: bool) -> None:
+        pts = list(coords)
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts = pts[:-1]
+        n = len(pts)
+        if n < 5:
+            return
+        ccw = _signed_area2(pts) > 0
+        # For CCW exterior (or CW hole), an INWARD concave vertex has negative cross product
+        concave_sign = -1.0 if (ccw == is_exterior) else 1.0
+
+        for i in range(n):
+            p_prev2 = pts[(i - 2) % n]
+            p_prev = pts[(i - 1) % n]
+            p_cur = pts[i]
+            p_next = pts[(i + 1) % n]
+            p_next2 = pts[(i + 2) % n]
+            v1x, v1y = p_prev[0] - p_cur[0], p_prev[1] - p_cur[1]
+            v2x, v2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+            l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+            if l1 < min_leg_um or l2 < min_leg_um or min(l1, l2) > max_leg_um:
+                continue
+            cross_cur = _turn_cross(p_prev, p_cur, p_next)
+            if cross_cur * concave_sign <= 0:
+                continue
+            # Require flanking vertices to be convex turns (proves an inward notch, not a solid wedge tip)
+            cross_prev = _turn_cross(p_prev2, p_prev, p_cur)
+            cross_next = _turn_cross(p_cur, p_next, p_next2)
+            if cross_prev * concave_sign >= 0 or cross_next * concave_sign >= 0:
+                continue
+            cos_ang = (v1x * v2x + v1y * v2y) / (l1 * l2)
+            if cos_ang > cos_thresh:
+                ang_deg = math.degrees(math.acos(max(-1.0, min(1.0, cos_ang))))
+                v_notches.append({
+                    "x": round(p_cur[0], 1),
+                    "y": round(p_cur[1], 1),
+                    "angle_deg": round(ang_deg, 1),
+                    "depth_um": round(min(l1, l2), 1),
+                })
+
+    for poly in polys:
+        if poly.is_empty:
+            continue
+        _scan_ring(list(poly.exterior.coords), is_exterior=True)
+        for interior in poly.interiors:
+            _scan_ring(list(interior.coords), is_exterior=False)
+    return v_notches
+
+
 def lint_shapes(
     shapes: list[dict[str, Any]],
     ports: list[dict[str, Any]],
@@ -346,6 +422,18 @@ def lint_shapes(
             )
         )
 
+    v_notches = detect_v_notches(polys)
+    if v_notches:
+        sample_str = ", ".join(f"({n['x']}, {n['y']}, {n['angle_deg']}deg)" for n in v_notches[:4])
+        warnings.append(
+            LintIssue(
+                "warning",
+                "OBLIQUE_V_NOTCH",
+                f"Detected {len(v_notches)} acute V-notch spike(s) at oblique junctions (e.g. {sample_str}). "
+                "Use orthogonal constant-width `chip.polyline_channel` for binary trees, or pass `cap='round'` on oblique `chip.taper`/`chip.channel` joints.",
+            )
+        )
+
     minx = min((p.bounds[0] for p in polys), default=0.0)
     miny = min((p.bounds[1] for p in polys), default=0.0)
     maxx = max((p.bounds[2] for p in polys), default=0.0)
@@ -360,5 +448,7 @@ def lint_shapes(
         "span_um": [round(maxx - minx, 2), round(maxy - miny, 2)],
         "corner_notch_count": len(corner_notches),
         "corner_notches_sample": corner_notches[:6],
+        "v_notch_count": len(v_notches),
+        "v_notches_sample": v_notches[:6],
     }
     return LintReport(ok=len(errors) == 0, errors=errors, warnings=warnings, summary=summary)

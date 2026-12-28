@@ -190,7 +190,12 @@ class Team:
             raise
         status = (result or {}).get("status")
         if role == "principle_distiller":
-            stage, note = "completed", "新经验待审核" if result else "未新增经验"
+            if isinstance(result, dict) and result.get("enabled"):
+                stage, note = "completed", "已自动审定并启用新经验"
+            elif result:
+                stage, note = "completed", "新经验待审核"
+            else:
+                stage, note = "completed", "未新增经验"
         elif role == "main":
             decision = str((result or {}).get("decision") or "")
             if (result or {}).get("skipped"):

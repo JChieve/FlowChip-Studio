@@ -110,6 +110,8 @@ def record_actual_geometry(
         "ports": port_table,
         "corner_notch_count": summary.get("corner_notch_count", 0),
         "corner_notches_sample": summary.get("corner_notches_sample") or [],
+        "v_notch_count": summary.get("v_notch_count", 0),
+        "v_notches_sample": summary.get("v_notches_sample") or [],
         "lint_warnings": [w.to_dict() for w in report.warnings[:8]],
     }
     pool["actual_dims"] = actual_dims
@@ -179,6 +181,13 @@ def format_pool_for_prompt(
             lines.append(
                 f"- ⚠ 确定性体检告警: 检测到 {notches} 处 90° 外拐角方形阶梯缺口（典型原因：两段 cap='flat' 直线拼直角而非 polyline_channel），"
                 f"示例坐标={json.dumps(samples[:4], ensure_ascii=False)}"
+            )
+        v_notches = int(actual.get("v_notch_count") or 0)
+        if v_notches > 0:
+            vsamples = actual.get("v_notches_sample") or []
+            lines.append(
+                f"- ⚠ 确定性体检告警: 检测到 {v_notches} 处斜接锐角 V 形尖刺凹口（典型原因：斜向 taper/channel 用了 cap='flat' 直接拼接水平道），"
+                f"示例坐标={json.dumps(vsamples[:4], ensure_ascii=False)}"
             )
     if script_ref.get("key_params"):
         lines.append(f"- CAD 声明关键参数: {json.dumps(script_ref['key_params'], ensure_ascii=False)}")

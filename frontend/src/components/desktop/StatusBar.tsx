@@ -49,17 +49,18 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
   return (
     <footer
-      className="flex shrink-0 items-center justify-between border-t border-[var(--border)] bg-[var(--bg-rail)] px-3 text-[11px] text-[var(--text-2)]"
+      className="flex shrink-0 items-center justify-between gap-4 overflow-hidden border-t border-[var(--border)] bg-[var(--bg-rail)] px-3 text-[11px] text-[var(--text-2)]"
       style={{ height: 'var(--statusbar-h)' }}
     >
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3 whitespace-nowrap">
         <button
           type="button"
           onClick={() => onOpenSettings('engine')}
-          className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
+          title={apiBaseUrl ? `后端地址：${apiBaseUrl}` : '点击管理本地引擎与连接设置'}
+          className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
         >
           <span
-            className="h-2 w-2 rounded-full"
+            className={`h-2 w-2 rounded-full ${apiHealthy === true ? 'animate-pulse' : ''}`}
             style={{
               background:
                 apiHealthy === true
@@ -70,29 +71,25 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             }}
           />
           <Server className="h-3 w-3 text-[var(--text-3)]" />
-          <span>{apiHealthy ? (localMode ? '本地引擎在线' : '服务已连接') : '引擎未连接'}</span>
-          {apiBaseUrl && <span className="mono text-[var(--text-3)]">{apiBaseUrl}</span>}
+          <span>{apiHealthy ? (localMode ? '本地引擎在线' : '远端引擎已连接') : '引擎未连接'}</span>
         </button>
 
         {capabilities?.agent_modes && capabilities.agent_modes.length > 0 && (
           <button
             type="button"
             onClick={() => onOpenSettings('agents')}
-            className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
+            className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] transition-colors hover:text-[var(--text)]"
           >
             <Users className="h-3 w-3 text-[var(--accent-text)]" />
-            <span>
-              {capabilities.agent_runtime || 'pi'} ·{' '}
-              {agentMode === 'team' ? '团队模式' : '专家模式'}
-            </span>
+            <span>{agentMode === 'team' ? '多专家协作' : '专家模式'}</span>
             {invalidRoleCount > 0 ? (
-              <span className="inline-flex items-center gap-0.5 rounded bg-[var(--warning-soft)] px-1 text-[10px] text-[var(--warning)]">
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--warning-soft)] px-1.5 text-[10px] text-[var(--warning)]">
                 <AlertTriangle className="h-2.5 w-2.5" />
                 <span>{invalidRoleCount} 失效</span>
               </span>
             ) : overrideCount > 0 ? (
-              <span className="rounded bg-[var(--accent-soft)] px-1 text-[10px] text-[var(--accent-text)]">
-                角色覆盖 {overrideCount}
+              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 text-[10px] text-[var(--accent-text)]">
+                {overrideCount} 角色独立配置
               </span>
             ) : null}
           </button>
@@ -102,8 +99,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <Waves className="h-3 w-3" />
           <span>
             {capabilities?.solver_configured
-              ? `COMSOL 就绪 (${capabilities.solver_mode || 'local'})`
-              : 'CAD 模式（无 COMSOL）'}
+              ? `COMSOL 就绪`
+              : '纯 CAD 模式'}
           </span>
         </span>
       </div>
@@ -111,10 +108,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       <button
         type="button"
         onClick={() => onOpenSettings('providers')}
-        className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
+        title={activeModelLabel}
+        className="flex min-w-0 max-w-[300px] cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-[11px] text-[var(--text-2)] hover:text-[var(--text)]"
       >
-        <Cpu className="h-3 w-3 text-[var(--text-3)]" />
-        <span className="mono">{activeModelLabel}</span>
+        <Cpu className="h-3 w-3 shrink-0 text-[var(--text-3)]" />
+        <span className="mono truncate">{activeModelLabel}</span>
       </button>
     </footer>
   );

@@ -424,7 +424,8 @@ function buildLoadingHtml() {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
 <title>FlowChip Studio</title>
 <style>
-  html,body{margin:0;height:100%;background:radial-gradient(ellipse at 50% 38%,#152036 0%,#0e1014 66%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
+  html{margin:0;width:100%;height:100%;background:#0b0e14}
+  body{margin:0;width:100%;height:100%;background:radial-gradient(ellipse 68% 58% at 50% 42%,#16233b 0%,#0b0e14 72%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
   .grid{position:fixed;inset:0;background-image:radial-gradient(rgba(148,163,184,.12) 1px,transparent 1px);background-size:22px 22px;mask-image:radial-gradient(circle at 50% 45%,#000 10%,transparent 70%);pointer-events:none}
   .box{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
   .logo-wrap{position:relative;display:flex;align-items:center;justify-content:center}
