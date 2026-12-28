@@ -595,6 +595,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
+    ctrl.target.set(0, 0, 0);
     cam.position.set(5.4, 4.4, 5.8);
     ctrl.update();
   };
@@ -603,6 +604,7 @@ export const ChipCanvas3D: React.FC<ChipCanvas3DProps> = ({
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
+    ctrl.target.set(0, 0, 0);
     cam.position.set(0, 8.6, 0.01);
     ctrl.update();
   };

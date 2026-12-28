@@ -937,6 +937,8 @@ ipcMain.handle('fc:choose-data-dir', async (event) => {
     const restarted = await ensureLocalBackend();
     return { ok: restarted, canceled: false, path: nextDir, restarted };
   } catch (err) {
+    // Ensure backend is brought back up on oldDir if migration copy failed after stopping it
+    void ensureLocalBackend().catch(() => {});
     return {
       ok: false,
       canceled: false,

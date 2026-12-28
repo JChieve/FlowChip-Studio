@@ -1180,3 +1180,84 @@ test('classifyModel does not misclassify gemini or minimax as fast mini models',
   assert.equal(dsPro.isStrong, true);
   assert.equal(dsPro.isExpensive, false);
 });
+
+test('deriveViewportBuffers marks CAD as active (rework) and downstream steps pending after vision rejects draft', () => {
+  const buffers = deriveViewportBuffers({
+    actionBusy: false,
+    liveRun: {
+      id: 'r-rework',
+      project_id: 'p1',
+      thread_id: 't1',
+      status: 'parsing',
+      answer: null,
+      error: null,
+      version_id: null,
+      parent_version_id: null,
+      pending: null,
+      job_id: null,
+      last_event_id: 10,
+      created_at: '2026-12-26T05:00:00Z',
+    },
+    liveBoard: {
+      mode: 'subagents',
+      tasks: [
+        { id: 't1', run_id: 'r-rework', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:00:00Z', finished_at: '2026-12-26T05:00:05Z' },
+        { id: 't2', run_id: 'r-rework', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:00:05Z', finished_at: '2026-12-26T05:01:00Z' },
+        { id: 't3', run_id: 'r-rework', role: 'cad_vision', state: 'rework', attempt: 1, skills: [], created_at: '2026-12-26T05:01:00Z', finished_at: '2026-12-26T05:01:10Z' },
+        { id: 't4', run_id: 'r-rework', role: 'cad', state: 'running', attempt: 1, skills: [], created_at: '2026-12-26T05:01:10Z', finished_at: null },
+      ],
+      messages: [],
+    },
+    liveJob: null,
+    liveTools: [],
+    hasSimulationRequested: false,
+  });
+  assert.ok(buffers.cad);
+  const cadStep = buffers.cad.steps.find((s) => s.id === 'cad');
+  const visionStep = buffers.cad.steps.find((s) => s.id === 'vision');
+  const reviewStep = buffers.cad.steps.find((s) => s.id === 'review');
+  assert.equal(cadStep?.status, 'active');
+  assert.ok(cadStep?.label.includes('返工重绘'));
+  assert.equal(visionStep?.status, 'pending');
+  assert.equal(reviewStep?.status, 'pending');
+
+  // Round 2 vision re-check after Round 1 vision exited with 'rework' and Round 1 sim completed
+  const buffers2 = deriveViewportBuffers({
+    actionBusy: false,
+    liveRun: {
+      id: 'r-rework',
+      project_id: 'p1',
+      thread_id: 't1',
+      status: 'parsing',
+      answer: null,
+      error: null,
+      version_id: null,
+      parent_version_id: null,
+      pending: null,
+      job_id: null,
+      last_event_id: 12,
+      created_at: '2026-12-26T05:00:00Z',
+    },
+    liveBoard: {
+      mode: 'subagents',
+      tasks: [
+        { id: 't1', run_id: 'r-rework', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:00:00Z', finished_at: '2026-12-26T05:00:05Z' },
+        { id: 't2', run_id: 'r-rework', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:00:05Z', finished_at: '2026-12-26T05:01:00Z' },
+        { id: 't3', run_id: 'r-rework', role: 'cad_vision', state: 'rework', attempt: 1, skills: [], created_at: '2026-12-26T05:01:00Z', finished_at: '2026-12-26T05:01:10Z' },
+        { id: 't3s', run_id: 'r-rework', role: 'simulation', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:01:05Z', finished_at: '2026-12-26T05:01:08Z' },
+        { id: 't4', run_id: 'r-rework', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: '2026-12-26T05:01:10Z', finished_at: '2026-12-26T05:02:00Z' },
+        { id: 't5', run_id: 'r-rework', role: 'cad_vision', state: 'running', attempt: 1, skills: [], created_at: '2026-12-26T05:02:00Z', finished_at: null },
+      ],
+      messages: [],
+    },
+    liveJob: null,
+    liveTools: [],
+    hasSimulationRequested: true,
+  });
+  assert.ok(buffers2.cad);
+  const v2 = buffers2.cad.steps.find((s) => s.id === 'vision');
+  const sim2 = buffers2.cad.steps.find((s) => s.id === 'sim_config');
+  assert.equal(v2?.status, 'active');
+  assert.ok(v2?.label.includes('复检'));
+  assert.equal(sim2?.status, 'pending');
+});

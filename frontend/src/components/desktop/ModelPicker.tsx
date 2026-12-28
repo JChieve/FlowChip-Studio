@@ -116,7 +116,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
         className="agent-mode-trigger"
       >
         <Cpu className="icon" aria-hidden="true" />
-        <span className="mono max-w-[160px] truncate">{activeLabel}</span>
+        <span className="mono max-w-[125px] truncate">{activeLabel}</span>
         <ChevronDown className="agent-mode-caret" aria-hidden="true" />
       </button>
 

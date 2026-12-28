@@ -951,10 +951,12 @@ class NativeChatModel:
                     req["tool_choice"] = {"type": "tool", "name": self._tool_choice}
 
         endpoint_key = (str(base_url_override or self.base_url or ""), str(self.model or ""))
+        tool_choice_allows_thinking = self._tool_choice in {None, "auto", "none"}
         if self.disable_thinking and not _is_reasoning_effort_unsupported(endpoint_key):
             req["thinking"] = {"type": "disabled"}
         elif (
-            self.reasoning_effort in {"low", "medium", "high"}
+            tool_choice_allows_thinking
+            and self.reasoning_effort in {"low", "medium", "high"}
             and self.max_tokens >= 3072
             and not _is_reasoning_effort_unsupported(endpoint_key)
         ):
@@ -969,7 +971,9 @@ class NativeChatModel:
             if self.client is None and self._client is None and hasattr(client.messages, "stream"):
                 max_stream_attempts = 1 + max(0, int(self.max_retries))
                 resp = None
-                for s_attempt in range(max_stream_attempts):
+                stripped_thinking = False
+                s_attempt = 0
+                while s_attempt < max_stream_attempts:
                     try:
                         with client.messages.stream(**req) as stream:
                             for text_chunk in stream.text_stream:
@@ -981,17 +985,13 @@ class NativeChatModel:
                         status = getattr(stream_exc, "status_code", None)
                         if status is None and getattr(stream_exc, "response", None) is not None:
                             status = getattr(stream_exc.response, "status_code", None)
-                        if status in {400, 422} and "thinking" in req:
+                        if status in {400, 422} and "thinking" in req and not stripped_thinking:
+                            stripped_thinking = True
                             _mark_reasoning_effort_unsupported(endpoint_key)
                             req.pop("thinking", None)
                             if self.temperature is not None:
                                 req["temperature"] = self.temperature
-                            with client.messages.stream(**req) as stream:
-                                for text_chunk in stream.text_stream:
-                                    if text_chunk and on_text_delta is not None:
-                                        on_text_delta(text_chunk)
-                                resp = stream.get_final_message()
-                            break
+                            continue
                         if s_attempt + 1 < max_stream_attempts and _is_transient_stream_error(stream_exc):
                             wait_s = 1.5 * (s_attempt + 1)
                             LOG.warning(
@@ -1003,6 +1003,7 @@ class NativeChatModel:
                                 str(stream_exc)[:180],
                             )
                             time.sleep(wait_s)
+                            s_attempt += 1
                             continue
                         if status not in {400, 422}:
                             raise

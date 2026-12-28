@@ -435,7 +435,9 @@ export async function startBackgroundSmartAssign(params: {
       }
       const lat = typeof res.latency_ms === 'number' ? res.latency_ms : 5000;
       if (lat <= fastEnoughMs) {
-        if (!best || (preferQualityOrder ? idx < best.rank : lat < (best.result.latency_ms ?? 99999))) {
+        const bestLat = best ? (best.result.latency_ms ?? 99999) : 99999;
+        const bestWasSlow = best !== null && bestLat > fastEnoughMs;
+        if (!best || bestWasSlow || (preferQualityOrder ? idx < best.rank : lat < bestLat)) {
           best = { candidate: c, result: res, rank: idx };
         }
         break;

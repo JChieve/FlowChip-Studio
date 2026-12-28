@@ -291,7 +291,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [mode, simConverged]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     // Do not hijack clicks on floating toolbar buttons, mode switcher, or badges

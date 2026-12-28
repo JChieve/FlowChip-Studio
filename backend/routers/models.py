@@ -52,7 +52,7 @@ _TINY_VISION_PROBE_PNG_B64 = (
 _NON_CHAT_MODEL_RE = re.compile(
     r"(?:^|[-_/.])("
     r"t2v|i2v|s2v|v2v|t2i|i2i|tts\d*|asr|stt|whisper|speech|voice|audio|realtime|"
-    r"embedding|embed|rerank|moderation|hailuo|seedance|seedream|wan\d|sora|kling|vidu|"
+    r"embedding|embed|rerank(?:er)?|moderation|hailuo|seedance|seedream|wan\d|sora|kling|vidu|"
     r"cogvideo|happyhorse|dall-?e|midjourney|flux|sdxl|stable-diffusion|imagen|veo|lyria|chirp"
     r")(?:[-_/.0-9]|$)",
     re.IGNORECASE,

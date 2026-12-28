@@ -65,6 +65,21 @@ function getActiveRoleHint(
   return { role: null, detail: null };
 }
 
+function countRoleTasks(liveBoard: AgentBoard | null, roles: string[]): number {
+  if (!liveBoard) return 0;
+  return liveBoard.tasks.filter((t) => roles.includes(t.role)).length;
+}
+
+function latestRoleState(liveBoard: AgentBoard | null, roles: string[]): string | null {
+  if (!liveBoard) return null;
+  for (let i = liveBoard.tasks.length - 1; i >= 0; i--) {
+    if (roles.includes(liveBoard.tasks[i].role)) {
+      return liveBoard.tasks[i].state;
+    }
+  }
+  return null;
+}
+
 function hasCompletedRole(liveBoard: AgentBoard | null, roles: string[]): boolean {
   if (!liveBoard) return false;
   return liveBoard.tasks.some((t) => roles.includes(t.role) && t.state === 'completed');
@@ -129,17 +144,25 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
   if (isRunPlanning) {
     const activeBoard = isTerminalRun ? null : liveBoard;
     const mainDone = hasCompletedRole(activeBoard, ['main']);
-    const cadDone = hasCompletedRole(activeBoard, ['cad']);
+    const cadLatest = latestRoleState(activeBoard, ['cad']);
+    const cadDone = cadLatest === 'completed';
     const cadRunning = hasRunningRole(activeBoard, ['cad']) || activeRole === 'cad';
-    const visionDone = hasCompletedRole(activeBoard, ['cad_vision']);
+    const visionLatest = latestRoleState(activeBoard, ['cad_vision']);
+    const visionDone = visionLatest === 'completed';
     const visionRunning = hasRunningRole(activeBoard, ['cad_vision']) || activeRole === 'cad_vision';
-    const simConfigDone = hasCompletedRole(activeBoard, ['simulation']);
+    const simConfigLatest = latestRoleState(activeBoard, ['simulation']);
+    const simConfigDone = simConfigLatest === 'completed';
     const simConfigRunning = hasRunningRole(activeBoard, ['simulation']) || activeRole === 'simulation';
-    const reviewDone = hasCompletedRole(activeBoard, ['review', 'audit']);
+    const reviewLatest = latestRoleState(activeBoard, ['review', 'audit']);
+    const reviewDone = reviewLatest === 'completed';
     const reviewRunning =
       hasRunningRole(activeBoard, ['review', 'audit']) ||
       activeRole === 'review' ||
       activeRole === 'audit';
+
+    const isCadRework = cadRunning && countRoleTasks(activeBoard, ['cad']) >= 2;
+    const isVisionRework = visionRunning && countRoleTasks(activeBoard, ['cad_vision']) >= 2;
+    const isReviewRework = reviewRunning && countRoleTasks(activeBoard, ['review', 'audit']) >= 2;
 
     const steps: BufferStep[] = [
       {
@@ -149,33 +172,43 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
       },
       {
         id: 'cad',
-        label: 'CAD 几何建模',
-        status: cadDone ? 'done' : cadRunning || mainDone ? 'active' : 'pending',
+        label: isCadRework ? 'CAD 几何建模（返工重绘）' : 'CAD 几何建模',
+        status: cadRunning ? 'active' : cadDone ? 'done' : mainDone && cadLatest !== 'failed' ? 'active' : 'pending',
       },
       {
         id: 'vision',
-        label: '图纸复核',
-        status: visionDone || simConfigRunning || simConfigDone || reviewRunning || reviewDone
-          ? 'done'
+        label: isVisionRework ? '图纸复核（复检）' : '图纸复核',
+        status: cadRunning
+          ? 'pending'
           : visionRunning
             ? 'active'
-            : 'pending',
+            : visionDone || simConfigRunning || simConfigDone || reviewRunning || reviewDone
+              ? 'done'
+              : 'pending',
       },
       ...(hasSimulationRequested || simConfigRunning || simConfigDone
         ? [{
             id: 'sim_config',
             label: 'COMSOL 仿真配置',
-            status: (simConfigDone || reviewRunning || reviewDone
-              ? 'done'
+            status: (cadRunning || visionRunning
+              ? 'pending'
               : simConfigRunning
                 ? 'active'
-                : 'pending') as BufferStep['status'],
+                : simConfigDone || reviewRunning || reviewDone
+                  ? 'done'
+                  : 'pending') as BufferStep['status'],
           }]
         : []),
       {
         id: 'review',
-        label: '工程审查',
-        status: reviewDone ? 'done' : reviewRunning ? 'active' : 'pending',
+        label: isReviewRework ? '工程审查（复审）' : '工程审查',
+        status: cadRunning || visionRunning || simConfigRunning
+          ? 'pending'
+          : reviewRunning
+            ? 'active'
+            : reviewDone
+              ? 'done'
+              : 'pending',
       },
     ];
 
@@ -207,13 +240,15 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
 
   if (isRunPlanning) {
     const activeBoard = isTerminalRun ? null : liveBoard;
-    const cadDone = hasCompletedRole(activeBoard, ['cad']);
-    const simDone = hasCompletedRole(activeBoard, ['simulation']);
-    const simRunning = hasRunningRole(activeBoard, ['simulation']) || activeRole === 'simulation';
+    const cadRunning = hasRunningRole(activeBoard, ['cad']) || activeRole === 'cad';
+    const cadDone = !cadRunning && latestRoleState(activeBoard, ['cad']) === 'completed';
+    const simDone = !cadRunning && latestRoleState(activeBoard, ['simulation']) === 'completed';
+    const simRunning = !cadRunning && (hasRunningRole(activeBoard, ['simulation']) || activeRole === 'simulation');
     const reviewRunning =
-      hasRunningRole(activeBoard, ['review', 'audit']) ||
-      activeRole === 'review' ||
-      activeRole === 'audit';
+      !cadRunning &&
+      (hasRunningRole(activeBoard, ['review', 'audit']) ||
+        activeRole === 'review' ||
+        activeRole === 'audit');
 
     sim = {
       kind: 'sim',

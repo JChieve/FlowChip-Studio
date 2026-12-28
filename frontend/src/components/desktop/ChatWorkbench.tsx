@@ -764,20 +764,58 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     </div>
                   )}
 
-                  {/* Error Banner */}
-                  {liveRun.error && !isCancelled && (
-                    <div className="flex items-start gap-2 rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--text)]">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
-                      <div>
-                        <div className="font-semibold">运行异常：{liveRun.error}</div>
-                        <div className="mt-0.5 text-[11.5px] text-[var(--text-2)]">
-                          {liveRun.error === 'SOLVER_NOT_CONFIGURED'
-                            ? '当前未检测到 COMSOL 求解器，暂不展示仿真数值；CAD 文件已生成，可在右侧「文件」标签页下载。'
-                            : '请检查参数约束或查看下方诊断说明。'}
+                  {/* Error / Pause Banner */}
+                  {liveRun.error && !isCancelled && (() => {
+                    const code = liveRun.error;
+                    const canResume = Boolean(liveRun.can_resume_cad);
+                    const isPauseTone = code === 'AGENT_BUDGET' && canResume;
+                    let title = `运行异常（${code}）`;
+                    let detail = '请查看上方说明详情，或调整需求后重试。';
+                    if (code === 'AGENT_BUDGET') {
+                      title = '已达本轮步数保护上限（已自动暂停）';
+                      detail = canResume
+                        ? '当前 CAD 草稿已保存，点击上方「继续草稿」即可接着完成出图（并非 API 欠费）。'
+                        : '已触发单轮步数保护（默认 30 步，并非 API 欠费），可分步提交或调低思考深度后重试。';
+                    } else if (code === 'MODEL_MAX_TOKENS') {
+                      title = '模型单次输出达到长度上限';
+                      detail = '建议将左下角「思考深度」调低为「低思考 / 关闭思考」，或在「设置 → 模型连接」调大最大输出量后重试。';
+                    } else if (code === 'MODEL_TIMEOUT') {
+                      title = '模型接口响应超时';
+                      detail = '上游模型响应过慢或网络波动，请稍后重试，或切换响应更快的模型。';
+                    } else if (code === 'MODEL_RATE_LIMITED') {
+                      title = '模型接口限流或套餐额度受限';
+                      detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型连接」切换其他可用接口。';
+                    } else if (code === 'MODEL_AUTH_FAILED') {
+                      title = '模型接口鉴权失败或无权限';
+                      detail = '请检查「设置 → 模型连接」中的 API Key，以及当前 Key 是否已开通所选模型权限。';
+                    } else if (code === 'MODEL_NOT_CONFIGURED') {
+                      title = '尚未配置可用模型连接';
+                      detail = '请先在「设置 → 模型连接」添加并测试至少一个可用接口。';
+                    } else if (code === 'MODEL_CONNECTION_ERROR' || code === 'MODEL_UPSTREAM_ERROR' || code === 'MODEL_REQUEST_FAILED') {
+                      title = '模型服务通信异常';
+                      detail = '上游接口返回临时错误或流式连接中断，可直接重试或切换备用接口。';
+                    } else if (code === 'SOLVER_NOT_CONFIGURED') {
+                      title = '未检测到 COMSOL 求解器';
+                      detail = '暂不展示仿真数值；CAD 文件已生成，可在右侧「文件」标签页下载。';
+                    } else if (code === 'SOLVER_TIMEOUT' || code === 'CAD_TIMEOUT') {
+                      title = '本地几何或仿真计算超时';
+                      detail = '结构较复杂导致本地计算超时，可适当简化规模或降低网格密度后重试。';
+                    }
+                    const borderColor = isPauseTone ? 'var(--warning)' : 'var(--danger)';
+                    const bgColor = isPauseTone ? 'var(--warning-soft)' : 'var(--danger-soft)';
+                    return (
+                      <div
+                        className="flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] text-[var(--text)]"
+                        style={{ borderColor, background: bgColor }}
+                      >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: borderColor }} />
+                        <div>
+                          <div className="font-semibold">{title}</div>
+                          <div className="mt-0.5 text-[11.5px] text-[var(--text-2)]">{detail}</div>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Simulation Metrics Strip */}
                   {simConverged && liveMetrics && (
@@ -906,87 +944,89 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             className="block max-h-[160px] min-h-[52px] w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           />
 
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] px-2.5 py-2">
-            {availableAgentModes.length > 0 && (
-              <AgentModePicker
-                availableModes={availableAgentModes}
-                value={agentMode}
-                onChange={onSelectAgentMode}
+          <div className="flex items-end gap-1.5 border-t border-[var(--border)] px-2.5 py-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+              {availableAgentModes.length > 0 && (
+                <AgentModePicker
+                  availableModes={availableAgentModes}
+                  value={agentMode}
+                  onChange={onSelectAgentMode}
+                  disabled={isRunning}
+                  agentModels={agentModels}
+                  invalidRoles={invalidAgentRoles}
+                  onOpenRoleSettings={onOpenRoleSettings}
+                  placement="up"
+                />
+              )}
+
+              <ModelPicker
+                modelConfigs={modelConfigs}
+                value={selectedModelConfigId}
+                onChange={onSelectModelConfig}
                 disabled={isRunning}
-                agentModels={agentModels}
-                invalidRoles={invalidAgentRoles}
-                onOpenRoleSettings={onOpenRoleSettings}
-                placement="up"
+                onOpenModelSettings={onOpenModelSettings}
               />
-            )}
 
-            <ModelPicker
-              modelConfigs={modelConfigs}
-              value={selectedModelConfigId}
-              onChange={onSelectModelConfig}
-              disabled={isRunning}
-              onOpenModelSettings={onOpenModelSettings}
-            />
+              <select
+                aria-label="思考深度"
+                title="调节模型推理链深度：先画整体草图建议用「关闭思考」或「低思考」省额度，复杂细节精修时再切「中/高思考」"
+                value={reasoningDepth}
+                disabled={isRunning}
+                onChange={(e) => onSelectReasoningDepth(e.target.value as ReasoningDepth)}
+                className="h-7 cursor-pointer rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-1.5 text-[11px] font-medium text-[var(--text-2)] outline-none transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)] disabled:opacity-50"
+              >
+                <option value="auto">思考:自动</option>
+                <option value="off">关闭思考</option>
+                <option value="low">低思考</option>
+                <option value="medium">中思考</option>
+                <option value="high">高思考</option>
+              </select>
 
-            <select
-              aria-label="思考深度"
-              title="调节模型推理链深度：先画整体草图建议用「关闭思考」或「低思考」省额度，复杂细节精修时再切「中/高思考」"
-              value={reasoningDepth}
-              disabled={isRunning}
-              onChange={(e) => onSelectReasoningDepth(e.target.value as ReasoningDepth)}
-              className="fc-select h-7 rounded-md border border-[var(--border-strong)] bg-[var(--surface-2)] px-2 py-0 text-[11px] font-medium text-[var(--text-2)]"
-            >
-              <option value="auto">思考：自动</option>
-              <option value="off">关闭思考（省额度）</option>
-              <option value="low">低思考（快速）</option>
-              <option value="medium">中思考（均衡）</option>
-              <option value="high">高思考（精修）</option>
-            </select>
+              {supportsMultiAgent && (() => {
+                const hasVisionOverride = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
+                return (
+                  <button
+                    type="button"
+                    onClick={onOpenRoleSettings}
+                    title={
+                      hasVisionOverride
+                        ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
+                        : '尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
+                    }
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
+                    style={
+                      hasVisionOverride
+                        ? {
+                            borderColor: 'var(--success)',
+                            background: 'var(--success-soft)',
+                            color: 'var(--success)',
+                          }
+                        : {
+                            borderColor: 'var(--border-strong)',
+                            background: 'var(--surface-2)',
+                            color: 'var(--text-2)',
+                          }
+                    }
+                  >
+                    <Eye className="h-3 w-3 shrink-0" />
+                    <span>{hasVisionOverride ? '复核就绪' : '图形复核'}</span>
+                  </button>
+                );
+              })()}
 
-            {supportsMultiAgent && (() => {
-              const hasVisionOverride = Boolean(agentModels.cad_vision || agentModels.comsol_vision);
-              return (
+              {capabilitiesError && (
                 <button
                   type="button"
-                  onClick={onOpenRoleSettings}
-                  title={
-                    hasVisionOverride
-                      ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
-                      : '尚未配置图形复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
-                  }
-                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors"
-                  style={
-                    hasVisionOverride
-                      ? {
-                          borderColor: 'var(--success)',
-                          background: 'var(--success-soft)',
-                          color: 'var(--success)',
-                        }
-                      : {
-                          borderColor: 'var(--border-strong)',
-                          background: 'var(--surface-2)',
-                          color: 'var(--text-2)',
-                        }
-                  }
+                  onClick={onRetryCapabilities}
+                  className="agent-cap-retry"
+                  title={capabilitiesError}
                 >
-                  <Eye className="h-3 w-3 shrink-0" />
-                  <span>{hasVisionOverride ? '图形复核就绪' : '配置图形复核'}</span>
+                  <span>能力重试</span>
                 </button>
-              );
-            })()}
+              )}
+            </div>
 
-            {capabilitiesError && (
-              <button
-                type="button"
-                onClick={onRetryCapabilities}
-                className="agent-cap-retry"
-                title={capabilitiesError}
-              >
-                <span>能力重试</span>
-              </button>
-            )}
-
-            <div className="ml-auto flex items-center">
+            <div className="flex shrink-0 items-center">
               {isRunning ? (
                 <button
                   type="button"

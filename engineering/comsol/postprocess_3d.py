@@ -61,6 +61,7 @@ def chain_line_segments(
     default_z: float,
     max_lines: int = 40,
     max_points_per_line: int = 120,
+    use_default_z: bool = False,
 ) -> list[list[list[float]]]:
     """Chain unordered 2-node line segments into ordered 3D streamlines [[x, y, z, vel], ...]."""
     if not coords or not segments:
@@ -116,7 +117,7 @@ def chain_line_segments(
         pts: list[list[float]] = []
         for idx in chain:
             x, y, z = coords[idx]
-            zv = z if z != 0.0 else default_z
+            zv = default_z if use_default_z else z
             vel = values[idx] if idx < len(values) else 0.0
             pts.append([round(x, 2), round(y, 2), round(zv, 2), round(vel, 6)])
         result.append(pts)
@@ -182,7 +183,11 @@ def build_sim_field_3d(job_dir: Path, parameters: dict[str, Any]) -> Path | None
         if parsed_s["elements"]:
             vel_s = parsed_s["data"][0] if parsed_s["data"] else []
             streamlines = chain_line_segments(
-                parsed_s["coords"], parsed_s["elements"], vel_s, default_z=mid_z
+                parsed_s["coords"],
+                parsed_s["elements"],
+                vel_s,
+                default_z=mid_z,
+                use_default_z=(dimension != "3D"),
             )
         else:
             span_max = max(

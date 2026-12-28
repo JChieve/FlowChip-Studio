@@ -291,7 +291,7 @@ def process_round(row):
         } else llm.error_code(exc)
         LOG.error("Agent round %s failed: %s (%s: %s)", run_id, code, type(exc).__name__, str(exc)[:500])
         if code == "AGENT_BUDGET":
-            explanation = "本轮 Agent 已达到调用次数或输出额度上限，已停止请求。"
+            explanation = ""
         elif code == "MODEL_MAX_TOKENS":
             explanation = agent.LLM_ERROR_MESSAGES[code]
         else:
@@ -300,7 +300,19 @@ def process_round(row):
             if _is_cancelled_conn(conn, run_id):
                 LOG.info("Agent round %s cancelled; suppressing error %s", run_id, code)
                 return
-            if conn.execute("SELECT checkpoint_state FROM runs WHERE id=?", (run_id,)).fetchone()[0]:
+            has_checkpoint = bool(conn.execute("SELECT checkpoint_state FROM runs WHERE id=?", (run_id,)).fetchone()[0])
+            if code == "AGENT_BUDGET":
+                if has_checkpoint:
+                    explanation = (
+                        "本轮协作已达到单次步数保护上限（默认 30 步，并非 API 欠费），已自动暂停并保存当前 CAD 草稿。"
+                        "\n在当前对话点击或发送「继续草稿」即可从当前进度继续完成出图，无需重新生成。"
+                    )
+                else:
+                    explanation = (
+                        "本轮协作已达到单次步数保护上限（默认 30 步，并非 API 欠费），已自动暂停以防重复消耗。"
+                        "您可以分步提出修改，或将左下角「思考深度」调低后重试。"
+                    )
+            elif has_checkpoint:
                 explanation = (explanation or "") + "\n已保存 CAD 进度。在当前对话发送「继续草稿」可从检查点恢复。"
             if explanation:
                 event(conn, run_id, "assistant.message", text=explanation)
@@ -511,6 +523,10 @@ def process_job(job):
                                     except Exception:
                                         pass
                         team = Team(run_id)
+                        # Grant a dedicated postprocess allowance so simulation vision + report
+                        # analysis are never starved when CAD planning consumed ~30 steps.
+                        with team.budget.lock:
+                            team.budget.steps = max(team.budget.steps, team.budget.calls + 4)
                         sim_v_cfg = team.models.get("comsol_vision") or base_cfg
                         sim_imgs = [
                             directory / name

@@ -420,6 +420,11 @@ export const App: React.FC = () => {
       else next[role] = clean;
       return next;
     });
+    if (role === 'main') {
+      // Clear any previous composer-level override so updating `main` (manually or via Smart Assign)
+      // immediately reflects in the composer pill and next run.
+      setSelectedModelConfigId(null);
+    }
   }, []);
 
   const loadJobMedia = useCallback(async (arts: ArtifactItem[], expectedPid: string | null) => {

@@ -107,7 +107,7 @@ def _shapes_from_dxf(dxf_path: Path) -> list[dict[str, Any]]:
         layer = str(entity.dxf.get("layer", "0")).strip().upper()
         if layer in {"ANNOTATIONS", "ALIGNMENT"}:
             continue
-        if etype in {"LWPOLYLINE", "CIRCLE"}:
+        if etype == "CIRCLE" or (etype == "LWPOLYLINE" and bool(getattr(entity, "is_closed", True))):
             try:
                 p = ezdxf_path.make_path(entity)
                 raw = [(float(v.x), float(v.y)) for v in p.flattening(distance=0.5)]
@@ -120,7 +120,7 @@ def _shapes_from_dxf(dxf_path: Path) -> list[dict[str, Any]]:
             if area <= 1e-4:
                 continue
             rings.append({"pts": pts, "area": area, "layer": layer})
-        elif etype in {"LINE", "ARC", "SPLINE"}:
+        elif etype in {"LINE", "ARC", "SPLINE", "LWPOLYLINE"}:
             try:
                 p = ezdxf_path.make_path(entity)
                 coords = [(round(float(v.x), 3), round(float(v.y), 3)) for v in p.flattening(distance=0.5)]

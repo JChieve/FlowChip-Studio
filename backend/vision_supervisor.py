@@ -59,12 +59,90 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
     raw = m.group(1) if m else clean
     start = raw.find("{")
     end = raw.rfind("}")
-    if start < 0 or end <= start:
+    if start >= 0 and end > start:
+        try:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    # Fallback: scan balanced `{...}` blocks for a valid JSON object (preferring one with "status")
+    fallback_dict: dict[str, Any] | None = None
+    depth = 0
+    blk_start = -1
+    in_str = False
+    esc = False
+    for idx, ch in enumerate(clean):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                blk_start = idx
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and blk_start >= 0:
+                try:
+                    cand = json.loads(clean[blk_start : idx + 1])
+                    if isinstance(cand, dict):
+                        if "status" in cand:
+                            return cand
+                        if fallback_dict is None:
+                            fallback_dict = cand
+                except json.JSONDecodeError:
+                    pass
+                blk_start = -1
+    return fallback_dict
+
+
+def _retry_json_format(
+    cfg: dict[str, Any],
+    raw_text: str,
+    schema_hint: str,
+    invoke=None,
+    stage: str = "cad_vision",
+) -> dict[str, Any] | None:
+    """Lightweight text-only follow-up (no image re-upload) to rescue non-JSON vision verdicts."""
+    snippet = (raw_text or "").strip()[:2400]
+    if not snippet:
         return None
     try:
-        parsed = json.loads(raw[start : end + 1])
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
+        model = llm.create_model(cfg)
+        if hasattr(model, "with_max_tokens"):
+            model = model.with_max_tokens(1024)
+        if hasattr(model, "with_disable_thinking"):
+            model = model.with_disable_thinking(True)
+        retry_msgs = [
+            LLMMessage(
+                role="system",
+                content="你是严格 JSON 格式化助手。只输出一个合法 JSON 对象，不要 markdown 代码块或任何解释。",
+            ),
+            LLMMessage(
+                role="user",
+                content=(
+                    f"请把下面这段视觉复核结论整理为严格 JSON（格式：{schema_hint}）：\n\n"
+                    f"{snippet}"
+                ),
+            ),
+        ]
+        reply = invoke(model, retry_msgs) if invoke else model.invoke(retry_msgs)
+        llm.record_usage(reply, stage, config=cfg)
+        return _extract_json_obj(reply.text)
+    except RuntimeError as exc:
+        if "AGENT_BUDGET" in str(exc):
+            raise
+        LOG.warning("Vision JSON format retry failed: %s", type(exc).__name__)
+        return None
+    except Exception as exc:
+        LOG.warning("Vision JSON format retry failed: %s", type(exc).__name__)
         return None
 
 
@@ -190,12 +268,21 @@ def run_cad_vision_supervision(
         reply = _invoke_vision(cfg, messages, invoke)
         llm.record_usage(reply, "cad_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
+        if not parsed and (reply.text or "").strip():
+            LOG.warning("cad_vision returned non-JSON output (head=%r); retrying text-only JSON format", (reply.text or "")[:160])
+            parsed = _retry_json_format(
+                cfg,
+                reply.text,
+                '{"status":"pass"|"revise_cad"|"revise_main","issue":"具体问题","watch_notes":"关注点"}',
+                invoke=invoke,
+                stage="cad_vision",
+            )
         if not parsed:
-            LOG.warning("cad_vision returned non-JSON output; passing through")
+            LOG.warning("cad_vision still non-JSON after retry; passing through")
             return {"skipped": True, "reason": "non_json", "status": "skipped", "issue": "", "watch_notes": ""}
         status = str(parsed.get("status") or "").strip().lower()
         if status not in {"pass", "revise_cad", "revise_main"} or (status != "pass" and not str(parsed.get("issue") or "").strip()):
-            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped"}
+            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped", "issue": "", "watch_notes": ""}
         return {
             "skipped": False,
             "status": status,
@@ -260,11 +347,20 @@ def run_comsol_vision_supervision(
         reply = _invoke_vision(cfg, messages, invoke)
         llm.record_usage(reply, "comsol_vision", config=cfg)
         parsed = _extract_json_obj(reply.text)
+        if not parsed and (reply.text or "").strip():
+            LOG.warning("comsol_vision returned non-JSON output (head=%r); retrying text-only JSON format", (reply.text or "")[:160])
+            parsed = _retry_json_format(
+                cfg,
+                reply.text,
+                '{"status":"pass"|"warn"|"revise_cad"|"revise_sim","summary":"摘要","cad_fix_prompt":"","sim_coaching":"","cross_notes":""}',
+                invoke=invoke,
+                stage="comsol_vision",
+            )
         if not parsed:
-            return {"skipped": True, "reason": "non_json", "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+            return {"skipped": True, "reason": "non_json", "status": "skipped", "summary": "", "cad_fix_prompt": "", "sim_coaching": "", "cross_notes": ""}
         status = str(parsed.get("status") or "").strip().lower()
         if status not in {"pass", "warn", "revise_cad", "revise_sim"}:
-            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped"}
+            return {"skipped": True, "reason": "invalid_verdict", "status": "skipped", "summary": "", "cad_fix_prompt": "", "sim_coaching": "", "cross_notes": ""}
         return {
             "skipped": False,
             "status": status,
