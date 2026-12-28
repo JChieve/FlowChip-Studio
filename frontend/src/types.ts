@@ -218,6 +218,7 @@ export interface Geometry {
   script_code?: string | null;
   script_summary?: string | null;
   key_params?: Record<string, string> | null;
+  script_params?: Record<string, number> | null;
 }
 
 export interface StorageStats {
@@ -262,7 +263,20 @@ export interface PortInfo {
   diameter_um?: number | null;
   port_diameter_um?: number | null;
   reservoir_center_um?: [number, number, number] | null;
+  lead_width_um?: number | null;
+  lead_length_um?: number | null;
+  lead_segment_um?: [[number, number], [number, number]] | null;
   layer?: string;
+}
+
+export interface ScriptParamDef {
+  key: string;
+  label: string;
+  value: number;
+  default: number;
+  unit: string;
+  min?: number | null;
+  max?: number | null;
 }
 
 export interface PreviewShape {
@@ -278,13 +292,14 @@ export interface PreviewShape {
 }
 
 export interface PreviewAnnotation {
-  kind: 'linear' | 'angle';
+  kind: 'linear' | 'angle' | 'dim';
   p1: [number, number];
   p2: [number, number];
   vertex?: [number, number];
   offset?: number;
   radius?: number;
   value_um?: number;
+  length_um?: number;
   value_deg?: number;
   label: string;
 }
@@ -296,6 +311,7 @@ export interface PreviewData {
   shapes?: PreviewShape[];
   ports: PortInfo[];
   annotations?: PreviewAnnotation[];
+  param_defs?: ScriptParamDef[];
 }
 
 export interface PendingDecision {

@@ -488,13 +488,44 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       ? mappedShapes.filter((s) => !hiddenLayers[s.layer])
       : mappedShapes;
 
-    const dimParts: string[] = [];
-    if (serverShapes.length > 1) {
-      dimParts.push(`${serverShapes.length} 组流道`);
+    const fluidShapes = serverShapes.filter((s) => !s.kind || s.kind === 'fluid');
+    const alignCount = serverShapes.filter((s) => s.kind === 'alignment').length;
+    const bboxSource = fluidShapes.length > 0 ? fluidShapes : serverShapes;
+    let fMinX = Number.POSITIVE_INFINITY;
+    let fMaxX = Number.NEGATIVE_INFINITY;
+    let fMinY = Number.POSITIVE_INFINITY;
+    let fMaxY = Number.NEGATIVE_INFINITY;
+    let fluidHoles = 0;
+    for (const shape of bboxSource) {
+      fluidHoles += shape.holes.length;
+      for (const [x, yUm] of shape.exterior) {
+        const y = -yUm;
+        if (x < fMinX) fMinX = x;
+        if (x > fMaxX) fMaxX = x;
+        if (y < fMinY) fMinY = y;
+        if (y > fMaxY) fMaxY = y;
+      }
     }
-    dimParts.push(`总尺寸 ${Math.round(maxX - minX)} × ${Math.round(maxY - minY)} μm`);
-    if (totalHoles > 0) {
-      dimParts.push(`${totalHoles} 处内孔/微柱`);
+    const fluidWUm = Number.isFinite(fMinX) ? Math.round(fMaxX - fMinX) : Math.round(maxX - minX);
+    const fluidHUm = Number.isFinite(fMinY) ? Math.round(fMaxY - fMinY) : Math.round(maxY - minY);
+    const [fluidLeftPx] = Number.isFinite(fMinX) ? mapPt(fMinX, 0) : [90];
+    const [fluidRightPx] = Number.isFinite(fMaxX) ? mapPt(fMaxX, 0) : [510];
+    const dimSpanX1 = Math.max(40, Math.min(260, fluidLeftPx));
+    const dimSpanX2 = Math.min(560, Math.max(340, fluidRightPx));
+
+    const dimParts: string[] = [];
+    if (fluidShapes.length > 1) {
+      dimParts.push(`${fluidShapes.length} 组流道`);
+    }
+    dimParts.push(`流道 ${fluidWUm} × ${fluidHUm} μm`);
+    if (h > 0) {
+      dimParts.push(`H=${h} μm`);
+    }
+    if (fluidHoles > 0) {
+      dimParts.push(`${fluidHoles} 处内孔/障碍物`);
+    }
+    if (alignCount > 0) {
+      dimParts.push(`${alignCount} 处对准标记`);
     }
     if (ports.length > 12) {
       dimParts.push(`${ports.length} 端口`);
@@ -562,18 +593,17 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
       return portCircles.map(({ port, hasReal, px, py, rPx }) => {
         const baseLabel = getPortLabel(port.name);
-        const label = port.port_diameter_um
-          ? `${baseLabel} Ø${port.port_diameter_um}`
-          : baseLabel;
+        const portDiam = port.port_diameter_um || port.diameter_um;
+        const diamStr = portDiam ? `Ø${Math.round(portDiam * 10) / 10}` : '';
+        const label = diamStr ? `${baseLabel} ${diamStr} μm` : baseLabel;
         const isOutlet = isOutletPort(port.name);
         const dotOffset = 7.5;
         const textStartOffset = 13.5;
 
         const measuredW = measuredWidths[port.name];
         const baseEstW = estimateTextWidth(label, 11);
-        const rightRoom = 594 - (px + rPx + 10);
-        const needsCompactFont =
-          isOutlet && (measuredW ?? baseEstW) + textStartOffset + 12 > rightRoom;
+        const edgeRoom = isOutlet ? 594 - (px + rPx + 10) : (px - rPx - 10) - 6;
+        const needsCompactFont = (measuredW ?? baseEstW) + textStartOffset + 12 > edgeRoom;
         const lblFontSize = needsCompactFont ? 10 : 11;
         const textW =
           measuredW && !needsCompactFont
@@ -866,7 +896,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           <g className="cad-annotations" style={{ pointerEvents: 'none' }}>
             {previewData.annotations.map((ann, idx) => {
               const strokeCol = '#d97706';
-              if (ann.kind === 'linear') {
+              if (ann.kind === 'linear' || ann.kind === 'dim') {
                 const [x1, y1] = ann.p1;
                 const [x2, y2] = ann.p2;
                 const off = ann.offset ?? 0;
@@ -1036,35 +1066,113 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               );
             }))}
 
-        {showDims && zoom <= 260 && (
-          <g className="dim" style={{ pointerEvents: 'none' }}>
-            <line className="dim-line" x1={90} y1={dimY} x2={510} y2={dimY} vectorEffect="non-scaling-stroke" />
-            <line className="dim-line" x1={90} y1={dimY - 3.5} x2={90} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
-            <line className="dim-line" x1={510} y1={dimY - 3.5} x2={510} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
-            <rect
-              x={300 - dimPillW / 2}
-              y={dimY - 10}
-              width={dimPillW}
-              height={20}
-              rx={10}
-              fill="var(--surface)"
-              stroke="var(--border-strong)"
-              strokeWidth={0.9}
-              vectorEffect="non-scaling-stroke"
-            />
-            <text
-              ref={dimTextRef}
-              className="dim-text"
-              x={300}
-              y={dimY}
-              textAnchor="middle"
-              dominantBaseline="central"
-              style={{ fontSize: dimFontSize }}
-            >
-              {dimText}
-            </text>
+        {showDims && zoom <= 260 && ports.length <= 12 && (
+          <g className="port-lead-dims" style={{ pointerEvents: 'none' }}>
+            {ports.map((port, idx) => {
+              if (!port.lead_segment_um || !port.lead_width_um || !port.lead_length_um) return null;
+              const [[x1, y1], [x2, y2]] = port.lead_segment_um;
+              const [sx1, sy1] = mapPt(x1, y1);
+              const [sx2, sy2] = mapPt(x2, y2);
+              const segPx = Math.hypot(sx2 - sx1, sy2 - sy1);
+              if (segPx < 24) return null;
+              const dx = sx2 - sx1;
+              const dy = sy2 - sy1;
+              const halfWPx = (port.lead_width_um / 2) * scale;
+              const isVertical = Math.abs(dx) < Math.abs(dy) * 0.5;
+              // Choose perpendicular side with fewer collisions against placed port labels
+              const n1x = -dy / segPx;
+              const n1y = dx / segPx;
+              const offPx = Math.max(10, halfWPx + 7);
+              const scoreSide = (nx: number, ny: number) => {
+                const mx = (sx1 + sx2) / 2 + nx * offPx;
+                const my = (sy1 + sy2) / 2 + ny * offPx;
+                let s = ny > 0.1 ? 2 : 0; // slight preference for above horizontal channels
+                if (mx < 36 || mx > 564 || my < 18 || my > 300) s += 50;
+                for (const pl of placedLabels) {
+                  if (Math.abs(mx - pl.lx) < pl.pillW / 2 + 28 && Math.abs(my - pl.ly) < pl.pillH / 2 + 12) {
+                    s += 30;
+                  }
+                }
+                return s;
+              };
+              const useNeg = scoreSide(-n1x, -n1y) < scoreSide(n1x, n1y);
+              const nx = useNeg ? -n1x : n1x;
+              const ny = useNeg ? -n1y : n1y;
+              const ax1 = sx1 + nx * offPx;
+              const ay1 = sy1 + ny * offPx;
+              const ax2 = sx2 + nx * offPx;
+              const ay2 = sy2 + ny * offPx;
+              const mx = (ax1 + ax2) / 2;
+              const my = (ay1 + ay2) / 2;
+              const leadLabel = `W${Math.round(port.lead_width_um)} × L${Math.round(port.lead_length_um)}`;
+              const dimCol = isOutletPort(port.name) ? '#c2410c' : '#2563eb';
+              const txtX = isVertical ? mx + (nx >= 0 ? 4 : -4) : mx;
+              const txtY = isVertical ? my + 3 : ny <= 0 ? my - 4 : my + 10;
+              const txtAnchor = isVertical ? (nx >= 0 ? 'start' : 'end') : 'middle';
+              return (
+                <g key={`lead-dim-${port.name}-${idx}`}>
+                  <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                  <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                  <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={dimCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
+                  <circle cx={ax1} cy={ay1} r={1.6} fill={dimCol} />
+                  <circle cx={ax2} cy={ay2} r={1.6} fill={dimCol} />
+                  <text
+                    x={txtX}
+                    y={txtY}
+                    textAnchor={txtAnchor}
+                    fontSize={8.5}
+                    fontWeight={600}
+                    fill={dimCol}
+                    stroke="var(--surface)"
+                    strokeWidth={2.4}
+                    paintOrder="stroke"
+                  >
+                    {leadLabel}
+                  </text>
+                </g>
+              );
+            })}
           </g>
         )}
+
+        {showDims && zoom <= 260 && (() => {
+          const safePillW = Math.min(dimPillW, 560);
+          const pillCx = Math.max(
+            safePillW / 2 + 12,
+            Math.min(600 - safePillW / 2 - 12, (dimSpanX1 + dimSpanX2) / 2)
+          );
+          const lineX1 = Math.max(16, Math.min(dimSpanX1, pillCx - safePillW / 2 - 12));
+          const lineX2 = Math.min(584, Math.max(dimSpanX2, pillCx + safePillW / 2 + 12));
+          return (
+            <g className="dim" style={{ pointerEvents: 'none' }}>
+              <line className="dim-line" x1={lineX1} y1={dimY} x2={lineX2} y2={dimY} vectorEffect="non-scaling-stroke" />
+              <line className="dim-line" x1={lineX1} y1={dimY - 3.5} x2={lineX1} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
+              <line className="dim-line" x1={lineX2} y1={dimY - 3.5} x2={lineX2} y2={dimY + 3.5} vectorEffect="non-scaling-stroke" />
+              <rect
+                x={pillCx - safePillW / 2}
+                y={dimY - 10}
+                width={safePillW}
+                height={20}
+                rx={10}
+                fill="var(--surface)"
+                stroke="var(--border-strong)"
+                strokeWidth={0.9}
+                vectorEffect="non-scaling-stroke"
+              />
+              <text
+                ref={dimTextRef}
+                className="dim-text"
+                x={pillCx}
+                y={dimY}
+                textAnchor="middle"
+                dominantBaseline="central"
+                style={{ fontSize: dimFontSize }}
+              >
+                {dimText}
+              </text>
+            </g>
+          );
+        })()}
       </g>
     );
   };

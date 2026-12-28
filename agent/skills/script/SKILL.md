@@ -17,6 +17,8 @@ For complex, multi-chamber, closely-spaced, or boolean microfluidic geometries (
 #### Exact `ChipBuilder` API Signatures (all units in μm)
 Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `serpentine`, `bifurcation_tree`, `gradient_tree`, `pillar_array`, `spiral`, `tesla_valve`.
 - `chip.set_height(height_um)` and optional `chip.set_fillet(radius_um)`
+- `chip.param(key, default, label="中文名", unit="μm", min=..., max=...) -> float` — **declare user-editable parametric variables** (e.g. `d_in = chip.param("inlet_diameter", 1000, label="入口孔径")`, `w_lead = chip.param("lead_width", 400, label="入口主流道宽")`, `l_lead = chip.param("lead_length", 600, label="入口引出段长")`). Values are exposed in the right-hand Parameter Panel so users can adjust dimensions and rebuild instantly with zero LLM calls!
+- `chip.dim(p1, p2, label="窄缝 10×30 μm", offset=0.0)` — attach a 2D/DXF engineering dimension callout between two points for critical features.
 - `chip.rect(width, height, center=(cx, cy), corner_radius=0.0, angle_deg=0.0, add=True) -> ShapeRef`
   - **NOTE**: `width` is along X (length), `height` is along Y (transverse span)!
 - `chip.well(diameter, center=(cx, cy), add=True) -> ShapeRef`

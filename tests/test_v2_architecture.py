@@ -169,3 +169,54 @@ def test_fused_api_storage_v3_and_fast_tier(tmp_path: Path):
         assert fc is not None and fc["model"] == "deepseek-chat"
         record_verified_sample(prompt="Tesla", design={"chip_type": "script"})
         assert (tmp_path / "flywheel" / "verified_samples.jsonl").is_file()
+
+
+def test_parametric_script_params_dim_and_port_leads(tmp_path):
+    from engineering.cad import generate, preview
+    from engineering.schema import Design
+
+    code = """
+def build(chip):
+    d_in = chip.param("inlet_d", 1000, label="入口孔径", min=200, max=3000)
+    d_out = chip.param("outlet_d", 1000, label="出口孔径", min=200, max=3000)
+    w_lead = chip.param("lead_w", 400, label="主流道宽", min=50, max=1200)
+    l_lead = chip.param("lead_l", 600, label="引出段长", min=100, max=3000)
+    chamber = chip.rect(2000, 1200, (0, 0))
+    w1 = chip.well(d_in, (-1000 - l_lead - d_in / 2, 0))
+    w2 = chip.well(d_out, (1000 + l_lead + d_out / 2, 0))
+    chip.channel(w1.center, chamber.left, w_lead)
+    chip.channel(chamber.right, w2.center, w_lead)
+    chip.mark_inlet("inlet", w1)
+    chip.mark_outlet("outlet", w2)
+    chip.dim(chamber.left, chamber.right, label="主腔室 2000 μm")
+    chip.alignment_marks()
+"""
+    d1 = Design(chip_type="script", geometry={"channel_height": 50, "script_code": code})
+    p1 = preview(d1)
+    assert len(p1["param_defs"]) == 4
+    assert len(p1["annotations"]) == 1
+    in1 = next(p for p in p1["ports"] if p["name"] == "inlet")
+    out1 = next(p for p in p1["ports"] if p["name"] == "outlet")
+    assert in1["diameter_um"] == 1000.0
+    assert in1["lead_width_um"] == 400.0
+    assert abs(in1["lead_length_um"] - 600.0) <= 2.0
+    assert out1["lead_width_um"] == 400.0
+    assert abs(out1["lead_length_um"] - 600.0) <= 2.0
+
+    # Override parameters without LLM and verify updated geometry & DXF export
+    d2 = Design(
+        chip_type="script",
+        geometry={
+            "channel_height": 50,
+            "script_code": code,
+            "script_params": {"inlet_d": 1400, "lead_l": 900},
+        },
+    )
+    p2 = preview(d2)
+    in2 = next(p for p in p2["ports"] if p["name"] == "inlet")
+    assert in2["diameter_um"] == 1400.0
+    assert abs(in2["lead_length_um"] - 900.0) <= 2.0
+    generate(d2, tmp_path / "out")
+    assert (tmp_path / "out" / "geometry.dxf").is_file()
+    assert (tmp_path / "out" / "preview.json").is_file()
+

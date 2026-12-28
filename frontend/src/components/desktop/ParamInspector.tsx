@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Play, RotateCcw, Send, Sparkles } from 'lucide-react';
+import { Check, Play, RefreshCw, RotateCcw, Send, Sparkles } from 'lucide-react';
 import { ScriptCodeInspector } from '../ScriptCodeInspector';
-import type { ChipType, Design } from '../../types';
+import type { ChipType, Design, PreviewData } from '../../types';
 import {
   buildDefaultSimulation,
   CHIP_TYPE_LABELS,
@@ -10,6 +10,7 @@ import {
 
 export interface ParamInspectorProps {
   design: Design;
+  previewData?: PreviewData | null;
   onChange: (next: Design) => void;
   hasPendingConfirmation: boolean;
   solverConfigured: boolean;
@@ -90,6 +91,7 @@ const NumField: React.FC<{
 
 export const ParamInspector: React.FC<ParamInspectorProps> = ({
   design,
+  previewData,
   onChange,
   hasPendingConfirmation,
   solverConfigured,
@@ -261,20 +263,18 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
         <div className="text-[11px] font-semibold tracking-wider text-[var(--text-3)]">
           几何尺寸 (μm)
         </div>
-        <div className={`grid gap-2 ${design.chip_type === 'script' ? 'grid-cols-1' : 'grid-cols-2'}`}>
+        <div className="grid grid-cols-2 gap-2">
           <NumField
             label="通道高度 (Z)"
             allowEmpty={false}
             value={g.channel_height}
             onChange={(v) => patchGeometry({ channel_height: v && v > 0 ? v : 50 })}
           />
-          {design.chip_type !== 'script' && (
-            <NumField
-              label="圆角半径"
-              value={g.fillet_radius_um}
-              onChange={(v) => patchGeometry({ fillet_radius_um: v })}
-            />
-          )}
+          <NumField
+            label="圆角半径"
+            value={g.fillet_radius_um}
+            onChange={(v) => patchGeometry({ fillet_radius_um: v })}
+          />
         </div>
 
         {!isComplex ? (
@@ -332,7 +332,108 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
           </>
         ) : design.chip_type === 'script' ? (
           <div className="flex flex-col gap-2.5">
-            {g.key_params && Object.keys(g.key_params).length > 0 && (() => {
+            {previewData?.param_defs && previewData.param_defs.length > 0 && (() => {
+              const defs = previewData.param_defs!;
+              const overrides = g.script_params || {};
+              const dirtyCount = defs.filter((d) => {
+                const cur = overrides[d.key];
+                return cur !== undefined && Math.abs(cur - d.value) > 1e-6;
+              }).length;
+              return (
+                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--text-2)]">
+                      参数化尺寸（本地秒级重绘 · 0 Token）
+                    </span>
+                    {dirtyCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchGeometry({
+                            script_params: Object.fromEntries(defs.map((d) => [d.key, d.value])),
+                          })
+                        }
+                        className="flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[10.5px] text-[var(--text-3)] hover:text-[var(--text)]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>重置</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {defs.map((d) => {
+                      const curVal = overrides[d.key] ?? d.value;
+                      return (
+                        <NumField
+                          key={d.key}
+                          label={d.label}
+                          unit={d.unit || 'μm'}
+                          allowEmpty={false}
+                          value={curVal}
+                          onChange={(val) => {
+                            if (val === null) return;
+                            let clamped = val;
+                            if (d.min != null && clamped < d.min) clamped = d.min;
+                            if (d.max != null && clamped > d.max) clamped = d.max;
+                            const nextOverrides = { ...(g.script_params || {}), [d.key]: clamped };
+                            patchGeometry({ script_params: nextOverrides });
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                  {dirtyCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onSubmitDesignRun(sanitizeDesignForSubmit(design))}
+                      className="fc-btn fc-btn-primary mt-2.5 h-8 w-full justify-center text-[12px]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>应用并本地重绘 CAD（已改 {dirtyCount} 项）</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
+            {previewData?.ports && previewData.ports.length > 0 && previewData.ports.length <= 12 && (() => {
+              const portRows = previewData.ports.filter(
+                (p) =>
+                  (p.diameter_um || p.port_diameter_um) ||
+                  (p.lead_width_um && p.lead_length_um)
+              );
+              if (portRows.length === 0) return null;
+              return (
+                <div className="rounded-md border border-[var(--border)] bg-[var(--surface-2)] p-2.5">
+                  <div className="mb-1.5 text-[11px] font-medium text-[var(--text-2)]">
+                    实测端口与主流道尺寸
+                  </div>
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    {portRows.map((p) => {
+                      const diam = p.port_diameter_um || p.diameter_um;
+                      const parts: string[] = [];
+                      if (diam) parts.push(`Ø${Math.round(diam * 10) / 10} μm`);
+                      if (p.lead_width_um && p.lead_length_um) {
+                        parts.push(`引出 W${Math.round(p.lead_width_um)} × L${Math.round(p.lead_length_um)} μm`);
+                      }
+                      return (
+                        <div key={p.name} className="flex items-center justify-between gap-2 text-[var(--text-2)]">
+                          <span className="truncate font-medium text-[var(--text)]">{p.name}</span>
+                          <span className="mono shrink-0 text-[10.5px] text-[var(--text-2)]">
+                            {parts.join(' · ')}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {(!previewData?.param_defs || previewData.param_defs.length === 0) &&
+              g.key_params &&
+              Object.keys(g.key_params).length > 0 && (() => {
               const orig = g.key_params!;
               const changed = Object.entries(editedKeyParams).filter(
                 ([k, v]) => v.trim() !== '' && v.trim() !== String(orig[k] ?? '').trim()

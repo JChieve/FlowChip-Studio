@@ -172,6 +172,14 @@ export function sanitizeDesignForSubmit(design: Design): Design {
     : null;
 
   if (design.chip_type === 'script') {
+    const cleanScriptParams =
+      g.script_params && typeof g.script_params === 'object'
+        ? Object.fromEntries(
+            Object.entries(g.script_params).filter(
+              ([k, v]) => k.trim().length > 0 && typeof v === 'number' && Number.isFinite(v)
+            )
+          )
+        : null;
     return {
       chip_type: 'script',
       geometry: {
@@ -181,6 +189,9 @@ export function sanitizeDesignForSubmit(design: Design): Design {
         script_code: g.script_code ?? '',
         script_summary: g.script_summary ?? null,
         key_params: g.key_params ?? null,
+        ...(cleanScriptParams && Object.keys(cleanScriptParams).length > 0
+          ? { script_params: cleanScriptParams }
+          : {}),
       },
       simulation: sim,
     };

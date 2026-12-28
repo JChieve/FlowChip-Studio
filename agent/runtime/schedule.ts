@@ -166,7 +166,16 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               result.verdict=await rpc("constraint",{...ref,hint});
               result.done=result.finished=true;
             } else {
-              await rpc("progress",{...ref,stage:"retry",note:role==="cad"?"几何检查未通过，正在局部修正":"正在修正参数"});
+              const rejectNote = role === "cad"
+                ? "几何检查未通过，正在局部修正"
+                : role === "simulation"
+                  ? "仿真参数校验未通过，正在修正"
+                  : role === "main"
+                    ? "方案校验未通过，正在调整"
+                    : ["review", "audit"].includes(role)
+                      ? "复核结果校验未通过，正在重试"
+                      : "输出校验未通过，正在重试";
+              await rpc("progress",{...ref,stage:"retry",note:rejectNote});
             }
           }
           return result;
@@ -210,7 +219,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               force=v.status==="revise_cad";
               target=force?"cad":"user";
               const prefix = force
-                ? (v.arbitrated ? "【总控裁决返工】" : "【图纸复核发现几何缺陷】")
+                ? (v.arbitrated ? "【总控审核返工】" : "【图纸复核发现几何缺陷】")
                 : (v.arbitrated ? "【总控请确认】" : "【图纸复核提醒】");
               issue=prefix+v.issue;
               if(force){revisions++;prior=v.issue;}

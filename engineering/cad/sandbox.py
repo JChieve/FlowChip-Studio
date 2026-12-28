@@ -228,14 +228,15 @@ def validate_script_ast(code: str) -> ast.Module:
     return tree
 
 
-def execute_cad_script_full(
+def execute_cad_script_bundle(
     code: str,
     *,
     channel_height_um: float = 100.0,
     fillet_radius_um: float | None = None,
+    param_overrides: dict[str, float] | None = None,
     timeout_s: float = 5.0,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports, annotations)`."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports, annotations, param_defs)`."""
     tree = validate_script_ast(code)
     compiled = compile(tree, "<flowchip_cad_script>", "exec")
 
@@ -272,7 +273,11 @@ def execute_cad_script_full(
         "tesla_valve": cad_components.tesla_valve,
     }
 
-    chip = ChipBuilder(channel_height_um=channel_height_um, fillet_radius_um=fillet_radius_um)
+    chip = ChipBuilder(
+        channel_height_um=channel_height_um,
+        fillet_radius_um=fillet_radius_um,
+        param_overrides=param_overrides,
+    )
     result_box: dict[str, Any] = {}
     error_box: dict[str, BaseException] = {}
     eff_timeout = max(0.5, float(timeout_s))
@@ -306,7 +311,7 @@ def execute_cad_script_full(
                     raise ValueError("CAD script must define `def build(chip: ChipBuilder):`")
             finally:
                 _sys.settrace(None)
-            result_box["output"] = target_chip.build_full()
+            result_box["output"] = target_chip.build_bundle()
         except BaseException as exc:
             error_box["exc"] = exc
 
@@ -321,6 +326,25 @@ def execute_cad_script_full(
             raise exc
         raise ValueError(f"CAD script execution failed: {type(exc).__name__}: {exc}") from exc
     return result_box["output"]
+
+
+def execute_cad_script_full(
+    code: str,
+    *,
+    channel_height_um: float = 100.0,
+    fillet_radius_um: float | None = None,
+    param_overrides: dict[str, float] | None = None,
+    timeout_s: float = 5.0,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute a restricted `build(chip: ChipBuilder)` script and return `(shapes, ports, annotations)`."""
+    shapes, ports, annotations, _param_defs = execute_cad_script_bundle(
+        code,
+        channel_height_um=channel_height_um,
+        fillet_radius_um=fillet_radius_um,
+        param_overrides=param_overrides,
+        timeout_s=timeout_s,
+    )
+    return shapes, ports, annotations
 
 
 def execute_cad_script(

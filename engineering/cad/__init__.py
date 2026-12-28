@@ -25,11 +25,16 @@ from engineering.cad.declarative import (
 from engineering.cad.dxf_export import add_ring_to_dxf as _add_ring_to_dxf, export_dxf
 from engineering.cad.kernel import Anchor, ChipBuilder, ShapeRef
 from engineering.cad.linter import LintIssue, LintReport, lint_shapes
-from engineering.cad.sandbox import execute_cad_script, execute_cad_script_full, validate_script_ast
+from engineering.cad.sandbox import (
+    execute_cad_script,
+    execute_cad_script_bundle,
+    execute_cad_script_full,
+    validate_script_ast,
+)
 
 
 _LAYOUT_CACHE_MAX = 32
-_LAYOUT_CACHE: OrderedDict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = OrderedDict()
+_LAYOUT_CACHE: OrderedDict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = OrderedDict()
 _LAYOUT_CACHE_LOCK = threading.Lock()
 
 
@@ -46,7 +51,9 @@ def _design_cache_key(design: Design) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def layout_full(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+def layout_bundle(
+    design: Design,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     key = _design_cache_key(design)
     with _LAYOUT_CACHE_LOCK:
         cached = _LAYOUT_CACHE.get(key)
@@ -54,20 +61,26 @@ def layout_full(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, An
             _LAYOUT_CACHE.move_to_end(key)
             return copy.deepcopy(cached)
     if design.chip_type == "script":
-        result = execute_cad_script_full(
+        result = execute_cad_script_bundle(
             design.geometry.script_code or "",
             channel_height_um=design.geometry.channel_height,
             fillet_radius_um=design.geometry.fillet_radius_um,
+            param_overrides=design.geometry.script_params,
         )
     else:
         shapes, ports = _declarative_layout_shapes(design)
-        result = (shapes, ports, [])
+        result = (shapes, ports, [], [])
     with _LAYOUT_CACHE_LOCK:
         _LAYOUT_CACHE[key] = copy.deepcopy(result)
         _LAYOUT_CACHE.move_to_end(key)
         while len(_LAYOUT_CACHE) > _LAYOUT_CACHE_MAX:
             _LAYOUT_CACHE.popitem(last=False)
     return result
+
+
+def layout_full(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    shapes, ports, annotations, _param_defs = layout_bundle(design)
+    return shapes, ports, annotations
 
 
 def layout_shapes(design: Design) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -86,7 +99,7 @@ def layout(design: Design):
 
 
 def preview(design: Design) -> dict[str, Any]:
-    shapes, ports, annotations = layout_full(design)
+    shapes, ports, annotations, param_defs = layout_bundle(design)
     outlines = [s["exterior"] for s in shapes]
     out: dict[str, Any] = {
         "unit": "um",
@@ -97,6 +110,8 @@ def preview(design: Design) -> dict[str, Any]:
     }
     if annotations:
         out["annotations"] = annotations
+    if param_defs:
+        out["param_defs"] = param_defs
     return out
 
 
@@ -107,7 +122,7 @@ def lint_design(design: Design) -> LintReport:
 
 
 def generate(design: Design, target: Path) -> None:
-    shapes, ports, annotations = layout_full(design)
+    shapes, ports, annotations, param_defs = layout_bundle(design)
     outlines = [s["exterior"] for s in shapes]
     target.mkdir(parents=True, exist_ok=True)
     export_dxf(shapes, annotations, target / "geometry.dxf")
@@ -124,6 +139,7 @@ def generate(design: Design, target: Path) -> None:
                 "shapes": shapes,
                 "ports": ports,
                 **({"annotations": annotations} if annotations else {}),
+                **({"param_defs": param_defs} if param_defs else {}),
             },
         ),
     ]:

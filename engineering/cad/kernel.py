@@ -43,6 +43,7 @@ class ShapeRef:
     inlets: list[Anchor] = field(default_factory=list)
     outlets: list[Anchor] = field(default_factory=list)
     diameter: float | None = None
+    is_well: bool = False
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
@@ -111,6 +112,7 @@ class ShapeRef:
             inlets=[a.offset(dx, dy) for a in self.inlets],
             outlets=[a.offset(dx, dy) for a in self.outlets],
             diameter=self.diameter,
+            is_well=self.is_well,
         )
 
 
@@ -304,9 +306,25 @@ class ChipBuilder:
     vertical interconnecting vias, and lithography alignment marks).
     """
 
-    def __init__(self, channel_height_um: float = 100.0, fillet_radius_um: float | None = None):
+    def __init__(
+        self,
+        channel_height_um: float = 100.0,
+        fillet_radius_um: float | None = None,
+        param_overrides: dict[str, float] | None = None,
+    ):
         self.channel_height_um: float = float(channel_height_um)
         self.fillet_radius_um: float | None = float(fillet_radius_um) if fillet_radius_um else None
+        self._param_overrides: dict[str, float] = {}
+        if param_overrides:
+            for k, v in param_overrides.items():
+                try:
+                    fv = float(v)
+                    if math.isfinite(fv):
+                        self._param_overrides[str(k).strip()] = fv
+                except (TypeError, ValueError):
+                    pass
+        self._param_defs: list[dict[str, Any]] = []
+        self._param_seen: set[str] = set()
         self._layers: dict[str, dict[str, Any]] = {
             "main": {
                 "name": "main",
@@ -345,6 +363,76 @@ class ChipBuilder:
             raise ValueError(f"channel_height must be in (0, 200000] um, got {height_um}")
         self.channel_height_um = float(height_um)
         self._layers[self._active_layer]["height"] = float(height_um)
+        return self
+
+    def param(
+        self,
+        key: str,
+        default: float,
+        *,
+        label: str | None = None,
+        unit: str = "μm",
+        min: float | None = None,
+        max: float | None = None,
+        min_val: float | None = None,
+        max_val: float | None = None,
+    ) -> float:
+        """Declare a user-editable parametric dimension (returned as float, overridable without LLM)."""
+        clean_key = str(key).strip()
+        if not clean_key:
+            raise ValueError("chip.param key must be non-empty")
+        default_f = float(default)
+        if not math.isfinite(default_f):
+            raise ValueError(f"chip.param '{clean_key}' default must be finite")
+        lo = min if min is not None else min_val
+        hi = max if max is not None else max_val
+        lo_f = float(lo) if lo is not None and math.isfinite(float(lo)) else None
+        hi_f = float(hi) if hi is not None and math.isfinite(float(hi)) else None
+        if lo_f is not None and hi_f is not None and lo_f > hi_f:
+            lo_f, hi_f = hi_f, lo_f
+        val = self._param_overrides.get(clean_key, default_f)
+        if lo_f is not None and val < lo_f:
+            val = lo_f
+        if hi_f is not None and val > hi_f:
+            val = hi_f
+        if clean_key not in self._param_seen:
+            self._param_seen.add(clean_key)
+            entry: dict[str, Any] = {
+                "key": clean_key,
+                "label": (str(label).strip() if label else clean_key)[:48],
+                "value": round(val, 4),
+                "default": round(default_f, 4),
+                "unit": str(unit or "μm")[:16],
+            }
+            if lo_f is not None:
+                entry["min"] = round(lo_f, 4)
+            if hi_f is not None:
+                entry["max"] = round(hi_f, 4)
+            self._param_defs.append(entry)
+        return val
+
+    def dim(
+        self,
+        p1: Anchor | ShapeRef | tuple[float, float],
+        p2: Anchor | ShapeRef | tuple[float, float],
+        label: str | None = None,
+        *,
+        offset: float = 0.0,
+    ) -> "ChipBuilder":
+        """Attach an engineering dimension callout between two points (rendered in 2D canvas & DXF)."""
+        x1, y1 = _as_xy(p1)
+        x2, y2 = _as_xy(p2)
+        dist = math.hypot(x2 - x1, y2 - y1)
+        clean_label = str(label).strip()[:64] if label else f"{round(dist, 1):g} μm"
+        self._annotations.append({
+            "kind": "dim",
+            "p1": [round(x1, 4), round(y1, 4)],
+            "p2": [round(x2, 4), round(y2, 4)],
+            "length_um": round(dist, 2),
+            "label": clean_label,
+            "offset": round(float(offset), 2),
+            "layer": "DIMENSIONS",
+        })
         return self
 
     def enable_adaptive_fillet(
@@ -508,6 +596,9 @@ class ChipBuilder:
         """Add an existing ShapeRef or Shapely geometry to the fluid domain."""
         ref = obj if isinstance(obj, ShapeRef) else ShapeRef(geom=obj)
         self._solids.append(ref.geom)
+        if ref.is_well and ref.diameter and ref.diameter > 0:
+            c = ref.geom.centroid
+            self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(ref.diameter) / 2.0))
         return ref
 
     def union(self, obj: Any) -> ShapeRef:
@@ -803,10 +894,11 @@ class ChipBuilder:
         inlets = [_rot_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
         outlets = [_rot_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
         diam = obj.diameter if isinstance(obj, ShapeRef) else None
-        ref = ShapeRef(geom=geom, inlets=inlets, outlets=outlets, diameter=diam)
+        is_w = obj.is_well if isinstance(obj, ShapeRef) else False
+        ref = ShapeRef(geom=geom, inlets=inlets, outlets=outlets, diameter=diam, is_well=is_w)
         if add:
             self._solids.append(geom)
-            if diam and diam > 0:
+            if is_w and diam and diam > 0:
                 c = geom.centroid
                 self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(diam) / 2.0))
         return ref
@@ -821,7 +913,9 @@ class ChipBuilder:
         cx, cy = _as_xy(center)
         if add and float(diameter) > 0:
             self._well_circles.append((self._active_layer, cx, cy, float(diameter) / 2.0))
-        return self.circle(diameter=diameter, center=(cx, cy), add=add)
+        ref = self.circle(diameter=diameter, center=(cx, cy), add=add)
+        ref.is_well = True
+        return ref
 
     def pillar(
         self,
@@ -1221,10 +1315,11 @@ class ChipBuilder:
         inlets = [_m_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
         outlets = [_m_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
         diam = obj.diameter if isinstance(obj, ShapeRef) else None
-        ref = ShapeRef(geom=mirrored, inlets=inlets, outlets=outlets, diameter=diam)
+        is_w = obj.is_well if isinstance(obj, ShapeRef) else False
+        ref = ShapeRef(geom=mirrored, inlets=inlets, outlets=outlets, diameter=diam, is_well=is_w)
         if add:
             self._solids.append(mirrored)
-            if diam and diam > 0:
+            if is_w and diam and diam > 0:
                 c = mirrored.centroid
                 self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(diam) / 2.0))
         return ref
@@ -1434,6 +1529,155 @@ class ChipBuilder:
         shapes, ports = self.build_shapes_and_ports()
         return shapes, ports, list(self._annotations)
 
+    def build_bundle(
+        self,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        shapes, ports = self.build_shapes_and_ports()
+        return shapes, ports, list(self._annotations), list(self._param_defs)
+
+    @staticmethod
+    def _measure_cross_section_width(
+        poly: Polygon,
+        x: float,
+        y: float,
+        px: float,
+        py: float,
+        half_span: float = 2000.0,
+    ) -> float | None:
+        """Measure fluid channel width through (x, y) along perpendicular unit vector (px, py)."""
+        pt = Point(x, y)
+        if not poly.contains(pt):
+            return None
+        line = LineString([(x - px * half_span, y - py * half_span), (x + px * half_span, y + py * half_span)])
+        inter = poly.intersection(line)
+        if inter.is_empty:
+            return None
+        segs = [inter] if isinstance(inter, LineString) else [
+            g for g in getattr(inter, "geoms", []) if isinstance(g, LineString)
+        ]
+        for seg in segs:
+            if seg.distance(pt) <= 1e-3:
+                return float(seg.length)
+        return None
+
+    def _enrich_ports_with_leads(
+        self,
+        layer_polys: dict[str, list[Polygon]],
+        ports: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Deterministically measure connecting lead channel width & straight length for each port."""
+        enriched: list[dict[str, Any]] = []
+        for p in ports:
+            out = dict(p)
+            try:
+                center = out.get("center_um") or [0.0, 0.0]
+                cx, cy = float(center[0]), float(center[1])
+                diam = float(out.get("diameter_um") or out.get("port_diameter_um") or 0.0)
+                r = diam / 2.0 if diam > 0 else 0.0
+                layer_name = str(out.get("layer") or "main")
+                candidates = layer_polys.get(layer_name) or [
+                    poly for plist in layer_polys.values() for poly in plist
+                ]
+                pt_c = Point(cx, cy)
+                target_poly = next((poly for poly in candidates if poly.distance(pt_c) <= max(r + 25.0, 25.0)), None)
+                if target_poly is None:
+                    enriched.append(out)
+                    continue
+
+                # Measure exterior channel walls (ignoring interior support-pillar holes inside wide leads)
+                shell_poly = Polygon(target_poly.exterior)
+                if not shell_poly.is_valid:
+                    shell_poly = shell_poly.buffer(0)
+                b = shell_poly.bounds
+                max_span = max(b[2] - b[0], b[3] - b[1], 1000.0)
+                half_span = max(2000.0, min(10000.0, max_span * 0.5))
+
+                normal = out.get("normal") or [0.0, 0.0, 1.0]
+                nx, ny = float(normal[0]), float(normal[1])
+                probe_offset = r + max(25.0, min(80.0, r * 0.16))
+                if r <= 0 and math.hypot(nx, ny) > 0.5:
+                    nlen = math.hypot(nx, ny)
+                    dirs: list[tuple[float, float]] = [(-nx / nlen, -ny / nlen)]
+                else:
+                    # Detect actual exit directions (supports both orthogonal and oblique Y-junctions)
+                    dirs = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+                    ring = Point(cx, cy).buffer(probe_offset, quad_segs=16).boundary
+                    arc_inter = shell_poly.intersection(ring)
+                    arcs = [arc_inter] if isinstance(arc_inter, LineString) else [
+                        g for g in getattr(arc_inter, "geoms", []) if isinstance(g, LineString)
+                    ]
+                    for arc in arcs:
+                        mid = arc.interpolate(0.5, normalized=True)
+                        vx, vy = mid.x - cx, mid.y - cy
+                        vl = math.hypot(vx, vy)
+                        if vl > 1e-3:
+                            dirs.append((vx / vl, vy / vl))
+
+                best_dir: tuple[float, float] | None = None
+                best_w0: float | None = None
+                for dx, dy in dirs:
+                    px_perp, py_perp = -dy, dx
+                    w = self._measure_cross_section_width(
+                        shell_poly,
+                        cx + dx * probe_offset,
+                        cy + dy * probe_offset,
+                        px_perp,
+                        py_perp,
+                        half_span=half_span,
+                    )
+                    if w is not None and w > 1.0 and w < 2.0 * half_span - 2.0:
+                        if best_w0 is None or w < best_w0:
+                            best_w0 = w
+                            best_dir = (dx, dy)
+
+                max_lead_w = max(diam * 1.5, 1800.0) if diam > 0 else 2500.0
+                if best_dir is not None and best_w0 is not None and best_w0 <= max_lead_w:
+                    dx, dy = best_dir
+                    px_perp, py_perp = -dy, dx
+                    step = max(20.0, min(60.0, best_w0 * 0.25))
+                    # Re-anchor baseline slightly further out to clear well-to-channel fillets
+                    s_base = r + max(35.0, min(120.0, best_w0 * 0.35))
+                    w_base = self._measure_cross_section_width(
+                        shell_poly, cx + dx * s_base, cy + dy * s_base, px_perp, py_perp, half_span=half_span
+                    )
+                    w0 = w_base if (w_base is not None and w_base <= best_w0 * 1.15) else best_w0
+                    tol = max(12.0, 0.16 * w0)
+                    max_dist = min(50_000.0, max_span + r)
+                    max_steps = max(180, int(max_dist / step) + 2)
+                    s_cur = probe_offset
+                    s_last = probe_offset
+                    for _ in range(max_steps):
+                        w_cur = self._measure_cross_section_width(
+                            shell_poly, cx + dx * s_cur, cy + dy * s_cur, px_perp, py_perp, half_span=half_span
+                        )
+                        if w_cur is None or abs(w_cur - w0) > tol:
+                            break
+                        s_last = s_cur
+                        s_cur += step
+                    # Fine binary refinement between s_last and s_cur
+                    lo_s, hi_s = s_last, s_cur
+                    for _ in range(5):
+                        mid = 0.5 * (lo_s + hi_s)
+                        w_mid = self._measure_cross_section_width(
+                            shell_poly, cx + dx * mid, cy + dy * mid, px_perp, py_perp, half_span=half_span
+                        )
+                        if w_mid is not None and abs(w_mid - w0) <= tol:
+                            lo_s = mid
+                        else:
+                            hi_s = mid
+                    lead_len = lo_s - r
+                    if lead_len >= 20.0:
+                        out["lead_width_um"] = round(w0, 1)
+                        out["lead_length_um"] = round(lead_len, 1)
+                        out["lead_segment_um"] = [
+                            [round(cx + dx * r, 1), round(cy + dy * r, 1)],
+                            [round(cx + dx * lo_s, 1), round(cy + dy * lo_s, 1)],
+                        ]
+            except Exception:
+                pass
+            enriched.append(out)
+        return enriched
+
     def build_shapes_and_ports(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         populated_layers = [self._layers[name] for name in self._layer_order if self._layers[name]["solids"]]
         if not populated_layers:
@@ -1441,6 +1685,7 @@ class ChipBuilder:
 
         is_multilayer = len(populated_layers) > 1 or populated_layers[0]["name"] != "main" or bool(self._vias)
         shapes: list[dict[str, Any]] = []
+        layer_polys: dict[str, list[Polygon]] = {}
         all_bounds: list[tuple[float, float, float, float]] = []
         max_z_top = 0.0
 
@@ -1496,6 +1741,8 @@ class ChipBuilder:
             polys = self._extract_polys(domain)
             if not polys:
                 raise ValueError(f"Failed to extract valid 2D polygons on layer '{lmeta['name']}'")
+            if lmeta["kind"] == "fluid":
+                layer_polys.setdefault(lmeta["name"], []).extend(polys)
 
             zb = round(float(lmeta["z_bottom"]), 4)
             zt = round(zb + float(lmeta["height"]), 4)
@@ -1594,4 +1841,5 @@ class ChipBuilder:
 
         if not shapes:
             raise ValueError("Failed to extract valid 2D fluid polygons")
-        return shapes, list(self._ports)
+        enriched_ports = self._enrich_ports_with_leads(layer_polys, list(self._ports))
+        return shapes, enriched_ports

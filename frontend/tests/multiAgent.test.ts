@@ -48,7 +48,9 @@ import {
   formatLocalTime,
   formatTaskDuration,
   getAgentRoleLabel,
+  getTaskShortStateLabel,
   getTaskStateLabel,
+  isMainArbitrationTask,
   makeBoardCacheKey,
   mergeBoardSnapshot,
   shouldSyncNewTaskMetadata,
@@ -155,7 +157,7 @@ test('retry updates attempt in place, rework keeps old task and appends new task
   assert.equal(board.tasks[0].state, 'running');
   assert.equal(board.tasks[0].stage, 'retry');
   assert.equal(board.tasks[0].attempt, 2);
-  assert.equal(getTaskStateLabel(board.tasks[0]), '正在修正参数');
+  assert.equal(getTaskStateLabel(board.tasks[0]), '正在修正几何');
 
   board = applyAgentProgressEvent(board, { task_id: 'cad-1', agent: 'cad', stage: 'rework', attempt: 2 }, 'run1');
   board = applyAgentProgressEvent(board, { task_id: 'cad-2', agent: 'cad', stage: 'completed', attempt: 1 }, 'run1');
@@ -234,6 +236,73 @@ test('unknown role and stage fall back safely and missing timestamps stay blank'
   assert.equal(formatLocalTime(null), '');
   assert.equal(formatTaskDuration('', '2026-12-15T02:00:02Z'), '');
   assert.equal(formatTaskDuration('2026-12-15T02:00:00Z', '2026-12-15T02:00:02.5Z'), '2.5s');
+});
+
+test('vision rework vs chief engineer arbitration labels stay distinct', () => {
+  const tasks = [
+    { id: 't1', role: 'main' as const },
+    { id: 't2', role: 'cad' as const },
+    { id: 't3', role: 'cad_vision' as const },
+    { id: 't4', role: 'main' as const },
+  ];
+  assert.equal(isMainArbitrationTask(tasks, tasks[0]), false);
+  assert.equal(isMainArbitrationTask(tasks, tasks[3]), true);
+
+  assert.equal(
+    getTaskShortStateLabel({ role: 'cad_vision', state: 'rework', stage: 'rework' }),
+    '建议修改'
+  );
+  assert.equal(
+    getTaskStateLabel({ role: 'cad_vision', state: 'rework', stage: 'rework' }),
+    '提出修改建议'
+  );
+  assert.equal(
+    getTaskShortStateLabel({ role: 'main', state: 'rework', stage: 'rework' }, { isArbitration: true }),
+    '已退回修正'
+  );
+  assert.equal(
+    getTaskShortStateLabel({ role: 'main', state: 'running', stage: 'running' }, { isArbitration: true }),
+    '审核意见中'
+  );
+  assert.equal(
+    getTaskStateLabel({ role: 'main', state: 'running', stage: 'running' }, { isArbitration: true }),
+    '正在审核修改意见'
+  );
+  // Role-specific retry copy
+  assert.equal(getTaskStateLabel({ role: 'main', state: 'running', stage: 'retry' }), '正在调整方案');
+  assert.equal(getTaskShortStateLabel({ role: 'main', state: 'running', stage: 'retry' }), '调整方案中');
+  assert.equal(getTaskStateLabel({ role: 'cad', state: 'running', stage: 'retry' }), '正在修正几何');
+  assert.equal(getTaskShortStateLabel({ role: 'cad', state: 'running', stage: 'retry' }), '修正几何中');
+  assert.equal(getTaskStateLabel({ role: 'simulation', state: 'running', stage: 'retry' }), '正在修正仿真参数');
+  assert.equal(getTaskStateLabel({ role: 'review', state: 'running', stage: 'retry' }), '正在重试复核');
+  assert.equal(getTaskStateLabel({ role: 'audit', state: 'rework', stage: 'rework' }), '提出修改建议');
+  assert.equal(getTaskShortStateLabel({ role: 'audit', state: 'rework', stage: 'rework' }), '建议修改');
+  assert.equal(getTaskStateLabel({ role: 'analysis', state: 'running', stage: 'retry' }), '正在重试解读');
+  assert.equal(getTaskStateLabel({ role: 'principle_distiller', state: 'running', stage: 'running' }), '正在提炼经验');
+
+  // Stale in-progress retry note clears when task completes without a final note
+  let b: AgentBoard = { mode: 'subagents', tasks: [], messages: [] };
+  b = applyAgentProgressEvent(b, { task_id: 'm1', agent: 'main', stage: 'retry', attempt: 2, note: '方案校验未通过，正在调整' }, 'r1');
+  assert.equal(b.tasks[0].note, '方案校验未通过，正在调整');
+  b = applyAgentProgressEvent(b, { task_id: 'm1', agent: 'main', stage: 'completed', attempt: 2 }, 'r1');
+  assert.equal(b.tasks[0].note, undefined);
+
+  // Vision rework + main arbitration rework counts as 1 rework round, not 2
+  const summary = summarizeAgentBoard(
+    {
+      mode: 'subagents',
+      tasks: [
+        { id: 't1', run_id: 'r1', role: 'main', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't2', run_id: 'r1', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't3', run_id: 'r1', role: 'cad_vision', state: 'rework', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't4', run_id: 'r1', role: 'main', state: 'rework', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+        { id: 't5', run_id: 'r1', role: 'cad', state: 'completed', attempt: 1, skills: [], created_at: 't', finished_at: 't2' },
+      ],
+      messages: [],
+    },
+    'awaiting_confirmation'
+  );
+  assert.equal(summary.headline, '方案已核对就绪（含 1 次返工）· 待确认');
 });
 
 test('cache keys isolate by server, identity, project, and run without leaking tokens', () => {

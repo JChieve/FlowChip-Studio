@@ -28,6 +28,7 @@ import {
   VersionRecord,
 } from './types';
 export { computeClientPreview } from './utils/clientPreview';
+import { getAgentRoleLabel, getTaskStateLabel, mapStageToTaskState } from './utils/agentBoardState';
 
 export interface ComputeNodeInfo {
   id: string;
@@ -413,23 +414,30 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
 
   const tasks: AgentTask[] = rawTasks
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item) => ({
-      id: typeof item.id === 'string' ? item.id : '',
-      run_id: typeof item.run_id === 'string' ? item.run_id : '',
-      role: typeof item.role === 'string' && item.role ? item.role : 'unknown',
-      metrics: parseMetrics(item.metrics),
-      note: typeof item.note === 'string' ? item.note : undefined,
-      state: normalizeTaskState(item.state),
-      attempt:
-        typeof item.attempt === 'number' && Number.isFinite(item.attempt)
-          ? Math.max(0, Math.floor(item.attempt))
-          : 0,
-      skills: Array.isArray(item.skills)
-        ? item.skills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-        : [],
-      created_at: typeof item.created_at === 'string' ? item.created_at : '',
-      finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
-    }))
+    .map((item) => {
+      const state = normalizeTaskState(item.state);
+      return {
+        id: typeof item.id === 'string' ? item.id : '',
+        run_id: typeof item.run_id === 'string' ? item.run_id : '',
+        role: typeof item.role === 'string' && item.role ? item.role : 'unknown',
+        metrics: parseMetrics(item.metrics),
+        note: typeof item.note === 'string' ? item.note : undefined,
+        state,
+        stage:
+          typeof item.stage === 'string' && item.stage && state === 'running'
+            ? item.stage
+            : undefined,
+        attempt:
+          typeof item.attempt === 'number' && Number.isFinite(item.attempt)
+            ? Math.max(0, Math.floor(item.attempt))
+            : 0,
+        skills: Array.isArray(item.skills)
+          ? item.skills.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : [],
+        created_at: typeof item.created_at === 'string' ? item.created_at : '',
+        finished_at: typeof item.finished_at === 'string' ? item.finished_at : null,
+      };
+    })
     .filter((task) => Boolean(task.id));
 
   const seenMsgIds = new Set<number>();
@@ -650,16 +658,6 @@ export function subscribeRunEvents(
         break;
       }
       case 'agent.progress': {
-        const roles: Record<string, [string, string]> = {
-          main: ['设计总控', '正在分析需求'],
-          cad: ['CAD 建模师', '正在生成并校验几何方案'],
-          cad_vision: ['图纸复核', '正在复核 2D 工程渲染图'],
-          simulation: ['COMSOL 仿真师', '正在匹配端口与仿真条件'],
-          comsol_vision: ['仿真云图诊断', '正在诊断仿真云图与流场分布'],
-          review: ['工程审查员', '正在核对需求与方案'],
-          audit: ['独立复核员', '正在独立复核工程约束'],
-          analysis: ['仿真解读师', '正在解读求解指标'],
-        };
         const agent = typeof payload.agent === 'string' && payload.agent.trim() ? payload.agent.trim() : 'unknown';
         const taskId = typeof payload.task_id === 'string' ? payload.task_id : '';
         const stage = typeof payload.stage === 'string' && payload.stage.trim() ? payload.stage.trim() : 'running';
@@ -671,26 +669,13 @@ export function subscribeRunEvents(
             metrics: parseMetrics(payload), note: typeof payload.note === 'string' ? payload.note : undefined }, id);
         }
 
-        const [roleLabel, runningCopy] = roles[agent] ?? ['协作角色', '处理中'];
+        const roleLabel = getAgentRoleLabel(agent);
         const suffix = attempt > 1 ? `（第 ${attempt} 次）` : '';
-        const activity =
-          stage === 'retry'
-            ? '正在修正参数'
-            : stage === 'needs_input'
-            ? '需要补充信息'
-            : stage === 'rework'
-            ? '已退回修正'
-            : stage === 'failed'
-            ? '执行失败'
-            : stage === 'cancelled'
-            ? '已停止'
-            : stage === 'completed'
-            ? agent === 'simulation'
-              ? '参数已配置'
-              : '已完成'
-            : stage === 'running'
-            ? runningCopy
-            : '处理中';
+        const activity = getTaskStateLabel({
+          role: agent,
+          state: mapStageToTaskState(stage),
+          stage,
+        });
         handlers.onAgentProgress?.(`${roleLabel} · ${payload.note || activity}${suffix}`, id);
         break;
       }

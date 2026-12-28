@@ -199,7 +199,7 @@ class Team:
         elif role == "main":
             decision = str((result or {}).get("decision") or "")
             if (result or {}).get("skipped"):
-                stage, note = "completed", "总控裁决已跳过"
+                stage, note = "completed", "总控审核已跳过"
             elif decision == "overrule_pass":
                 stage, note = "completed", "总控驳回过度修改并放行"
             elif decision == "ask_user":

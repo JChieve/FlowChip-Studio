@@ -453,11 +453,21 @@ class Geometry(Strict):
     script_code: str | None = Field(default=None, min_length=10, max_length=40_000)
     script_summary: str | None = Field(default=None, max_length=500)
     key_params: dict[str, str] | None = Field(default=None, max_length=20)
+    script_params: dict[str, float] | None = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def normalize_fillet(self):
         if self.fillet_radius_um is not None and self.fillet_radius_um <= 0:
             self.fillet_radius_um = 0.0
+        if self.script_params is not None:
+            cleaned: dict[str, float] = {}
+            for k, v in self.script_params.items():
+                key = str(k).strip()[:64]
+                fv = float(v)
+                if not key or not math.isfinite(fv):
+                    raise ValueError(f"Invalid script_params entry: {k}={v}")
+                cleaned[key] = fv
+            self.script_params = cleaned
         return self
 
 

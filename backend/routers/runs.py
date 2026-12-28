@@ -160,16 +160,32 @@ def register_run_routes(app: FastAPI) -> None:
                 for t in conn.execute("SELECT * FROM agent_tasks WHERE run_id=? ORDER BY rowid", (run_id,))
             ]
             by_id = {t["id"]: t for t in tasks}
+            last_stage: dict[str, str] = {}
             for item in conn.execute("SELECT payload FROM events WHERE run_id=? AND type='agent.progress' ORDER BY id", (run_id,)):
                 payload = json.loads(item[0])
-                task = by_id.get(payload.get("task_id"))
-                if task and "budget" in payload:
+                tid = payload.get("task_id")
+                task = by_id.get(tid)
+                if not task:
+                    continue
+                stage = str(payload.get("stage") or "")
+                prev_stage = last_stage.get(tid, "")
+                if stage:
+                    last_stage[tid] = stage
+                    if task.get("state") == "running":
+                        task["stage"] = stage
+                if "budget" in payload:
                     task["metrics"] = {
                         key: payload.get(key, 0)
                         for key in ("steps", "max_steps", "used", "budget", "revision", "input_used", "total_used")
                     }
-                    if payload.get("note"):
-                        task["note"] = payload["note"]
+                note = payload.get("note")
+                if note:
+                    task["note"] = note
+                elif stage in ("completed", "cancelled") and prev_stage == "retry":
+                    task.pop("note", None)
+                elif stage in ("completed", "cancelled") and isinstance(task.get("note"), str):
+                    if any(tok in task["note"] for tok in ("正在", "重试", "继续生成", "耗时过长", "长度上限")):
+                        task.pop("note", None)
             messages = [
                 dict(m)
                 for m in conn.execute("SELECT * FROM agent_messages WHERE run_id=? ORDER BY id", (run_id,))

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  Eye,
   FileSearch,
   ListChecks,
   Loader2,
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Square,
   Users,
   Waves,
@@ -30,6 +32,7 @@ import {
   getAgentRoleLabel,
   getTaskShortStateLabel,
   getTaskStateLabel,
+  isMainArbitrationTask,
   summarizeAgentBoard,
 } from '../utils/agentBoardState';
 import { formatTokenCount } from '../utils/modelSelection';
@@ -73,6 +76,9 @@ function renderRoleIcon(role: string) {
       return <Bot className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'cad':
       return <Cpu className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'cad_vision':
+    case 'comsol_vision':
+      return <Eye className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'simulation':
       return <Waves className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'review':
@@ -81,6 +87,8 @@ function renderRoleIcon(role: string) {
       return <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />;
     case 'analysis':
       return <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'principle_distiller':
+      return <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />;
     default:
       return <Users className="h-3.5 w-3.5" aria-hidden="true" />;
   }
@@ -156,7 +164,11 @@ const TaskDetailsPanel: React.FC<{ board: AgentBoard }> = ({ board }) => {
                     </span>
                     <span className={`agent-state-chip state-${task.state}`}>
                       {renderStateIcon(task)}
-                      <span>{getTaskStateLabel(task)}</span>
+                      <span>
+                        {getTaskStateLabel(task, {
+                          isArbitration: isMainArbitrationTask(board.tasks, task),
+                        })}
+                      </span>
                     </span>
                   </div>
                   <div className="agent-detail-meta-grid">
@@ -427,7 +439,11 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                     <span className="agent-task-status">
                       <span className={`agent-state-chip state-${task.state}`}>
                         {renderStateIcon(task)}
-                        <span>{getTaskShortStateLabel(task)}</span>
+                        <span>
+                          {getTaskShortStateLabel(task, {
+                            isArbitration: isMainArbitrationTask(board.tasks, task),
+                          })}
+                        </span>
                       </span>
                       {task.attempt > 1 && (
                         <span className="agent-attempt-pill">第 {task.attempt} 次</span>

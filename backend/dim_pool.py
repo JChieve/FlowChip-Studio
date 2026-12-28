@@ -92,6 +92,8 @@ def record_actual_geometry(
             "name": str(p.get("name") or ""),
             "center_um": [round(float(c), 1) for c in (p.get("center_um") or [0.0, 0.0])[:2]],
             "diameter_um": round(float(p.get("diameter_um") or p.get("port_diameter_um") or 0.0), 1) or None,
+            "lead_width_um": p.get("lead_width_um"),
+            "lead_length_um": p.get("lead_length_um"),
             "layer": str(p.get("layer") or "main"),
         }
         for p in ports[:32]
@@ -243,5 +245,5 @@ def format_pool_for_prompt(
         lines.append(f"- 当前 CAD 脚本代码（可用于核对精确坐标与净长）:\n```python\n{code}\n```")
     gov = [g for g in (pool.get("governance") or []) if g.get("revision") == rev]
     if gov:
-        lines.append("- 本版裁决记录: " + " | ".join(f"{g['actor']}:{g['decision']}({g['note'][:80]})" for g in gov[-3:]))
+        lines.append("- 本版审核记录: " + " | ".join(f"{g['actor']}:{g['decision']}({g['note'][:80]})" for g in gov[-3:]))
     return "\n".join(lines)

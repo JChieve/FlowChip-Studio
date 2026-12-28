@@ -490,7 +490,7 @@ def arbitrate_cad_vision(
         "skipped": True,
         "decision": "approve_rework" if vision_status == "revise_cad" else "ask_user",
         "directive": vision_issue,
-        "reason": "未启用总控裁决，按视觉意见执行",
+        "reason": "未启用总控审核，按视觉意见执行",
     }
     if not cfg or not vision_issue.strip():
         return fallback
@@ -615,5 +615,6 @@ def run_comsol_vision_supervision(
             "cross_notes": str(parsed.get("cross_notes") or "").strip()[:400],
         }
     except Exception as exc:
-        LOG.info("comsol_vision skipped (residual identity pass-through): %s", type(exc).__name__)
-        return {"skipped": True, "reason": type(exc).__name__, "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}
+        reason = "budget" if "AGENT_BUDGET" in str(exc) else type(exc).__name__
+        LOG.info("comsol_vision skipped (residual identity pass-through): %s", reason)
+        return {"skipped": True, "reason": reason, "status": "skipped", "summary": "", "cad_fix_prompt": "", "cross_notes": ""}

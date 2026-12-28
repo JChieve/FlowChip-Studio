@@ -774,7 +774,8 @@ def run_worker(mode="all"):
                                         event(
                                             conn,
                                             run_id,
-                                            "run.failed",
+                                            "run.error",
+                                            code="INTERNAL_ERROR",
                                             error="INTERNAL_ERROR",
                                             message=f"运行调度异常: {type(exc).__name__}",
                                         )

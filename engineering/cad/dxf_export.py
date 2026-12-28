@@ -398,7 +398,7 @@ def export_dxf(
         for ann in annotations:
             kind = ann.get("kind")
             lbl = str(ann.get("label") or "")
-            if kind == "linear":
+            if kind in ("linear", "dim"):
                 p1 = ann.get("p1") or [0.0, 0.0]
                 p2 = ann.get("p2") or [0.0, 0.0]
                 x1, y1 = float(p1[0]), float(p1[1])

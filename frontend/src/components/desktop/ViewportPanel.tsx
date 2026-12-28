@@ -509,6 +509,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           ) : (
             <ParamInspector
               design={design}
+              previewData={previewData}
               onChange={onChangeDesign}
               hasPendingConfirmation={hasPendingConfirmation}
               solverConfigured={solverConfigured}

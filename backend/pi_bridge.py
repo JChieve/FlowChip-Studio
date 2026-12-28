@@ -225,7 +225,7 @@ class Capabilities:
                         if decision == "overrule_pass":
                             v_dict["status"] = "pass"
                             v_dict["issue"] = ""
-                            note = f"总控驳回视觉过度修改（{reason}）" if reason else "总控裁决放行"
+                            note = f"总控驳回视觉过度修改（{reason}）" if reason else "总控审核放行"
                             team.tell("main", "cad_vision", note)
                             v_dict["watch_notes"] = f"{v_dict.get('watch_notes') or ''}；{note}".strip("；")
                         elif decision == "ask_user":

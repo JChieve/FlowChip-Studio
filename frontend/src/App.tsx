@@ -1207,7 +1207,22 @@ export const App: React.FC = () => {
       setLiveUserMessage(`参数化建模：${clean.chip_type}`);
       const snap = await startDesignRun(pid, clean, undefined, parentRef);
       if (activeProjectIdRef.current !== pid) return;
-      setFormDesign(clean);
+      const syncedClean: Design =
+        clean.chip_type === 'script' && snap.pending?.preview?.param_defs?.length
+          ? {
+              ...clean,
+              geometry: {
+                ...clean.geometry,
+                script_params: Object.fromEntries(
+                  snap.pending.preview.param_defs.map((d) => [d.key, d.value])
+                ),
+              },
+            }
+          : clean;
+      setFormDesign(syncedClean);
+      if (snap.pending?.preview) {
+        setServerPreview(snap.pending.preview);
+      }
       setPreferFormPreview(false);
       setProjectRuns((prev) => [
         {
@@ -1663,8 +1678,10 @@ export const App: React.FC = () => {
                         design={formDesign}
                         onChangeDesign={(next) => {
                           setFormDesign(next);
-                          setServerPreview(null);
-                          setPreferFormPreview(true);
+                          if (next.chip_type !== 'script') {
+                            setServerPreview(null);
+                            setPreferFormPreview(true);
+                          }
                         }}
                         previewData={effectivePreview.data}
                         isServerPreview={effectivePreview.isServer}
@@ -1681,8 +1698,12 @@ export const App: React.FC = () => {
                         onSelectVersion={(ver) => {
                           setSelectedVersionId(ver.id);
                           setFormDesign(ver.parameters);
-                          setServerPreview(null);
-                          setPreferFormPreview(true);
+                          if (ver.parameters.chip_type !== 'script') {
+                            setServerPreview(null);
+                            setPreferFormPreview(true);
+                          } else {
+                            setPreferFormPreview(false);
+                          }
                           setViewportTab('preview');
                         }}
                         localMode={localMode}

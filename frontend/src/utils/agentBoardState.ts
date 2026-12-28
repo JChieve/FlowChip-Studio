@@ -138,35 +138,107 @@ export function getAgentRoleMeta(role: string): AgentRoleMeta | null {
   return AGENT_ROLE_META[role as AgentRole] ?? null;
 }
 
-export function getTaskStateLabel(task: Pick<AgentTask, 'role' | 'state' | 'stage'>): string {
+export function isMainArbitrationTask(
+  tasks: readonly Pick<AgentTask, 'id' | 'role'>[],
+  task: Pick<AgentTask, 'id' | 'role'>
+): boolean {
+  if (task.role !== 'main') return false;
+  for (const t of tasks) {
+    if (t.id === task.id) break;
+    if (t.role === 'cad' || t.role === 'cad_vision' || t.role === 'main') {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getTaskStateLabel(
+  task: Pick<AgentTask, 'role' | 'state' | 'stage'>,
+  opts?: { isArbitration?: boolean }
+): string {
   const meta = getAgentRoleMeta(task.role);
   if (task.state === 'completed') {
     return task.role === 'simulation' ? '参数已配置' : '已完成';
   }
   if (task.state === 'needs_input') return '需要补充信息';
-  if (task.state === 'rework') return '已退回修正';
+  if (task.state === 'rework') {
+    if (task.role === 'cad_vision' || task.role === 'comsol_vision' || task.role === 'audit') {
+      return '提出修改建议';
+    }
+    return '已退回修正';
+  }
   if (task.state === 'failed') return '执行失败';
   if (task.state === 'cancelled') return '已停止';
 
   // state === 'running'
-  if (task.stage === 'retry') return '正在修正参数';
+  if (task.stage === 'retry') {
+    switch (task.role) {
+      case 'cad':
+        return '正在修正几何';
+      case 'main':
+        return '正在调整方案';
+      case 'simulation':
+        return '正在修正仿真参数';
+      case 'review':
+      case 'audit':
+        return '正在重试复核';
+      case 'analysis':
+        return '正在重试解读';
+      default:
+        return '正在修正输出';
+    }
+  }
+  if (task.stage === 'draft') {
+    return task.role === 'cad' ? '正在编辑几何草稿' : meta ? meta.runningCopy : '处理中';
+  }
   if (!task.stage || task.stage === 'running') {
+    if (opts?.isArbitration && task.role === 'main') return '正在审核修改意见';
+    if (task.role === 'principle_distiller') return '正在提炼经验';
     return meta ? meta.runningCopy : '处理中';
   }
   return '处理中';
 }
 
-export function getTaskShortStateLabel(task: Pick<AgentTask, 'role' | 'state' | 'stage'>): string {
+export function getTaskShortStateLabel(
+  task: Pick<AgentTask, 'role' | 'state' | 'stage'>,
+  opts?: { isArbitration?: boolean }
+): string {
   const meta = getAgentRoleMeta(task.role);
   if (task.state === 'completed') {
     return task.role === 'simulation' ? '参数已配置' : '已完成';
   }
   if (task.state === 'needs_input') return '需要补充信息';
-  if (task.state === 'rework') return '已退回修正';
+  if (task.state === 'rework') {
+    if (task.role === 'cad_vision' || task.role === 'comsol_vision' || task.role === 'audit') {
+      return '建议修改';
+    }
+    return '已退回修正';
+  }
   if (task.state === 'failed') return '执行失败';
   if (task.state === 'cancelled') return '已停止';
-  if (task.stage === 'retry') return '修正参数中';
+  if (task.stage === 'retry') {
+    switch (task.role) {
+      case 'cad':
+        return '修正几何中';
+      case 'main':
+        return '调整方案中';
+      case 'simulation':
+        return '修正参数中';
+      case 'review':
+      case 'audit':
+        return '重试复核中';
+      case 'analysis':
+        return '重试解读中';
+      default:
+        return '修正输出中';
+    }
+  }
+  if (task.stage === 'draft') {
+    return task.role === 'cad' ? '编辑草稿中' : meta ? meta.shortRunningCopy : '处理中';
+  }
   if (!task.stage || task.stage === 'running') {
+    if (opts?.isArbitration && task.role === 'main') return '审核意见中';
+    if (task.role === 'principle_distiller') return '提炼经验中';
     return meta ? meta.shortRunningCopy : '处理中';
   }
   return '处理中';
@@ -232,10 +304,18 @@ export function applyAgentProgressEvent(
     }
 
     const nextTasks = board.tasks.slice();
+    const isTransientNote =
+      existing.stage === 'retry' ||
+      Boolean(existing.note && /正在|重试|继续生成|耗时过长|长度上限/.test(existing.note));
+    const resolvedNote = event.note
+      ? event.note
+      : (nextState === 'completed' || nextState === 'cancelled') && isTransientNote
+        ? undefined
+        : existing.note;
     nextTasks[existingIdx] = {
       ...existing,
       metrics: event.metrics ?? existing.metrics,
-      note: event.note || existing.note,
+      note: resolvedNote,
       role: existing.role || event.agent,
       state: nextState,
       stage: nextState === 'running' ? event.stage : undefined,
@@ -333,6 +413,29 @@ export interface SummarizeAgentBoardOptions {
   hasEngineeringPhase?: boolean;
 }
 
+/**
+ * Count distinct rework rounds without double-counting advisory roles
+ * (e.g. cad_vision suggesting a fix followed by main approving rework = 1 round).
+ */
+export function countReworkRounds(tasks: readonly Pick<AgentTask, 'id' | 'role' | 'state'>[]): number {
+  let count = 0;
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    if (t.state !== 'rework') continue;
+    // Post-solve comsol_vision is advisory only and never triggers a rework loop.
+    if (t.role === 'comsol_vision') continue;
+    // When cad_vision is followed by a chief-engineer arbitration task, let main's state decide.
+    if (t.role === 'cad_vision') {
+      const next = tasks[i + 1];
+      if (next && next.role === 'main') {
+        continue;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
 export function summarizeAgentBoard(
   board: AgentBoard,
   runStatus?: RunStatus,
@@ -367,9 +470,10 @@ export function summarizeAgentBoard(
     }
     const active = runningTasks[0];
     const attemptSuffix = active.attempt > 1 ? `（第 ${active.attempt} 次）` : '';
+    const isArb = isMainArbitrationTask(tasks, active);
     return {
       modeLabel,
-      headline: `${getAgentRoleLabel(active.role)} · ${getTaskStateLabel(active)}${attemptSuffix}`,
+      headline: `${getAgentRoleLabel(active.role)} · ${getTaskStateLabel(active, { isArbitration: isArb })}${attemptSuffix}`,
       tone: 'running',
       runningTasks,
     };
@@ -430,7 +534,7 @@ export function summarizeAgentBoard(
   }
 
   if (runStatus === 'awaiting_confirmation') {
-    const reworkCount = tasks.filter((t) => t.state === 'rework').length;
+    const reworkCount = countReworkRounds(tasks);
     const headline =
       reworkCount > 0
         ? `方案已核对就绪（含 ${reworkCount} 次返工）· 待确认`
@@ -444,7 +548,7 @@ export function summarizeAgentBoard(
   }
 
   if (tasks.length > 0) {
-    const reworkCount = tasks.filter((t) => t.state === 'rework').length;
+    const reworkCount = countReworkRounds(tasks);
     const headline =
       reworkCount > 0
         ? `${tasks.length} 步已完成（含 ${reworkCount} 次返工）`

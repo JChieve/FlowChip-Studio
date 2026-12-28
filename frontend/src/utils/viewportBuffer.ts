@@ -4,7 +4,7 @@ import type {
   SimulationJobResponse,
   ToolProgressItem,
 } from '../types';
-import { getAgentRoleLabel, getTaskStateLabel } from './agentBoardState';
+import { getAgentRoleLabel, getTaskStateLabel, isMainArbitrationTask } from './agentBoardState';
 
 export type BufferStepStatus = 'done' | 'active' | 'pending';
 
@@ -51,9 +51,10 @@ function getActiveRoleHint(
   if (running.length > 0) {
     const active = running[running.length - 1];
     const attemptSuffix = active.attempt > 1 ? `（第 ${active.attempt} 次）` : '';
+    const isArb = isMainArbitrationTask(liveBoard?.tasks ?? [], active);
     return {
       role: active.role,
-      detail: `${getAgentRoleLabel(active.role)}：${getTaskStateLabel(active)}${attemptSuffix}`,
+      detail: `${getAgentRoleLabel(active.role)}：${getTaskStateLabel(active, { isArbitration: isArb })}${attemptSuffix}`,
     };
   }
   if (agentProgress?.trim()) {
@@ -103,10 +104,12 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
 
   const runStatus = liveRun?.status;
   const isTerminalRun = Boolean(runStatus && TERMINAL_RUN_STATUSES.has(runStatus));
+  const comsolVisionRunning = hasRunningRole(liveBoard, ['comsol_vision']);
   const analysisRunning = hasRunningRole(liveBoard, ['analysis']);
+  const postSolveRunning = comsolVisionRunning || analysisRunning;
 
   // Terminal run with no new submission in flight: never let stale tool/job states trap the overlay.
-  if (isTerminalRun && !actionBusy && !analysisRunning) {
+  if (isTerminalRun && !actionBusy && !postSolveRunning) {
     return { cad: null, sim: null };
   }
 
@@ -163,26 +166,58 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
     const isCadRework = cadRunning && countRoleTasks(activeBoard, ['cad']) >= 2;
     const isVisionRework = visionRunning && countRoleTasks(activeBoard, ['cad_vision']) >= 2;
     const isReviewRework = reviewRunning && countRoleTasks(activeBoard, ['review', 'audit']) >= 2;
+    const mainArbitrating = Boolean(
+      activeBoard?.tasks.some(
+        (t) => t.state === 'running' && isMainArbitrationTask(activeBoard.tasks, t)
+      )
+    );
+    const lastTask = activeBoard?.tasks[activeBoard.tasks.length - 1];
+    const awaitingMainReview =
+      !cadRunning && !visionRunning && !mainArbitrating && lastTask?.role === 'cad_vision' && lastTask.state === 'rework';
+    const awaitingCadRework =
+      !cadRunning &&
+      !visionRunning &&
+      !mainArbitrating &&
+      lastTask?.state === 'rework' &&
+      (lastTask.role === 'main' || lastTask.role === 'review');
+    const visionOverruled = Boolean(
+      activeBoard &&
+        visionLatest === 'rework' &&
+        lastTask &&
+        lastTask.role === 'main' &&
+        lastTask.state === 'completed' &&
+        isMainArbitrationTask(activeBoard.tasks, lastTask)
+    );
 
     const steps: BufferStep[] = [
       {
         id: 'parse',
         label: '需求解析',
-        status: mainDone || cadRunning || cadDone || visionRunning || simConfigRunning || reviewRunning ? 'done' : 'active',
+        status: mainDone || cadRunning || cadDone || visionRunning || mainArbitrating || awaitingMainReview || awaitingCadRework || visionOverruled || simConfigRunning || reviewRunning ? 'done' : 'active',
       },
       {
         id: 'cad',
-        label: isCadRework ? 'CAD 几何建模（返工重绘）' : 'CAD 几何建模',
-        status: cadRunning ? 'active' : cadDone ? 'done' : mainDone && cadLatest !== 'failed' ? 'active' : 'pending',
+        label: isCadRework
+          ? 'CAD 几何建模（返工重绘）'
+          : awaitingCadRework
+            ? 'CAD 几何建模（准备返工）'
+            : 'CAD 几何建模',
+        status: cadRunning || awaitingCadRework ? 'active' : cadDone ? 'done' : mainDone && cadLatest !== 'failed' ? 'active' : 'pending',
       },
       {
         id: 'vision',
-        label: isVisionRework ? '图纸复核（复检）' : '图纸复核',
-        status: cadRunning
+        label: mainArbitrating
+          ? '图纸复核（总控审核中）'
+          : awaitingMainReview
+            ? '图纸复核（等待总控审核）'
+            : isVisionRework
+              ? '图纸复核（复检）'
+              : '图纸复核',
+        status: cadRunning || awaitingCadRework
           ? 'pending'
-          : visionRunning
+          : visionRunning || mainArbitrating || awaitingMainReview
             ? 'active'
-            : visionDone || simConfigRunning || simConfigDone || reviewRunning || reviewDone
+            : visionDone || visionOverruled || simConfigRunning || simConfigDone || reviewRunning || reviewDone
               ? 'done'
               : 'pending',
       },
@@ -190,7 +225,7 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
         ? [{
             id: 'sim_config',
             label: 'COMSOL 仿真配置',
-            status: (cadRunning || visionRunning
+            status: (cadRunning || awaitingCadRework || visionRunning || mainArbitrating || awaitingMainReview
               ? 'pending'
               : simConfigRunning
                 ? 'active'
@@ -202,7 +237,7 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
       {
         id: 'review',
         label: isReviewRework ? '工程审查（复审）' : '工程审查',
-        status: cadRunning || visionRunning || simConfigRunning
+        status: cadRunning || awaitingCadRework || visionRunning || mainArbitrating || awaitingMainReview || simConfigRunning
           ? 'pending'
           : reviewRunning
             ? 'active'
@@ -281,25 +316,35 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
     };
   } else if (
     isSimStage ||
-    analysisRunning ||
+    postSolveRunning ||
     ((isRunEngineering || isJobRunning) && hasSimulationRequested)
   ) {
-    const cadDone = isCadToolCompleted || analysisRunning;
-    const solveDone = analysisRunning || simTool?.state === 'completed';
+    const cadDone = isCadToolCompleted || postSolveRunning;
+    const solveDone = postSolveRunning || simTool?.state === 'completed';
 
     sim = {
       kind: 'sim',
-      badge: analysisRunning ? '结果解析中' : isSimStage ? 'COMSOL 求解中' : '等待求解',
-      title: analysisRunning
-        ? '正在整理仿真指标与流场分析'
-        : isSimStage
-          ? 'COMSOL 层流求解执行中'
-          : '等待 CAD 构建完成后启动层流求解',
-      detail: analysisRunning
-        ? '求解已收敛，正在生成速度场 / 压力场云图与工程解读…'
-        : isSimStage
-          ? '正在进行网格划分、稳态层流求解与质量守恒校验，请耐心等待…'
-          : '正在生成精确 CAD 几何与仿真端口，完成后将自动提交 COMSOL 求解…',
+      badge: comsolVisionRunning
+        ? '云图诊断中'
+        : analysisRunning
+          ? '结果解析中'
+          : isSimStage
+            ? 'COMSOL 求解中'
+            : '等待求解',
+      title: comsolVisionRunning
+        ? '正在诊断仿真云图与流场分布'
+        : analysisRunning
+          ? '正在整理仿真指标与流场分析'
+          : isSimStage
+            ? 'COMSOL 层流求解执行中'
+            : '等待 CAD 构建完成后启动层流求解',
+      detail: comsolVisionRunning
+        ? '求解已收敛，正在检查速度/压力/流线云图中的死区与短路异常…'
+        : analysisRunning
+          ? '求解已收敛，正在生成速度场 / 压力场云图与工程解读…'
+          : isSimStage
+            ? '正在进行网格划分、稳态层流求解与质量守恒校验，请耐心等待…'
+            : '正在生成精确 CAD 几何与仿真端口，完成后将自动提交 COMSOL 求解…',
       steps: [
         {
           id: 'cad',
@@ -313,8 +358,8 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
         },
         {
           id: 'post',
-          label: '云图与指标校验',
-          status: analysisRunning ? 'active' : 'pending',
+          label: comsolVisionRunning ? '仿真云图诊断' : '云图与指标校验',
+          status: postSolveRunning ? 'active' : 'pending',
         },
       ],
       startedAt: liveJob?.started_at ?? liveJob?.created_at ?? liveRun?.created_at ?? null,
