@@ -223,7 +223,13 @@ def run_physics_preflight(
                 and not any(bad in kl for bad in ("well", "port", "chip", "pillar", "pitch", "spacing", "wall", "gap", "length", "height"))
             ):
                 widths.append(float(v))
-    has_support_pillars = bool(re.search(r"支撑柱|支撑微柱|微柱|柱阵|pillar", context_text, flags=re.IGNORECASE))
+    has_support_pillars = bool(
+        re.search(
+            r"(?<!不加)(?<!无)(?<!不含)(?<!没有)(?<!不放)(?<!不设)(?:支撑柱|支撑微柱|微柱|柱阵|pillar)",
+            context_text,
+            flags=re.IGNORECASE,
+        )
+    ) and not bool(re.search(r"(?:不加|无需|不要|去掉|without|no)\s*(?:任何)?(?:支撑柱|支撑微柱|微柱|柱阵|pillar)", context_text, flags=re.IGNORECASE))
     if widths and h_um > 0 and not is_multilayer:
         max_w = max(widths)
         min_w = min(widths)

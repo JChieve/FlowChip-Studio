@@ -324,6 +324,7 @@ class ChipBuilder:
         self._alignment_spec: dict[str, float] | None = None
         self._ports: list[dict[str, Any]] = []
         self._port_names: set[str] = set()
+        self._well_circles: list[tuple[str, float, float, float]] = []
         self._annotations: list[dict[str, Any]] = []
         self._adaptive_fillet_cfg: dict[str, float] | None = (
             {"max_radius": 25.0, "ratio": 0.18, "min_radius": 1.5}
@@ -797,7 +798,10 @@ class ChipBuilder:
         *,
         add: bool = True,
     ) -> ShapeRef:
-        return self.circle(diameter=diameter, center=center, add=add)
+        cx, cy = _as_xy(center)
+        if add and float(diameter) > 0:
+            self._well_circles.append((self._active_layer, cx, cy, float(diameter) / 2.0))
+        return self.circle(diameter=diameter, center=(cx, cy), add=add)
 
     def pillar(
         self,
@@ -808,6 +812,108 @@ class ChipBuilder:
         ref = self.circle(diameter=diameter, center=center, add=False)
         self.subtract(ref)
         return ref
+
+    def support_pillars(
+        self,
+        diameter: float = 20.0,
+        pitch: float = 100.0,
+        min_channel_width: float = 200.0,
+        *,
+        clearance: float | None = None,
+        exclude_ports: bool = True,
+    ) -> ShapeRef:
+        """Deterministically place symmetric PDMS anti-collapse support pillars in ALL wide regions (>= min_channel_width).
+
+        Uses morphological erosion (`domain.buffer(-(min_channel_width/2 - 1))`) so narrow channels,
+        throats, and small chambers are mathematically excluded without manual coordinate arithmetic.
+        Call AFTER adding the fluid channels/trees and wells on the active layer.
+        """
+        from shapely.prepared import prep as shp_prep
+
+        d = float(diameter)
+        p = float(pitch)
+        min_w = float(min_channel_width)
+        if d <= 0 or p <= d or min_w <= d:
+            raise ValueError(
+                f"support_pillars requires diameter > 0 ({d}), pitch > diameter ({p}), and min_channel_width > diameter ({min_w})"
+            )
+        if not self._solids:
+            return ShapeRef(geom=Polygon())
+
+        r = d / 2.0
+        if clearance is not None:
+            wall_clear = float(clearance)
+            if wall_clear < 0:
+                raise ValueError(f"support_pillars clearance must be >= 0, got {wall_clear}")
+        else:
+            wall_clear = min(max(d, min(40.0, min_w * 0.2)), max(1.0, min_w * 0.5 - r - 1.0))
+        domain = unary_union(self._solids)
+        if not domain.is_valid:
+            domain = domain.buffer(0)
+        if domain.is_empty:
+            return ShapeRef(geom=Polygon())
+
+        # Erode by (min_w / 2 - 1) so channels of exact width == min_w survive as a centerline ribbon
+        # while narrower channels (< min_w) vanish completely.
+        erode_r = max(r + 1.0, min_w * 0.5 - 1.0)
+        wide_core = domain.buffer(-erode_r, join_style=2)
+        if wide_core.is_empty:
+            return ShapeRef(geom=Polygon())
+
+        margin = r + wall_clear
+        expand_r = max(0.0, erode_r - margin)
+        safe_zone = wide_core.buffer(expand_r, join_style=2) if expand_r > 0 else wide_core
+        inner_safe = domain.buffer(-margin, join_style=2)
+        if inner_safe.is_empty:
+            return ShapeRef(geom=Polygon())
+        safe_zone = safe_zone.intersection(inner_safe)
+        if self._cuts:
+            safe_zone = safe_zone.difference(unary_union(self._cuts).buffer(margin, quad_segs=8))
+        if exclude_ports:
+            well_masks = [
+                Point(wx, wy).buffer(wr + r + 15.0, quad_segs=12)
+                for lname, wx, wy, wr in self._well_circles
+                if lname == self._active_layer
+            ]
+            for pt in self._ports:
+                if str(pt.get("layer") or "main") != self._active_layer:
+                    continue
+                pd = float(pt.get("diameter_um") or pt.get("port_diameter_um") or 0.0)
+                if pd > 0:
+                    c = pt.get("center_um") or [0.0, 0.0]
+                    well_masks.append(Point(float(c[0]), float(c[1])).buffer(pd / 2.0 + r + 15.0, quad_segs=12))
+            if well_masks:
+                safe_zone = safe_zone.difference(unary_union(well_masks))
+        if safe_zone.is_empty:
+            return ShapeRef(geom=Polygon())
+
+        minx, miny, maxx, maxy = safe_zone.bounds
+        cx = (minx + maxx) / 2.0
+        cy = (miny + maxy) / 2.0
+        nx = int(math.ceil((maxx - minx) / (2.0 * p))) + 1
+        ny = int(math.ceil((maxy - miny) / (2.0 * p))) + 1
+        prepared = shp_prep(safe_zone)
+        pillars: list[Polygon] = []
+        for ix in range(-nx, nx + 1):
+            px = cx + ix * p
+            if px < minx - 1e-6 or px > maxx + 1e-6:
+                continue
+            for iy in range(-ny, ny + 1):
+                py = cy + iy * p
+                if py < miny - 1e-6 or py > maxy + 1e-6:
+                    continue
+                if prepared.contains(Point(px, py)):
+                    pillars.append(Point(px, py).buffer(r, quad_segs=10))
+                    if len(pillars) >= 8000:
+                        break
+            if len(pillars) >= 8000:
+                break
+
+        if not pillars:
+            return ShapeRef(geom=Polygon())
+        cut_geom = unary_union(pillars)
+        self._cuts.append(cut_geom)
+        return ShapeRef(geom=cut_geom)
 
     def polygon(self, points: Sequence[tuple[float, float]], *, add: bool = True) -> ShapeRef:
         poly = Polygon([(float(x), float(y)) for x, y in points])

@@ -101,13 +101,21 @@ def record_actual_geometry(
     lead_symmetry_note = ""
     inlet_pts = [p["center_um"] for p in port_table if "inlet" in p["name"].lower()]
     outlet_pts = [p["center_um"] for p in port_table if "outlet" in p["name"].lower()]
-    hole_xs = [
-        float(pt[0])
-        for sh in shapes
-        if sh.get("kind", "fluid") == "fluid"
-        for ring in (sh.get("holes") or [])
-        for pt in ring
-    ]
+    # Exclude tiny support-pillar holes (span <= 120 um) when larger structural voids (e.g. tree loops) exist
+    all_hole_xs: list[float] = []
+    struct_hole_xs: list[float] = []
+    for sh in shapes:
+        if sh.get("kind", "fluid") != "fluid":
+            continue
+        for ring in sh.get("holes") or []:
+            if not ring:
+                continue
+            rxs = [float(pt[0]) for pt in ring]
+            rys = [float(pt[1]) for pt in ring]
+            all_hole_xs.extend(rxs)
+            if max(max(rxs) - min(rxs), max(rys) - min(rys)) > 120.0:
+                struct_hole_xs.extend(rxs)
+    hole_xs = struct_hole_xs or all_hole_xs
     if len(inlet_pts) == 1 and len(outlet_pts) == 1 and hole_xs:
         in_x, in_y = inlet_pts[0]
         out_x, out_y = outlet_pts[0]

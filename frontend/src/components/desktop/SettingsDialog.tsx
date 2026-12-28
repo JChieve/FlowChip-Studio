@@ -588,7 +588,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
         <div className="mono flex items-center justify-between border-t border-[var(--border)] pt-3 text-[10.5px] text-[var(--text-3)]">
           <span>FlowChip Studio</span>
-          <span>v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.6.3'}</span>
+          <span>v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '2.6.4'}</span>
         </div>
       </aside>
 
