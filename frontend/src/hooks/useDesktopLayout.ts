@@ -6,17 +6,23 @@ import type { ViewportTab } from '../components/desktop/ViewportPanel';
 const THEME_KEY = 'flowchip_desktop_theme';
 const LEGACY_THEME_KEY = 'fc-desktop-theme';
 
+export type CanvasViewMode = '2d' | '3d' | 'sim';
+export type InspectorTab = 'params' | 'files' | 'versions';
+
 export function useDesktopLayout() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem(THEME_KEY) ?? localStorage.getItem(LEGACY_THEME_KEY);
-    return saved === 'light' ? 'light' : 'dark';
+    return saved === 'dark' ? 'dark' : 'light';
   });
   const [activeNav, setActiveNav] = useState<DesktopNav>('workbench');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewportOpen, setViewportOpen] = useState(true);
-  const [viewportPct, setViewportPct] = useState(48);
+  const [viewportPct, setViewportPct] = useState(62);
   const [resizing, setResizing] = useState(false);
   const [viewportTab, setViewportTab] = useState<ViewportTab>('preview');
+  const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('2d');
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('params');
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<DesktopSettingsTab>('providers');
@@ -66,6 +72,12 @@ export function useDesktopLayout() {
     setResizing,
     viewportTab,
     setViewportTab,
+    canvasViewMode,
+    setCanvasViewMode,
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorTab,
+    setInspectorTab,
     commandOpen,
     setCommandOpen,
     settingsOpen,

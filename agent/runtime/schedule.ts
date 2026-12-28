@@ -103,19 +103,23 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           await rpc("progress",{...ref,stage:"failed",note:"连续达到输出上限，已停止重试"});
           throw Error("MODEL_MAX_TOKENS");
         }
-        stalls.push(reason);
-        if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
-          throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
         const reasoningRunaway = Boolean(r.reasoning_runaway) || (
           Boolean(r.truncated) && !(r.text || "").trim() && !r.calls.length && !r.invalid
         );
+        if (reasoningRunaway && !disableThinking) {
+          disableThinking = true;
+          reasoningEffort = undefined;
+          if (tools.length) force = true;
+          await rpc("progress",{...ref,stage:"retry",note:"推理思考耗时过长，已切换直接输出模式继续生成"});
+          messages.push({role:"user", content:"上轮思考耗时过长且未调用工具（已自动关闭长思考模式）。请立即调用授权工具输出核心骨架草稿（优先使用内置参数化组件如 bifurcation_tree，交给引擎校验后再精修）。"});
+          continue;
+        }
+        stalls.push(reason);
+        if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
+          throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
         if (reasoningRunaway) {
-          if (r.reasoning_effort_unsupported || reasoningEffort === "low") {
-            disableThinking = true;
-            reasoningEffort = undefined;
-          } else {
-            reasoningEffort = "low";
-          }
+          disableThinking = true;
+          reasoningEffort = undefined;
           if (tools.length) force = true;
         } else if (r.truncated && !["review","audit"].includes(role)) {
           const baseMax = Number(r.max_tokens) || 16384;

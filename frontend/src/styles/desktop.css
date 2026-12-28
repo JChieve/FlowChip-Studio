@@ -8,7 +8,7 @@
     "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace;
 
-  --titlebar-h: 38px;
+  --titlebar-h: 42px;
   --rail-w: 48px;
   --statusbar-h: 24px;
 }
@@ -242,20 +242,22 @@ code,
   user-select: none;
 }
 
+/* Bottom-Center Frosted Glass Floating CAD Dock (Shapr3D / Figma style) */
 .canvas-toolbar {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 12;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 10px;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 999px;
   border: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-md);
 }
 

@@ -62,7 +62,7 @@ def build(chip: ChipBuilder):
 #### Built-in Parametric Components
 - `tv = chip.add(tesla_valve(stages=4, channel_width=120, stage_length=900, loop_offset=340, bypass_width=100, start=(0, 0)))` — true alternating smooth Bezier teardrop Tesla valve; connect wells to `tv.inlets[0]` and `tv.outlets[0]`!
 - `sp = chip.add(serpentine(width=100, amplitude=400, pitch=400, cycles=4, start=(0, 0)))` — connect to `sp.inlets[0]` / `sp.outlets[0]`
-- `bt = chip.add(bifurcation_tree(levels=2, channel_width=100, branch_length=800, leaf_pitch=600, start=(0, 0)))` — `bt.inlets[0]`, `bt.outlets` (list of `2**levels` anchors)
+- `bt = chip.add(bifurcation_tree(levels=6, widths=[400, 283, 200, 141, 100, 71, 50], branch_length=300, leaf_pitch=100, start=(0, 0), direction="split"))` — **zero-notch orthogonal Murray-law binary tree** (`direction="split"` for 1→2^m with `bt.inlets[0]` & `bt.outlets`; `direction="merge"` for 2^m→1 collector with `bt.inlets` at `start.x` & `bt.outlets[0]`). Always prefer this over hand-coding multi-level tree loops!
 - `gt = chip.add(gradient_tree(inlets=2, stages=4, channel_width=80, stage_length=1200, pitch_y=600, start=(0, 0)))` — `gt.inlets`, `gt.outlets` (`inlets + stages` anchors)
 - `sr = chip.add(spiral(turns=3.0, channel_width=180, inner_radius=800, spacing=360, center=(0, 0)))` — `sr.inlets[0]`, `sr.outlets[0]`
 - `chip.subtract(pillar_array(bounds=(xmin, ymin, xmax, ymax), diameter=60, pitch_x=160, pitch_y=160, stagger_x=80))` — **MUST use `chip.subtract(...)`, NEVER `chip.add(...)`** (pillars are solid obstacles cut out of the fluid chamber)!

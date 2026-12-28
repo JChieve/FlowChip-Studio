@@ -67,16 +67,14 @@ import {
   sanitizeDesignForSubmit,
 } from './utils/designHelpers';
 import { TitleBar } from './components/desktop/TitleBar';
-import { ActivityRail, type DesktopNav } from './components/desktop/ActivityRail';
 import { ProjectSidebar } from './components/desktop/ProjectSidebar';
 import { ChatWorkbench, type ProjectRunItem } from './components/desktop/ChatWorkbench';
-import { ViewportPanel, type ViewportTab } from './components/desktop/ViewportPanel';
+import { ViewportPanel } from './components/desktop/ViewportPanel';
 import { deriveViewportBuffers } from './utils/viewportBuffer';
 import { TemplatesView } from './components/desktop/TemplatesView';
 import type { StandardChipTemplate } from './presets/standardChips';
 import { TelemetryView } from './components/desktop/TelemetryView';
-import { StatusBar } from './components/desktop/StatusBar';
-import { SettingsDialog, type DesktopSettingsTab } from './components/desktop/SettingsDialog';
+import { SettingsDialog } from './components/desktop/SettingsDialog';
 import { CommandPalette } from './components/desktop/CommandPalette';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -137,6 +135,12 @@ export const App: React.FC = () => {
     setResizing,
     viewportTab,
     setViewportTab,
+    canvasViewMode,
+    setCanvasViewMode,
+    inspectorOpen,
+    setInspectorOpen,
+    inspectorTab,
+    setInspectorTab,
     commandOpen,
     setCommandOpen,
     settingsOpen,
@@ -1409,37 +1413,62 @@ export const App: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (viewportTab === 'sim') {
+      setCanvasViewMode('sim');
+    } else if (viewportTab === 'preview' && canvasViewMode === 'sim') {
+      setCanvasViewMode('2d');
+    } else if (viewportTab === 'params' || viewportTab === 'files' || viewportTab === 'versions') {
+      setInspectorOpen(true);
+      setInspectorTab(viewportTab);
+    }
+  }, [viewportTab]);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      {/* 1. Native Frameless Desktop TitleBar */}
+      {/* 1. Single Minimalist Top Command Bar */}
       <TitleBar
         projectName={activeProjectName}
         runStatus={liveRun?.status ?? null}
+        activeNav={activeNav}
+        onSelectNav={setActiveNav}
+        canvasViewMode={canvasViewMode}
+        onChangeCanvasViewMode={(mode) => {
+          setViewportOpen(true);
+          setCanvasViewMode(mode);
+          setViewportTab(mode === 'sim' ? 'sim' : 'preview');
+        }}
+        cadBuffering={Boolean(viewportBuffers.cad)}
+        simBuffering={Boolean(viewportBuffers.sim)}
         sidebarOpen={sidebarOpen}
         viewportOpen={viewportOpen}
+        inspectorOpen={inspectorOpen}
+        inspectorBadgeCount={liveArtifacts.length}
+        apiHealthy={apiHealthy}
+        apiBaseUrl={apiBaseUrl}
+        settingsAlert={
+          invalidAgentRoles.length > 0 ||
+          Boolean(capabilities && !capabilities.model_configured) ||
+          apiHealthy === false
+        }
         theme={theme}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleViewport={() => setViewportOpen((v) => !v)}
+        onToggleInspector={() => {
+          setViewportOpen(true);
+          setInspectorOpen((v) => !v);
+        }}
+        onOpenSettings={(tab) => {
+          setSettingsTab(tab ?? (invalidAgentRoles.length > 0 ? 'agents' : 'providers'));
+          setSettingsOpen(true);
+          void refreshModelsAndCaps();
+        }}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenCommandPalette={() => setCommandOpen(true)}
       />
 
-      {/* 2. Main Desktop Body: Activity Rail + Active View */}
+      {/* 2. Main Frameless Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <ActivityRail
-          activeNav={activeNav}
-          onSelectNav={setActiveNav}
-          onOpenSettings={() => {
-            setSettingsTab(invalidAgentRoles.length > 0 ? 'agents' : 'providers');
-            setSettingsOpen(true);
-            void refreshModelsAndCaps();
-          }}
-          settingsAlert={
-            invalidAgentRoles.length > 0 ||
-            Boolean(capabilities && !capabilities.model_configured) ||
-            apiHealthy === false
-          }
-        />
 
         {activeNav === 'workbench' && (
           <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1493,7 +1522,8 @@ export const App: React.FC = () => {
                 onLiveDecision={(d) => void handleLiveDecision(d)}
                 onEditParams={() => {
                   setViewportOpen(true);
-                  setViewportTab('params');
+                  setInspectorOpen(true);
+                  setInspectorTab('params');
                 }}
                 modelConfigs={modelConfigs}
                 selectedModelConfigId={effectiveSelectedModelConfigId}
@@ -1550,6 +1580,11 @@ export const App: React.FC = () => {
                       <ViewportPanel
                         activeTab={viewportTab}
                         onChangeTab={setViewportTab}
+                        canvasViewMode={canvasViewMode}
+                        inspectorOpen={inspectorOpen}
+                        inspectorTab={inspectorTab}
+                        onChangeInspectorTab={setInspectorTab}
+                        onCloseInspector={() => setInspectorOpen(false)}
                         hasDesign={Boolean(
                           liveRunDesign ||
                             serverPreview ||
@@ -1661,25 +1696,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* 3. Bottom Desktop Status Bar */}
-      <StatusBar
-        apiHealthy={apiHealthy}
-        localMode={localMode}
-        apiBaseUrl={apiBaseUrl}
-        capabilities={capabilities}
-        agentMode={agentMode}
-        agentModels={agentModels}
-        modelConfigs={modelConfigs}
-        selectedModelConfigId={effectiveSelectedModelConfigId}
-        invalidRoleCount={invalidAgentRoles.length}
-        onOpenSettings={(tab) => {
-          setSettingsTab(tab);
-          setSettingsOpen(true);
-          if (tab === 'providers' || tab === 'agents') void refreshModelsAndCaps();
-        }}
-      />
-
-      {/* 4. Settings Dialog */}
+      {/* 3. Settings Dialog */}
       <SettingsDialog
         isOpen={settingsOpen}
         needsApiSetup={Boolean(

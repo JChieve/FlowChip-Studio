@@ -56,33 +56,68 @@ def bifurcation_tree(
     branch_length: float = 800.0,
     leaf_pitch: float = 600.0,
     start: Anchor | tuple[float, float] = (0.0, 0.0),
+    *,
+    widths: Sequence[float] | None = None,
+    direction: str = "split",
 ) -> ShapeRef:
-    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
-    lv = max(1, min(6, int(levels)))
-    n_leaves = 2 ** lv
-    parts = []
+    """Zero-notch orthogonal symmetric binary tree (1->2^m split or 2^m->1 merge).
 
-    def _build(x: float, y: float, depth: int, span: float) -> list[Anchor]:
+    Supports per-level Murray-law `widths` (length `levels + 1`, from trunk `widths[0]`
+    to leaf `widths[levels]`). Uses square-capped T-junctions so every 90-deg corner
+    is mathematically full-mitered with zero staircase notches or V-spikes.
+    """
+    x0, y0 = (start.x, start.y) if isinstance(start, Anchor) else (float(start[0]), float(start[1]))
+    lv = max(1, min(8, int(levels)))
+    n_leaves = 2 ** lv
+    is_merge = str(direction or "split").strip().lower() in ("merge", "collect", "collector", "reverse")
+
+    if widths is not None and len(widths) >= 2:
+        w_seq = [max(1.0, float(w)) for w in widths]
+        while len(w_seq) < lv + 1:
+            w_seq.append(w_seq[-1])
+        w_seq = w_seq[: lv + 1]
+    else:
+        w_seq = [max(1.0, float(channel_width))] * (lv + 1)
+
+    parts = []
+    # Build canonical left-to-right split tree rooted at x=0, then shift/mirror if merge
+    def _build(x: float, y: float, level_idx: int, span: float) -> list[tuple[float, float]]:
+        w = w_seq[level_idx]
         x_mid = x + branch_length * 0.5
-        parts.append(LineString([(x, y), (x_mid, y)]).buffer(channel_width / 2.0, cap_style=3))
-        if depth == 0:
+        parts.append(LineString([(x, y), (x_mid, y)]).buffer(w / 2.0, cap_style=3))
+        if level_idx == lv:
             x_end = x + branch_length
-            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(channel_width / 2.0, cap_style=3))
-            return [Anchor(x_end, y, 1.0, 0.0, channel_width)]
+            parts.append(LineString([(x_mid, y), (x_end, y)]).buffer(w / 2.0, cap_style=2))
+            return [(x_end, y)]
+        w_child = w_seq[level_idx + 1]
         dy = span / 2.0
-        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(channel_width / 2.0, cap_style=3))
-        upper = _build(x_mid, y + dy, depth - 1, span / 2.0)
-        lower = _build(x_mid, y - dy, depth - 1, span / 2.0)
+        parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(w_child / 2.0, cap_style=3))
+        upper = _build(x_mid, y + dy, level_idx + 1, span / 2.0)
+        lower = _build(x_mid, y - dy, level_idx + 1, span / 2.0)
         return lower + upper
 
     total_span = (n_leaves / 2.0) * leaf_pitch
-    leaves = _build(x0, y0, lv, total_span)
-    leaves.sort(key=lambda a: a.y)
-    return ShapeRef(
-        geom=unary_union(parts),
-        inlets=[Anchor(x0, y0, -1.0, 0.0, channel_width)],
-        outlets=leaves,
-    )
+    rel_leaves = _build(0.0, 0.0, 0, total_span)
+    rel_leaves.sort(key=lambda pt: pt[1])
+    total_dx = rel_leaves[0][0] if rel_leaves else branch_length * (lv + 1)
+
+    geom = unary_union(parts)
+    if is_merge:
+        # Mirror horizontally so leaves are at x=x0 (inlets) and single trunk exits right at x=x0+total_dx
+        from shapely.affinity import scale as shp_scale, translate as shp_translate
+
+        geom = shp_scale(geom, xfact=-1.0, yfact=1.0, origin=(0.0, 0.0))
+        geom = shp_translate(geom, xoff=x0 + total_dx, yoff=y0)
+        leaf_anchors = [Anchor(x0, y0 + ly, -1.0, 0.0, w_seq[lv]) for _, ly in rel_leaves]
+        trunk_anchor = Anchor(x0 + total_dx, y0, 1.0, 0.0, w_seq[0])
+        return ShapeRef(geom=geom, inlets=leaf_anchors, outlets=[trunk_anchor])
+
+    from shapely.affinity import translate as shp_translate
+
+    geom = shp_translate(geom, xoff=x0, yoff=y0)
+    leaf_anchors = [Anchor(x0 + lx, y0 + ly, 1.0, 0.0, w_seq[lv]) for lx, ly in rel_leaves]
+    trunk_anchor = Anchor(x0, y0, -1.0, 0.0, w_seq[0])
+    return ShapeRef(geom=geom, inlets=[trunk_anchor], outlets=leaf_anchors)
 
 
 def gradient_tree(

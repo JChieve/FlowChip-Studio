@@ -11,6 +11,7 @@ import {
   Play,
   Sliders,
   Waves,
+  X,
 } from 'lucide-react';
 import type {
   ArtifactItem,
@@ -21,6 +22,7 @@ import type {
   SimulationMetrics,
   VersionRecord,
 } from '../../types';
+import type { CanvasViewMode, InspectorTab } from '../../hooks/useDesktopLayout';
 import { ChipCanvas } from '../ChipCanvas';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { ParamInspector } from './ParamInspector';
@@ -38,6 +40,11 @@ export type ViewportTab = 'preview' | 'sim' | 'params' | 'files' | 'versions';
 export interface ViewportPanelProps {
   activeTab: ViewportTab;
   onChangeTab: (tab: ViewportTab) => void;
+  canvasViewMode: CanvasViewMode;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  onChangeInspectorTab: (tab: InspectorTab) => void;
+  onCloseInspector: () => void;
   hasDesign?: boolean;
   design: Design;
   onChangeDesign: (next: Design) => void;
@@ -71,8 +78,11 @@ export interface ViewportPanelProps {
 }
 
 export const ViewportPanel: React.FC<ViewportPanelProps> = ({
-  activeTab,
-  onChangeTab,
+  canvasViewMode,
+  inspectorOpen,
+  inspectorTab,
+  onChangeInspectorTab,
+  onCloseInspector,
   hasDesign = true,
   design,
   onChangeDesign,
@@ -104,13 +114,10 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   onRunSimulation,
   onRequestScriptParamUpdate,
 }) => {
-  const [previewMode, setPreviewMode] = useState<'2d' | '3d'>('2d');
   const [simViewMode, setSimViewMode] = useState<'2d' | '3d'>('2d');
   const [simField, setSimField] = useState<'velocity' | 'pressure' | 'streamlines'>('velocity');
 
-  const tabs: Array<{ id: ViewportTab; label: string; count?: number; buffering?: boolean; icon: React.ReactNode }> = [
-    { id: 'preview', label: '预览', buffering: Boolean(cadBuffer), icon: <Layers className="h-3.5 w-3.5" /> },
-    { id: 'sim', label: '仿真', buffering: Boolean(simBuffer), icon: <Waves className="h-3.5 w-3.5" /> },
+  const inspectorTabs: Array<{ id: InspectorTab; label: string; count?: number; icon: React.ReactNode }> = [
     { id: 'params', label: '参数', icon: <Sliders className="h-3.5 w-3.5" /> },
     { id: 'files', label: '文件', count: artifacts.length || undefined, icon: <FileCode2 className="h-3.5 w-3.5" /> },
     { id: 'versions', label: '版本', count: versions.length || undefined, icon: <GitBranch className="h-3.5 w-3.5" /> },
@@ -128,88 +135,10 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
   }, [has3DFieldArt, simViewMode, simField3D, sim3DLoading, onLoadSimField3D]);
 
   return (
-    <aside className="flex min-w-0 flex-1 flex-col bg-[var(--bg-sidebar)]">
-      {/* Top Engineering Viewport Bar */}
-      <div className="flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-2.5">
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-lg bg-[var(--surface-2)] p-0.5">
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onChangeTab(tab.id)}
-                className={`relative flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-medium transition-all ${
-                  active
-                    ? 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-xs'
-                    : 'border border-transparent bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-                {tab.buffering && (
-                  <span
-                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]"
-                    aria-label="处理中"
-                  />
-                )}
-                {tab.count !== undefined && (
-                  <span className="mono rounded-full bg-[var(--surface-2)] px-1.5 text-[10px] text-[var(--text-2)]">
-                    {tab.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {activeTab === 'preview' && hasDesign && (
-            <div className="flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-[11px] shadow-xs">
-              <button
-                type="button"
-                onClick={() => setPreviewMode('2d')}
-                className={`cursor-pointer rounded-md border-0 px-2.5 py-0.5 font-semibold transition-colors ${
-                  previewMode === '2d'
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
-                }`}
-              >
-                2D
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewMode('3d')}
-                className={`cursor-pointer rounded-md border-0 px-2.5 py-0.5 font-semibold transition-colors ${
-                  previewMode === '3d'
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                    : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
-                }`}
-              >
-                3D
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            disabled={exportingDxf || !hasDesign}
-            onClick={onExportCurrentDxf}
-            className="fc-btn fc-btn-secondary h-7 rounded-lg px-2.5 text-[11.5px] font-medium"
-            title={hasDesign ? '导出当前几何的标准 DXF 图纸' : '生成或加载芯片设计后可导出 DXF'}
-          >
-            {exportingDxf ? (
-              <Loader2 className="fc-spin h-3 w-3" />
-            ) : (
-              <Download className="h-3 w-3" />
-            )}
-            <span>{exportingDxf ? '导出中…' : '导出 DXF'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Tab Content */}
-      <div className="relative min-h-0 flex-1 overflow-hidden">
-        {activeTab === 'preview' && (
+    <aside className="flex min-w-0 flex-1 overflow-hidden bg-[var(--bg)]">
+      {/* Edge-to-Edge Frameless CAD / Simulation Canvas */}
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        {(canvasViewMode === '2d' || canvasViewMode === '3d') && (
           <div className="relative h-full w-full">
             {!hasDesign && !cadBuffer ? (
               <div className="fc-empty-canvas flex h-full flex-col items-center justify-center px-6 text-center">
@@ -237,7 +166,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
               </div>
             ) : (
               <>
-            {previewMode === '2d' ? (
+            {canvasViewMode === '2d' ? (
               <ChipCanvas
                 mode="preview"
                 design={design}
@@ -249,10 +178,8 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             ) : (
               <ErrorBoundary
                 title="3D CAD 视图渲染失败"
-                description="WebGL 上下文初始化或 3D 几何构建异常，可切换回 2D 矢量视图继续设计。"
+                description="WebGL 上下文初始化或 3D 几何构建异常，可切回顶部「2D 图纸」继续设计。"
                 resetKey={`${design.chip_type}-${selectedVersionId ?? 'live'}`}
-                actionLabel="切换回 2D 视图"
-                onFallbackAction={() => setPreviewMode('2d')}
               >
                 <Suspense
                   fallback={
@@ -274,7 +201,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
 
             {/* Pending Draft Preview Banner */}
             {hasPendingConfirmation && !cadBuffer && (
-              <div className="pointer-events-none absolute top-12 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
+              <div className="pointer-events-none absolute top-4 left-1/2 z-10 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--warning)]/40 bg-[var(--surface)]/92 px-3.5 py-1.5 text-[11.5px] shadow-[var(--shadow-md)] backdrop-blur">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
                 <span className="font-medium text-[var(--warning)]">候选方案预览 · 尚未生成正式 CAD</span>
                 <span className="hidden text-[11px] text-[var(--text-2)] sm:inline">
@@ -286,8 +213,8 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             {/* Floating Viewport HUD (bottom-right in 2D to avoid colliding with scalebar/coords at bottom-left) */}
             <div
               className={`pointer-events-none absolute bottom-3 ${
-                previewMode === '2d' ? 'right-3' : 'left-3'
-              } max-w-[calc(100%-220px)] flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/92 px-2.5 py-1.5 text-[11px] backdrop-blur`}
+                canvasViewMode === '2d' ? 'right-3' : 'left-3'
+              } hidden max-w-[340px] flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface)]/90 px-2.5 py-1.5 text-[11px] backdrop-blur xl:flex`}
             >
               <span className="font-medium text-[var(--text)]">
                 {CHIP_TYPE_LABELS[design.chip_type] || design.chip_type}
@@ -325,7 +252,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           </div>
         )}
 
-        {activeTab === 'sim' && (
+        {canvasViewMode === 'sim' && (
           <div className="relative flex h-full flex-col overflow-hidden">
             <div className="fc-scroll flex h-full flex-col gap-3 p-3.5">
             {!simConverged ? (
@@ -473,13 +400,55 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             {simBuffer && <ViewportBufferOverlay buffer={simBuffer} />}
           </div>
         )}
+      </div>
 
-        {activeTab === 'params' && (
+      {/* Collapsible Right Inspector Drawer (Params / Files / Versions) */}
+      {inspectorOpen && (
+        <div className="flex w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-sidebar)] shadow-md">
+          <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--border)] px-2.5">
+            <div className="flex items-center gap-0.5 rounded-lg bg-[var(--surface-2)] p-0.5">
+              {inspectorTabs.map((tab) => {
+                const active = inspectorTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => onChangeInspectorTab(tab.id)}
+                    className={`flex h-6 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-all ${
+                      active
+                        ? 'border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-xs'
+                        : 'border border-transparent bg-transparent text-[var(--text-3)] hover:text-[var(--text-2)]'
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined && (
+                      <span className="mono rounded-full bg-[var(--surface-2)] px-1 text-[10px] text-[var(--text-2)]">
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={onCloseInspector}
+              aria-label="收起属性抽屉"
+              title="收起属性抽屉"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-3)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="relative min-h-0 flex-1 overflow-hidden">
+        {inspectorTab === 'params' && (
           !hasDesign ? (
             <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center text-[12px] text-[var(--text-3)]">
               <Sliders className="h-7 w-7 opacity-50" />
               <div className="text-[13px] font-medium text-[var(--text-2)]">尚无芯片设计参数</div>
-              <div className="max-w-[280px] leading-relaxed">
+              <div className="max-w-[260px] leading-relaxed">
                 请在左侧输入微流控芯片需求，AI 生成方案后将在此动态展示本项目专属尺寸与边界参数。
               </div>
             </div>
@@ -498,8 +467,24 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           )
         )}
 
-        {activeTab === 'files' && (
-          <div className="fc-scroll flex h-full flex-col gap-2 p-3.5">
+        {inspectorTab === 'files' && (
+          <div className="fc-scroll flex h-full flex-col gap-2 p-3">
+            {hasDesign && (
+              <button
+                type="button"
+                disabled={exportingDxf}
+                onClick={onExportCurrentDxf}
+                className="fc-btn fc-btn-secondary w-full justify-center py-1.5 text-[11.5px]"
+                title="直接导出当前实时预览几何的标准 DXF"
+              >
+                {exportingDxf ? (
+                  <Loader2 className="fc-spin h-3.5 w-3.5" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>{exportingDxf ? '正在导出 DXF…' : '导出当前预览 DXF'}</span>
+              </button>
+            )}
             {artifacts.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-[12px] text-[var(--text-3)]">
                 <Box className="h-6 w-6 opacity-60" />
@@ -559,7 +544,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
           </div>
         )}
 
-        {activeTab === 'versions' && (
+        {inspectorTab === 'versions' && (
           <div className="fc-scroll flex h-full flex-col gap-2 p-3.5">
             {versions.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-[12px] text-[var(--text-3)]">
@@ -600,7 +585,9 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
             )}
           </div>
         )}
-      </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
