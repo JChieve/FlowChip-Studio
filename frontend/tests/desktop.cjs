@@ -48,7 +48,9 @@ async function smoke() {
     server.on('error',e=>e.code==='EADDRINUSE'?resolve():reject(e));
     server.listen(18765,'127.0.0.1',resolve);
   });
-  const child = spawn(process.argv[2] || path.join(root,'.venv','Scripts','python.exe'),
+  const venvPython = path.join(root, '.venv', 'Scripts', 'python.exe');
+  const defaultPython = fs.existsSync(venvPython) ? venvPython : 'python';
+  const child = spawn(process.argv[2] || defaultPython,
     process.argv[2]?['--stdio']:['-m','backend.local_launcher','--stdio'],
     {cwd:root, windowsHide:true, env:{...process.env,NO_PROXY:'127.0.0.1,localhost',FLOWCHIP_DATA:dir},stdio:['pipe','pipe','inherit']});
   const pipe=connect(child, e=>{if(child.exitCode!==0) console.error(e);});
