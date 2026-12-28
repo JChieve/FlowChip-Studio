@@ -980,6 +980,17 @@ class ChipBuilder:
     ) -> ShapeRef:
         x1, y1 = _as_xy(a1)
         x2, y2 = _as_xy(a2)
+        # Embed Anchor endpoints slightly inward along (-nx, -ny) so flat-capped channels
+        # joining curved boundaries (e.g. `w_in.right`) form a watertight union without tangent gaps.
+        embed = max(2.0, min(float(width) * 0.25, 40.0))
+        if isinstance(a1, Anchor) and (abs(a1.nx) > 1e-6 or abs(a1.ny) > 1e-6):
+            n1 = math.hypot(a1.nx, a1.ny)
+            x1 -= (a1.nx / n1) * embed
+            y1 -= (a1.ny / n1) * embed
+        if isinstance(a2, Anchor) and (abs(a2.nx) > 1e-6 or abs(a2.ny) > 1e-6):
+            n2 = math.hypot(a2.nx, a2.ny)
+            x2 -= (a2.nx / n2) * embed
+            y2 -= (a2.ny / n2) * embed
         if mode == "straight":
             return self.channel((x1, y1), (x2, y2), width=width)
         if mode == "manhattan":

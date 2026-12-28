@@ -20,9 +20,9 @@ def create(client, **fields):
 def test_output_limit(monkeypatch):
     monkeypatch.delenv("FLOWCHIP_LLM_MIN_MAX_TOKENS", raising=False)
     config = llm.ModelConfig(**CONFIG).private_dict()
-    assert config["max_tokens"] == 8192
+    assert config["max_tokens"] == 16384
     for limit in (512, 4096, 8192, 131072):
-        assert llm.create_model(config | {"max_tokens": limit}).max_tokens == limit
+        assert llm.create_model(config | {"max_tokens": limit}, strict_limits=True).max_tokens == limit
 
 
 def test_config_crud_isolation_and_encryption(client):
@@ -101,7 +101,7 @@ def test_openai_protocol_calls(provider):
                           http_client=model.http_client).chat.completions
     assert model.bind_tools([llm_probe]).invoke("hello").text == "ok"
     assert calls[0]["model"] == "test-model"
-    assert calls[0]["max_tokens"] == 8192
+    assert calls[0]["max_tokens"] == 16384
     assert calls[0]["tools"][0]["function"]["name"] == "llm_probe"
     assert "temperature" not in calls[0]
 
@@ -203,10 +203,10 @@ def test_connection_test_and_safe_error(client, monkeypatch):
                 {"name": "connection_probe", "args": {"value": "ok"}, "id": "test"},
             ])
 
-    monkeypatch.setattr(llm, "create_model", lambda config: ProbeModel())
+    monkeypatch.setattr(llm, "create_model", lambda config, **kw: ProbeModel())
     assert client.post(path).json()["tool_calling"]
 
-    def fail(config):
+    def fail(config, **kw):
         raise RuntimeError("secret-test-key upstream message")
 
     monkeypatch.setattr(llm, "create_model", fail)
@@ -258,8 +258,8 @@ def test_vision_image_wire_format(client, monkeypatch, provider):
         return NS(content=[NS(type="text", text="blue")], stop_reason="end_turn", usage=None)
 
     model.client = NS(create=respond, messages=NS(create=respond))
-    monkeypatch.setattr(llm, "create_model", lambda cfg: model)
+    monkeypatch.setattr(llm, "create_model", lambda cfg, **kw: model)
     url = f"/api/model-configs/{config['id']}/test"
     assert client.post(url, json={"vision": True}).json()["ok"]
-    monkeypatch.setattr(model, "invoke", lambda msgs: LLMResponse(content="ok"))
+    monkeypatch.setattr(llm.NativeChatModel, "invoke", lambda self, msgs, **kw: LLMResponse(content="ok"))
     assert client.post(url, json={"vision": True}).json()["error"] == "MODEL_VISION_UNCONFIRMED"

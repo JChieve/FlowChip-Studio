@@ -17,6 +17,42 @@ class Provider(BaseHTTPRequestHandler):
         tools = {t["function"]["name"] for t in request["tools"]}
         if "submit_design_spec" in tools:
             name, args = "submit_design_spec", {"summary_steps": "T", "spec": {"chip_summary": "T"}}
+        elif "propose_cad_script" in tools:
+            name, args = "propose_cad_script", {"script": {
+                "channel_height": 50,
+                "script_summary": "Smoke straight chip",
+                "script_code": (
+                    "def build(chip):\n"
+                    "    chip.set_height(50)\n"
+                    "    w1 = chip.well(500, center=(0, 0))\n"
+                    "    w2 = chip.well(500, center=(1500, 0))\n"
+                    "    chip.channel(w1, w2, width=100)\n"
+                    "    chip.mark_inlet('inlet_1', w1)\n"
+                    "    chip.mark_outlet('outlet_1', w2)\n"
+                ),
+            }}
+        elif "cad_workspace" in tools:
+            has_draft = any(
+                m.get("role") == "tool" and "已创建草稿" in str(m.get("content") or "")
+                for m in request.get("messages") or []
+            )
+            if has_draft:
+                name, args = "cad_workspace", {"action": "finalize"}
+            else:
+                name, args = "cad_workspace", {
+                    "action": "create",
+                    "height": 50,
+                    "summary": "Smoke straight chip",
+                    "code": (
+                        "def build(chip):\n"
+                        "    chip.set_height(50)\n"
+                        "    w1 = chip.well(500, center=(0, 0))\n"
+                        "    w2 = chip.well(500, center=(1500, 0))\n"
+                        "    chip.channel(w1, w2, width=100)\n"
+                        "    chip.mark_inlet('inlet_1', w1)\n"
+                        "    chip.mark_outlet('outlet_1', w2)\n"
+                    ),
+                }
         elif "propose_design" in tools:
             name, args = "propose_design", {"design": {"chip_type": "T_junction", "geometry": {
                 "unit": "um", "continuous_channel_width": 100, "continuous_channel_length": 1500,

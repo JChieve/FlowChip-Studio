@@ -341,7 +341,9 @@ def register_routes(app, owner):
         }
         started = time.monotonic()
         try:
-            base_model = llm.create_model(probe_config, strict_limits=True).with_disable_thinking(True)
+            base_model = llm.create_model(probe_config, strict_limits=True)
+            if hasattr(base_model, "with_disable_thinking"):
+                base_model = base_model.with_disable_thinking(True)
             if is_vision:
                 resp = base_model.invoke([
                     LLMMessage(

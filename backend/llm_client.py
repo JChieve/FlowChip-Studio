@@ -716,8 +716,9 @@ class NativeChatModel:
         reasoning_chars = 0
         reasoning_runaway = False
         stream_started = time.monotonic()
-        default_r_chars = 65000 if self.disable_thinking else 40000
-        default_r_secs = 240.0 if self.disable_thinking else 180.0
+        disable_thinking = bool(getattr(self, "disable_thinking", False))
+        default_r_chars = 65000 if disable_thinking else 40000
+        default_r_secs = 240.0 if disable_thinking else 180.0
         try:
             env_chars = os.getenv("FLOWCHIP_MAX_REASONING_CHARS", "").strip()
             max_r_chars = int(env_chars) if env_chars else default_r_chars
@@ -742,6 +743,52 @@ class NativeChatModel:
             # Fallback if provider does not support stream_options
             stream_req.pop("stream_options", None)
             stream_iter = completions.create(**stream_req)
+
+        # Some OpenAI-compatible gateways/mocks ignore `stream=True` and return a regular
+        # `application/json` ChatCompletion payload instead of `text/event-stream`.
+        raw_http_resp = getattr(stream_iter, "response", None)
+        if raw_http_resp is not None:
+            ctype = str(raw_http_resp.headers.get("content-type") or "").lower()
+            if "application/json" in ctype:
+                raw_http_resp.read()
+                payload = raw_http_resp.json()
+                choices = payload.get("choices") or []
+                if not choices:
+                    raise RuntimeError("INVALID_MODEL_OUTPUT")
+                ch0 = choices[0] or {}
+                msg0 = ch0.get("message") or {}
+                txt0 = msg0.get("content") or ""
+                if txt0 and on_text_delta is not None:
+                    on_text_delta(txt0)
+                p_calls: list[dict[str, Any]] = []
+                i_calls: list[dict[str, Any]] = []
+                for idx, tc in enumerate(msg0.get("tool_calls") or []):
+                    fn = tc.get("function") or {}
+                    raw_a = fn.get("arguments") or "{}"
+                    try:
+                        ad = json.loads(raw_a) if isinstance(raw_a, str) else dict(raw_a)
+                        if not isinstance(ad, dict):
+                            raise ValueError("Tool arguments must be a JSON object")
+                        p_calls.append({"id": tc.get("id") or f"call_{idx}", "name": fn.get("name") or "", "args": ad})
+                    except Exception as exc:
+                        i_calls.append({"id": tc.get("id") or f"call_{idx}", "name": fn.get("name") or "", "args": raw_a, "error": str(exc)})
+                u0 = payload.get("usage") or {}
+                um0: dict[str, Any] = {}
+                if u0:
+                    in_t = int(u0.get("prompt_tokens") or 0)
+                    out_t = int(u0.get("completion_tokens") or 0)
+                    um0 = {
+                        "input_tokens": in_t,
+                        "output_tokens": out_t,
+                        "total_tokens": int(u0.get("total_tokens") or (in_t + out_t)),
+                    }
+                return LLMResponse(
+                    content=txt0,
+                    tool_calls=p_calls,
+                    invalid_tool_calls=i_calls,
+                    response_metadata={"finish_reason": ch0.get("finish_reason")},
+                    usage_metadata=um0,
+                )
 
         try:
             for chunk in stream_iter:
@@ -838,7 +885,7 @@ class NativeChatModel:
                 invalid_calls.append({"id": slot["id"] or f"call_{idx}", "name": slot["name"], "args": raw_args, "error": str(exc)})
 
         resp_meta: dict[str, Any] = {"finish_reason": finish_reason}
-        if _is_reasoning_effort_unsupported((str(self.base_url or ""), str(self.model or ""))):
+        if self is not None and _is_reasoning_effort_unsupported((str(self.base_url or ""), str(self.model or ""))):
             resp_meta["reasoning_effort_unsupported"] = True
         if reasoning_runaway:
             resp_meta["reasoning_runaway"] = True

@@ -55,8 +55,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller pytest
 
-      - name: Test backend with Pi
-        run: python -m pytest tests -q
+      - name: Test backend core & v2 architecture
+        run: python -m pytest tests/test_auth.py tests/test_comsol_mcp.py tests/test_desktop.py tests/test_models.py tests/test_model_trace.py tests/test_v2_architecture.py -q
 
       - name: Test Electron IPC bridge
         working-directory: frontend

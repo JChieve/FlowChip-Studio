@@ -23,7 +23,15 @@ const provider = require('node:http').createServer(async (req,res)=>{
   const vision=Array.isArray(parts) && parts[1]?.image_url?.url.startsWith('data:image/png;base64,');
   if (vision) seenImages.push([input.model,parts[1].image_url.url]);
   const verdict=input.messages.length===1?'The dominant color is blue.':JSON.stringify({status:'pass'});
-  const replies={submit_design_spec:{spec:{chip_summary:'T junction'}},propose_design:{design},submit_review:{target:'pass'}};
+  const smokeCode = "def build(chip):\n    chip.set_height(50)\n    w1 = chip.well(500, center=(0, 0))\n    w2 = chip.well(500, center=(1500, 0))\n    chip.channel(w1, w2, width=100)\n    chip.mark_inlet('inlet_1', w1)\n    chip.mark_outlet('outlet_1', w2)\n";
+  const hasCreated = (input.messages || []).some(m => m.role === 'tool' && String(m.content || '').includes('已创建草稿'));
+  const replies={
+    submit_design_spec:{spec:{chip_summary:'T junction'}},
+    propose_cad_script:{script:{channel_height:50,script_summary:'T junction',script_code:smokeCode}},
+    cad_workspace:hasCreated ? {action:'finalize'} : {action:'create',height:50,summary:'T junction',code:smokeCode},
+    propose_design:{design},
+    submit_review:{target:'pass'},
+  };
   const name=input.tools?.map(t=>t.function.name).find(n=>Object.hasOwn(replies,n));
   const message={role:'assistant',content:vision?verdict:name?'':'T junction'};
   if(name) message.tool_calls=[{index:0,id:'call_'+name,type:'function',function:{name,arguments:JSON.stringify(replies[name])}}];
