@@ -249,9 +249,6 @@ class Capabilities:
             team.tell("cad_vision", "comsol_vision", f["notes"])
             root.checkpoint()
             return
-        if op == "tell":
-            team.tell("cad_vision", f["recipient"], f["issue"])
-            return
         if op == "distill":
             source = f["source"]
             owner = root._run_owner()

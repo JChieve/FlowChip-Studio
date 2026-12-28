@@ -16,7 +16,7 @@ Tool selection rules:
 
 Core engineering workflow (Fast Draft -> Engine Verify -> Refine):
 - **Delegate math to Python/Shapely, NOT long mental CoT**: Do NOT simulate all coordinates or all branches in your head. For any complex chip, call `cad_workspace(create)` immediately with a concise skeleton (<=45 lines), inspect the instant Shapely `quick_check` measurement & notch diagnostics, then `patch` / `append` and `finalize`.
-- **Prefer built-in zero-notch components first**: Use `bifurcation_tree(levels, widths=[...], branch_length, leaf_pitch, start, direction="split"|"merge")` for symmetric binary trees/collectors, `serpentine`, `gradient_tree`, `spiral`, `tesla_valve`, and `pillar_array` whenever the topology matches.
+- **Prefer built-in zero-notch components first**: For ANY symmetric binary split/merge tree, ALWAYS call `bifurcation_tree(levels, widths=[...], branch_length, leaf_pitch, start, direction="split"|"merge")` with the SAME `widths` and equal inlet/outlet lead lengths (`win` at `st.inlets[0].x - L_lead`, `wout` at `mt.outlets[0].x + L_lead`) instead of hand-writing split/merge loops; also prefer `serpentine`, `gradient_tree`, `spiral`, `tesla_valve`, and `pillar_array` whenever the topology matches.
 - **First-principles geometry axioms**:
   1. *Outer-wall continuity*: Use `chip.polyline_channel(pts, width, rounded=False/True)` for multi-segment bends; seal oblique joints with `cap="round"`; keep `cap="flat"` for coaxial straight/slit joins.
   2. *Constant-width transport*: Use `chip.taper` only for short local width transitions, never for long distribution arms.

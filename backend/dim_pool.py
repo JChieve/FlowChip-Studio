@@ -97,6 +97,31 @@ def record_actual_geometry(
         for p in ports[:32]
     ]
 
+    # Compute deterministic inlet/outlet lead symmetry when single inlet + single outlet flank a core body with holes
+    lead_symmetry_note = ""
+    inlet_pts = [p["center_um"] for p in port_table if "inlet" in p["name"].lower()]
+    outlet_pts = [p["center_um"] for p in port_table if "outlet" in p["name"].lower()]
+    hole_xs = [
+        float(pt[0])
+        for sh in shapes
+        if sh.get("kind", "fluid") == "fluid"
+        for ring in (sh.get("holes") or [])
+        for pt in ring
+    ]
+    if len(inlet_pts) == 1 and len(outlet_pts) == 1 and hole_xs:
+        in_x, in_y = inlet_pts[0]
+        out_x, out_y = outlet_pts[0]
+        if abs(in_y - out_y) <= 50.0 and out_x > in_x:
+            left_lead = round(min(hole_xs) - in_x, 1)
+            right_lead = round(out_x - max(hole_xs), 1)
+            if left_lead > 0 and right_lead > 0:
+                diff = abs(left_lead - right_lead)
+                if diff > max(120.0, 0.25 * max(left_lead, right_lead)):
+                    lead_symmetry_note = (
+                        f"入口引出段约 {left_lead} μm，出口引出段约 {right_lead} μm（相差 {diff:.0f} μm），"
+                        "若设计要求左右对称请统一进出口引出长度"
+                    )
+
     geom = draft_design.get("geometry") or {}
     actual_dims: dict[str, Any] = {
         "revision": rev,
@@ -108,6 +133,7 @@ def record_actual_geometry(
         "hole_count": summary.get("hole_count", 0),
         "port_count": summary.get("port_count", len(ports)),
         "ports": port_table,
+        "lead_symmetry_note": lead_symmetry_note,
         "corner_notch_count": summary.get("corner_notch_count", 0),
         "corner_notches_sample": summary.get("corner_notches_sample") or [],
         "v_notch_count": summary.get("v_notch_count", 0),
@@ -198,6 +224,8 @@ def format_pool_for_prompt(
                 f"- ⚠ 确定性体检告警: 检测到 {slits} 处极薄 PDMS 窄缝壁（<16 μm，典型原因：相邻立柱/通道中心距小于两级半宽之和 + 40 μm），"
                 f"示例坐标={json.dumps(ssamples[:4], ensure_ascii=False)}"
             )
+        if actual.get("lead_symmetry_note"):
+            lines.append(f"- ⚠ 左右对称性实测: {actual['lead_symmetry_note']}")
     if script_ref.get("key_params"):
         lines.append(f"- CAD 声明关键参数: {json.dumps(script_ref['key_params'], ensure_ascii=False)}")
     if include_script and script_ref.get("script_code"):

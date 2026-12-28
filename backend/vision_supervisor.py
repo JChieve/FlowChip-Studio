@@ -208,11 +208,21 @@ def run_physics_preflight(
         for x in (
             user_request,
             spec.get("topology_notes"),
-            spec.get("dimensions_um"),
         )
     )
     is_multilayer = bool(re.search(r"多层|双层|堆叠|多孔膜|membrane|chip\.layer|z_bottom", context_text, flags=re.IGNORECASE))
     widths = _extract_channel_widths_um(context_text)
+    dims_um = spec.get("dimensions_um")
+    if isinstance(dims_um, dict):
+        for k, v in dims_um.items():
+            kl = str(k or "").lower()
+            if (
+                isinstance(v, (int, float))
+                and 1.0 <= float(v) <= 5000.0
+                and ("width" in kl or "throat" in kl or "宽" in kl)
+                and not any(bad in kl for bad in ("well", "port", "chip", "pillar", "pitch", "spacing", "wall", "gap", "length", "height"))
+            ):
+                widths.append(float(v))
     has_support_pillars = bool(re.search(r"支撑柱|支撑微柱|微柱|柱阵|pillar", context_text, flags=re.IGNORECASE))
     if widths and h_um > 0 and not is_multilayer:
         max_w = max(widths)
@@ -265,7 +275,7 @@ def run_physics_preflight(
 
 def _invoke_vision(cfg: dict[str, Any], messages: list[LLMMessage], invoke=None):
     model = llm.create_model(cfg)
-    if hasattr(model, "with_max_tokens"):
+    if hasattr(model, "with_max_tokens") and not cfg.get("max_tokens"):
         model = model.with_max_tokens(4096)
     if hasattr(model, "with_reasoning_effort"):
         model = model.with_reasoning_effort("low")

@@ -1262,14 +1262,40 @@ class ChipBuilder:
             if not domain.is_valid:
                 domain = domain.buffer(0)
 
-            # Apply optional global morphological fillet BEFORE subtracting micropillars/cuts,
-            # otherwise buffer(+r).buffer(-r) would close and erase holes with radius <= r!
+            # Apply explicit vertex-level fillet BEFORE subtracting micropillars/cuts so:
+            # 1) sharp obstacles (wedges/pillars) remain crisp,
+            # 2) unlike morphological closing `buffer(+r).buffer(-r)`, adjacent parallel channels
+            #    separated by walls < 2*r NEVER fuse together and narrow throats are NEVER swallowed!
             if self.fillet_radius_um and self.fillet_radius_um > 0 and lmeta["kind"] == "fluid":
-                r = self.fillet_radius_um
+                r = float(self.fillet_radius_um)
                 try:
-                    rounded = domain.buffer(r, quad_segs=10).buffer(-r, quad_segs=10)
-                    if not rounded.is_empty and rounded.is_valid and rounded.area > domain.area * 0.5:
-                        domain = rounded
+                    filleted_polys: list[Polygon] = []
+                    for p in self._extract_polys(domain):
+                        new_ext = _adaptive_fillet_ring(
+                            list(p.exterior.coords),
+                            max_radius=r,
+                            ratio=0.4,
+                            min_radius=1.0,
+                        )
+                        new_holes = []
+                        for ring in p.interiors:
+                            if Polygon(ring).area <= 1e-3:
+                                continue
+                            fh = _adaptive_fillet_ring(
+                                list(ring.coords),
+                                max_radius=r,
+                                ratio=0.4,
+                                min_radius=1.0,
+                            )
+                            new_holes.append(fh if len(fh) >= 3 else list(ring.coords))
+                        cand = Polygon(new_ext, new_holes) if len(new_ext) >= 3 else p
+                        if cand.is_valid and not cand.is_empty and cand.area > p.area * 0.5:
+                            filleted_polys.append(cand)
+                        else:
+                            # Fallback to original polygon if filleting caused self-intersection
+                            filleted_polys.append(p)
+                    if filleted_polys:
+                        domain = unary_union(filleted_polys)
                 except Exception:
                     pass
 

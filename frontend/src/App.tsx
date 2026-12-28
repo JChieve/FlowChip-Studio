@@ -1642,8 +1642,6 @@ export const App: React.FC = () => {
                       }}
                     >
                       <ViewportPanel
-                        activeTab={viewportTab}
-                        onChangeTab={setViewportTab}
                         canvasViewMode={canvasViewMode}
                         onChangeCanvasViewMode={(mode) => {
                           setCanvasViewMode(mode);

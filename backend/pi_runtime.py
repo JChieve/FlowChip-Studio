@@ -265,7 +265,8 @@ class Round:
                 user_request=f"{user_msg}\n{steps}",
                 parent_design=None if spec.intent == "new_design" else self.state.get("parent"),
             )
-            acknowledged = bool(args.get("acknowledge_physics_risks"))
+            raw_ack = args.get("acknowledge_physics_risks")
+            acknowledged = raw_ack is True or (isinstance(raw_ack, str) and raw_ack.strip().lower() == "true")
             user_forced = any(
                 tok in user_msg
                 for tok in ("按原尺寸", "按我原参数", "忽略风险", "强制按", "直接按此", "确认出图", "按推荐")

@@ -38,8 +38,6 @@ const SimCanvas3D = React.lazy(() =>
 export type ViewportTab = 'preview' | 'sim' | 'params' | 'files' | 'versions';
 
 export interface ViewportPanelProps {
-  activeTab: ViewportTab;
-  onChangeTab: (tab: ViewportTab) => void;
   canvasViewMode: CanvasViewMode;
   onChangeCanvasViewMode: (mode: CanvasViewMode) => void;
   inspectorOpen: boolean;
