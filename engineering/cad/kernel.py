@@ -802,9 +802,13 @@ class ChipBuilder:
         geom = shp_rotate(_as_geom(obj), ang, origin=(ox, oy))
         inlets = [_rot_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
         outlets = [_rot_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
-        ref = ShapeRef(geom=geom, inlets=inlets, outlets=outlets)
+        diam = obj.diameter if isinstance(obj, ShapeRef) else None
+        ref = ShapeRef(geom=geom, inlets=inlets, outlets=outlets, diameter=diam)
         if add:
             self._solids.append(geom)
+            if diam and diam > 0:
+                c = geom.centroid
+                self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(diam) / 2.0))
         return ref
 
     def well(
@@ -1158,10 +1162,14 @@ class ChipBuilder:
         add: bool = True,
     ) -> ShapeRef:
         base = _as_geom(obj)
+        nx = max(1, int(count_x))
+        ny = max(1, int(count_y))
+        if nx * ny > 5000:
+            raise ValueError(f"array_2d total copies ({nx * ny}) exceeds maximum 5,000")
         copies = [
             shp_translate(base, xoff=ix * pitch_x, yoff=iy * pitch_y)
-            for ix in range(max(1, int(count_x)))
-            for iy in range(max(1, int(count_y)))
+            for ix in range(nx)
+            for iy in range(ny)
         ]
         merged = unary_union(copies)
         ref = ShapeRef(geom=merged)
@@ -1180,6 +1188,8 @@ class ChipBuilder:
         cx, cy = _as_xy(center)
         base = _as_geom(obj)
         n = max(1, int(count))
+        if n > 5000:
+            raise ValueError(f"polar_array count ({n}) exceeds maximum 5,000")
         copies = [shp_rotate(base, 360.0 * i / n, origin=(cx, cy)) for i in range(n)]
         merged = unary_union(copies)
         ref = ShapeRef(geom=merged)
@@ -1210,9 +1220,13 @@ class ChipBuilder:
             raise ValueError("mirror axis must be 'x' or 'y'")
         inlets = [_m_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
         outlets = [_m_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
-        ref = ShapeRef(geom=mirrored, inlets=inlets, outlets=outlets)
+        diam = obj.diameter if isinstance(obj, ShapeRef) else None
+        ref = ShapeRef(geom=mirrored, inlets=inlets, outlets=outlets, diameter=diam)
         if add:
             self._solids.append(mirrored)
+            if diam and diam > 0:
+                c = mirrored.centroid
+                self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(diam) / 2.0))
         return ref
 
     def mirror_layer(
