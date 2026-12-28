@@ -40,7 +40,8 @@ class Provider(BaseHTTPRequestHandler):
 
 
 def main():
-    exe = Path("dist/FlowChipStudio.exe").resolve(strict=True)
+    onedir_exe = Path("dist/FlowChipStudio/FlowChipStudio.exe")
+    exe = (onedir_exe if onedir_exe.is_file() else Path("dist/FlowChipStudio.exe")).resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         os.environ.update(FLOWCHIP_DATA=directory, FLOWCHIP_LOG_DIR=directory, FLOWCHIP_LLM_KEY="fixture",
                           FLOWCHIP_LLM_MODEL="fixture", FLOWCHIP_LLM_PROVIDER="custom",

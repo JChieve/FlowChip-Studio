@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. v1.2.0)'
+        description: 'Release tag name (e.g. v2.6.3)'
         required: false
-        default: 'v1.2.0'
+        default: 'v2.6.3'
 
 permissions:
   contents: write
@@ -62,15 +62,17 @@ jobs:
         working-directory: frontend
         run: npm run test:ipc
 
-      - name: Build FlowChipStudio.exe with PyInstaller
+      - name: Build FlowChipStudio backend (onedir) with PyInstaller
+        env:
+          FLOWCHIP_PYINSTALLER_MODE: onedir
         run: |
           pyinstaller --noconfirm --clean FlowChipStudio.spec
 
       - name: Verify backend executable artifact
         shell: pwsh
         run: |
-          $exe = "dist\FlowChipStudio.exe"
-          if (-not (Test-Path $exe)) { throw "FlowChipStudio.exe was not generated" }
+          $exe = "dist\FlowChipStudio\FlowChipStudio.exe"
+          if (-not (Test-Path $exe)) { throw "dist\FlowChipStudio\FlowChipStudio.exe was not generated" }
           $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
           Write-Host "Built $exe ($sizeMb MB)"
           & $exe --help
@@ -96,7 +98,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
-          name: FlowChip Studio Desktop (${{ github.event.inputs.release_tag || github.ref_name }})
+          name: FlowChip Studio ${{ github.event.inputs.release_tag || github.ref_name }}
           body: |
             ## FlowChip Studio 桌面一体版（Windows x64，开箱即用）
 
@@ -104,11 +106,9 @@ jobs:
 
             - **安装版（推荐）**：下载 `FlowChip-Studio-Setup-*.exe`，双击安装后直接打开桌面图标使用。
             - **免安装便携版**：下载 `FlowChip-Studio-Portable-*.zip`，解压后双击 `FlowChip Studio.exe` 即可使用。
-            - **单文件浏览器版**：下载 `FlowChipStudio.exe`，双击后在浏览器打开 `http://127.0.0.1:18765`。
 
-            > 首次打开后，在左下角「设置 → 模型与 API」填写自己的大模型 API Key 即可开始设计。所有项目与数据均保存在本机 `~/.flowchip-studio/`，升级软件不丢失数据。
+            > 首次打开后，在左下角「设置 → 模型连接」填写自己的大模型 API Key 即可开始设计。所有项目与数据均保存在本机数据目录，升级软件不丢失数据。
           files: |
             release/FlowChip-Studio-Setup-*.exe
             release/FlowChip-Studio-Portable-*.zip
-            dist/FlowChipStudio.exe
           make_latest: true
