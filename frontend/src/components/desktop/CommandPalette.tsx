@@ -224,9 +224,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             placeholder="输入命令或搜索项目…"
             className="w-full border-0 bg-transparent text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           />
-          <kbd className="mono rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)]">
+          <button
+            type="button"
+            onClick={onClose}
+            title="关闭搜索栏 (Esc)"
+            className="mono shrink-0 cursor-pointer rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-3)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+          >
             ESC
-          </kbd>
+          </button>
         </div>
 
         <div className="fc-scroll max-h-[340px] p-1.5">

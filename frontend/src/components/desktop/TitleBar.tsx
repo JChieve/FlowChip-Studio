@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
-  Command,
   Copy,
   LayoutGrid,
   Minus,
   Moon,
   PanelLeft,
   PanelRight,
+  Search,
   Settings,
   Square,
   Sun,
@@ -82,8 +82,33 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       className="titlebar-drag flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-rail)] px-3"
       style={{ height: '42px' }}
     >
-      {/* Left: Brand Emblem + Project Breadcrumb + Search Pill + Live Status */}
-      <div className="titlebar-no-drag flex min-w-0 items-center gap-2">
+      {/* Left: Left Sidebar Toggle + Search Icon + Brand Emblem + Project Breadcrumb + Live Status */}
+      <div className="titlebar-no-drag flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          title={sidebarOpen && activeNav === 'workbench' && !settingsOpen ? '隐藏左侧项目栏' : '显示左侧项目栏'}
+          className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 transition-colors hover:bg-[var(--surface-hover)] ${
+            sidebarOpen && activeNav === 'workbench' && !settingsOpen
+              ? 'bg-[var(--surface-hover)] text-[var(--text)]'
+              : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text)]'
+          }`}
+        >
+          <PanelLeft className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          title="搜索项目或执行命令 (Ctrl+K)"
+          aria-label="搜索项目或执行命令"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[var(--text-2)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+
+        <div className="mx-0.5 h-3.5 w-[1px] shrink-0 bg-[var(--border)]" />
+
         <button
           type="button"
           onClick={() => onSelectNav('workbench')}
@@ -113,26 +138,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <span
           title={projectName}
-          className="max-w-[160px] truncate text-[12px] font-medium text-[var(--text-2)]"
+          className="max-w-[180px] truncate text-[12px] font-medium text-[var(--text-2)]"
         >
           {projectName}
         </span>
-
-        {activeNav === 'workbench' && (
-          <button
-            type="button"
-            onClick={onOpenCommandPalette}
-            className="hidden h-[26px] w-[220px] shrink-0 cursor-pointer items-center justify-between whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11.5px] text-[var(--text-3)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:text-[var(--text-2)] md:flex"
-          >
-            <span className="flex items-center gap-1.5">
-              <Command className="h-3 w-3" />
-              <span>搜索项目或命令…</span>
-            </span>
-            <kbd className="mono rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-1.5 text-[10px]">
-              Ctrl K
-            </kbd>
-          </button>
-        )}
 
         {statusMeta && (
           <span
@@ -253,20 +262,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         <div className="mx-0.5 h-3.5 w-[1px] bg-[var(--border)]" />
 
-        {/* Layout Toggles (Left Sidebar + Right Viewport) grouped at the end */}
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          title={sidebarOpen && activeNav === 'workbench' && !settingsOpen ? '隐藏左侧项目栏' : '显示左侧项目栏'}
-          className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 transition-colors hover:bg-[var(--surface-hover)] ${
-            sidebarOpen && activeNav === 'workbench' && !settingsOpen
-              ? 'bg-[var(--surface-hover)] text-[var(--text)]'
-              : 'bg-transparent text-[var(--text-3)] hover:text-[var(--text)]'
-          }`}
-        >
-          <PanelLeft className="h-3.5 w-3.5" />
-        </button>
-
+        {/* Right Viewport Toggle */}
         <button
           type="button"
           onClick={onToggleViewport}
