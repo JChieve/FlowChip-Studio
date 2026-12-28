@@ -783,10 +783,26 @@ class ChipBuilder:
         *,
         add: bool = True,
     ) -> ShapeRef:
-        """CAD Rotate any ShapeRef around `origin` by `angle_deg` degrees."""
+        """CAD Rotate any ShapeRef around `origin` by `angle_deg` degrees (preserves rotated anchors)."""
         ox, oy = _as_xy(origin)
-        geom = shp_rotate(_as_geom(obj), float(angle_deg), origin=(ox, oy))
-        ref = ShapeRef(geom=geom)
+        ang = float(angle_deg)
+        rad = math.radians(ang)
+        ca, sa = math.cos(rad), math.sin(rad)
+
+        def _rot_anchor(a: Anchor) -> Anchor:
+            dx, dy = a.x - ox, a.y - oy
+            return Anchor(
+                ox + dx * ca - dy * sa,
+                oy + dx * sa + dy * ca,
+                a.nx * ca - a.ny * sa,
+                a.nx * sa + a.ny * ca,
+                a.width,
+            )
+
+        geom = shp_rotate(_as_geom(obj), ang, origin=(ox, oy))
+        inlets = [_rot_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
+        outlets = [_rot_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
+        ref = ShapeRef(geom=geom, inlets=inlets, outlets=outlets)
         if add:
             self._solids.append(geom)
         return ref
@@ -1179,17 +1195,57 @@ class ChipBuilder:
         *,
         add: bool = True,
     ) -> ShapeRef:
+        """Mirror a shape (and its semantic inlets/outlets anchors) across y=origin (`axis='x'`) or x=origin (`axis='y'`)."""
         base = _as_geom(obj)
+        orig = float(origin)
         if axis == "x":
-            mirrored = shp_scale(base, xfact=1.0, yfact=-1.0, origin=(0.0, origin))
+            mirrored = shp_scale(base, xfact=1.0, yfact=-1.0, origin=(0.0, orig))
+            def _m_anchor(a: Anchor) -> Anchor:
+                return Anchor(a.x, 2.0 * orig - a.y, a.nx, -a.ny, a.width)
         elif axis == "y":
-            mirrored = shp_scale(base, xfact=-1.0, yfact=1.0, origin=(origin, 0.0))
+            mirrored = shp_scale(base, xfact=-1.0, yfact=1.0, origin=(orig, 0.0))
+            def _m_anchor(a: Anchor) -> Anchor:
+                return Anchor(2.0 * orig - a.x, a.y, -a.nx, a.ny, a.width)
         else:
             raise ValueError("mirror axis must be 'x' or 'y'")
-        ref = ShapeRef(geom=mirrored)
+        inlets = [_m_anchor(a) for a in obj.inlets] if isinstance(obj, ShapeRef) else []
+        outlets = [_m_anchor(a) for a in obj.outlets] if isinstance(obj, ShapeRef) else []
+        ref = ShapeRef(geom=mirrored, inlets=inlets, outlets=outlets)
         if add:
             self._solids.append(mirrored)
         return ref
+
+    def mirror_layer(
+        self,
+        axis: str = "y",
+        origin: float = 0.0,
+    ) -> "ChipBuilder":
+        """Mirror the ENTIRE active layer (all fluid solids, subtracted cuts/obstacles, and well masks)
+        across x=origin (`axis='y'`, left-right) or y=origin (`axis='x'`, top-bottom).
+        Guarantees 100% mathematical symmetry for symmetric microfluidic chips.
+        """
+        orig = float(origin)
+        if axis == "x":
+            xf, yf, pt = 1.0, -1.0, (0.0, orig)
+        elif axis == "y":
+            xf, yf, pt = -1.0, 1.0, (orig, 0.0)
+        else:
+            raise ValueError("mirror_layer axis must be 'x' or 'y'")
+
+        if self._solids:
+            mirrored_solids = [shp_scale(g, xfact=xf, yfact=yf, origin=pt) for g in list(self._solids)]
+            self._solids.extend(mirrored_solids)
+        if self._cuts:
+            mirrored_cuts = [shp_scale(g, xfact=xf, yfact=yf, origin=pt) for g in list(self._cuts)]
+            self._cuts.extend(mirrored_cuts)
+        new_wells: list[tuple[str, float, float, float]] = []
+        for lname, wx, wy, wr in self._well_circles:
+            if lname == self._active_layer:
+                mx = (2.0 * orig - wx) if axis == "y" else wx
+                my = (2.0 * orig - wy) if axis == "x" else wy
+                new_wells.append((lname, mx, my, wr))
+        self._well_circles.extend(new_wells)
+        return self
 
     # --- Mandatory Port Contract ---
 

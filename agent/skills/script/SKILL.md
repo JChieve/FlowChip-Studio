@@ -28,6 +28,11 @@ Pre-imported in sandbox: `ChipBuilder`, `Anchor`, `ShapeRef`, `math`, `np`, `ser
 - `chip.polyline_channel(points, width, rounded=True, add=True) -> ShapeRef` — **universal primitive for ANY multi-segment path or smooth mathematical curve** (sine waves, spirals, S-bends, custom contours: sample `points` with `math`/`np` and pass `rounded=True`; for crisp 90° mitered bends with zero notch, pass `rounded=False`)
 - `chip.taper(p1, p2, width_start, width_end, cap="flat")` / `chip.bezier_channel(p0, p1, p2, p3, width)` / `chip.arc_channel(center, radius, start_deg, end_deg, width)`
 - `chip.subtract(obj)` — subtracts obstacles (pillars/posts/barriers) from the fluid domain. Always pass `add=False` when creating obstacle shapes!
+- **CAD Transform Primitives (Mirror / Array / Offset / Rotate)**:
+  - `chip.mirror(obj, axis="y"|"x", origin=0.0, add=True) -> ShapeRef` — mirrors a shape AND its `.inlets`/`.outlets` anchors (`axis="y"` = left-right across `x=origin`; `axis="x"` = top-bottom across `y=origin`).
+  - `chip.mirror_layer(axis="y"|"x", origin=0.0)` — mirrors the **ENTIRE active layer** (all fluid solids + subtracted cuts + well masks) in one line for guaranteed 100% left-right or top-bottom symmetry!
+  - `chip.array_2d(obj, count_x, count_y, pitch_x, pitch_y, add=True) -> ShapeRef` / `chip.polar_array(obj, count, center=(cx, cy), add=True) -> ShapeRef` (pass `add=False` then `chip.subtract(...)` for obstacle arrays).
+  - `chip.offset_shape(obj, distance, join="round"|"miter"|"bevel", add=False) -> ShapeRef` (positive = expand, negative = shrink) / `chip.rotate_shape(obj, angle_deg, origin=(cx, cy), add=True) -> ShapeRef` (preserves rotated anchors) / `shape.translate(dx, dy)` / `anchor.offset(dx, dy)`.
 - `chip.mark_inlet("inlet_1", target)` / `chip.mark_outlet("outlet_1", target)` — `target` is a `well` `ShapeRef` or `(x, y)` point on the boundary.
 
 #### Multi-Layer Stackable Organ-on-a-Chip API (2.5D / 3D Z-Stacking)
