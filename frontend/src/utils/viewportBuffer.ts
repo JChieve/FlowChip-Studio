@@ -319,10 +319,12 @@ export function deriveViewportBuffers(input: DeriveViewportBuffersInput): Viewpo
   ) {
     const cadDone = isCadToolCompleted || postSolveRunning;
     const solveDone = postSolveRunning || simTool?.state === 'completed';
-    const comsolVisionDone =
-      !comsolVisionRunning && latestRoleState(liveBoard, ['comsol_vision']) === 'completed';
+    const cvState = latestRoleState(liveBoard, ['comsol_vision']);
     const analysisDone =
       !analysisRunning && latestRoleState(liveBoard, ['analysis']) === 'completed';
+    const comsolVisionDone =
+      !comsolVisionRunning &&
+      (cvState === 'completed' || cvState === 'rework' || analysisRunning || analysisDone);
     const awaitingPostSolve = solveDone && !postSolveRunning && !analysisDone && !isTerminalRun;
 
     sim = {

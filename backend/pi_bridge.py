@@ -181,7 +181,7 @@ def model(s, f):
                     k = str(json.loads(row[1]).get("kind") or "")
                 except Exception:
                     k = ""
-                return k in ("pause", "steer")
+                return k == "pause" or (k == "steer" and not getattr(s, "_speculative", False))
 
             tok = active_abort_check.set(_should_abort_stream)
             try:
@@ -424,7 +424,8 @@ class Capabilities:
                             v_dict["status"] = "revise_cad"
                             v_dict["issue"] = directive
                 elif not v_dict.get("skipped"):
-                    dim_pool.record_governance(root.state, actor="cad_vision", decision="pass", note=v_dict.get("watch_notes", ""))
+                    with self._state_lock:
+                        dim_pool.record_governance(root.state, actor="cad_vision", decision="pass", note=v_dict.get("watch_notes", ""))
                 return dict(v_dict, remaining=team.remaining)
             except Exception as exc:
                 LOG.warning("cad_vision bridge failed: %s", exc, exc_info=True)

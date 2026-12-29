@@ -1038,11 +1038,15 @@ class NativeChatModel:
                     try:
                         abort_fn = active_abort_check.get()
                         with client.messages.stream(**req) as stream:
-                            for text_chunk in stream.text_stream:
+                            for ev in stream:
                                 if abort_fn is not None and abort_fn():
                                     raise StreamPreemptedError("USER_PREEMPT")
-                                if text_chunk and on_text_delta is not None:
-                                    on_text_delta(text_chunk)
+                                if getattr(ev, "type", None) == "content_block_delta":
+                                    delta = getattr(ev, "delta", None)
+                                    if getattr(delta, "type", None) == "text_delta":
+                                        text_chunk = getattr(delta, "text", None)
+                                        if text_chunk and on_text_delta is not None:
+                                            on_text_delta(text_chunk)
                             resp = stream.get_final_message()
                         break
                     except StreamPreemptedError:

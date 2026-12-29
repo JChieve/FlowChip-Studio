@@ -58,7 +58,8 @@ def _bake_script_params(code: str, overrides: dict[str, float] | None) -> str:
     if not clean_ov:
         return code
 
-    lines = code.splitlines(keepends=True)
+    raw = code.encode("utf-8")
+    lines = raw.splitlines(keepends=True)
     line_offsets = [0]
     for ln in lines:
         line_offsets.append(line_offsets[-1] + len(ln))
@@ -103,10 +104,10 @@ def _bake_script_params(code: str, overrides: dict[str, float] | None) -> str:
 
     if not replacements:
         return code
-    out = code
+    out = raw
     for s_off, e_off, lit in sorted(replacements, key=lambda x: x[0], reverse=True):
-        out = out[:s_off] + lit + out[e_off:]
-    return out
+        out = out[:s_off] + lit.encode("utf-8") + out[e_off:]
+    return out.decode("utf-8")
 
 
 def _review_inspect(proposal: dict, simulation: dict | None) -> tuple[list[dict], dict]:

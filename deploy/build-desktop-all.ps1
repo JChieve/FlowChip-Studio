@@ -18,6 +18,12 @@ $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $Root
 
+if (-not (Test-Path (Join-Path $Root "frontend\node_modules"))) {
+  Write-Host "=== Installing frontend dependencies ===" -ForegroundColor Cyan
+  & npm.cmd --prefix frontend ci
+  if ($LASTEXITCODE -ne 0) { throw "Frontend npm ci failed" }
+}
+
 if (-not $SkipBackendExe) {
   Write-Host "=== [1/2] Building bundled backend (onedir: dist/FlowChipStudio) ===" -ForegroundColor Cyan
   & powershell -ExecutionPolicy Bypass -File (Join-Path $Root "deploy\build-local-exe.ps1") -Mode onedir

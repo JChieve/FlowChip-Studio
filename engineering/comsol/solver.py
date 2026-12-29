@@ -652,7 +652,7 @@ def generate_java_source(
     safe_template = template_version.replace("\\", "\\\\").replace('"', '\\"')
     safe_solver_ver = solver_version.replace("\\", "\\\\").replace('"', '\\"')
     fine_mesh_level = max(1, mesh_level - 1)
-    mesh_check_flag = "true" if enable_mesh_check else "false"
+    mesh_check_flag = "true" if (enable_mesh_check and mesh_level > 1) else "false"
     inlet_count = len(inlet_ports)
     outlet_count = len(outlet_ports)
 

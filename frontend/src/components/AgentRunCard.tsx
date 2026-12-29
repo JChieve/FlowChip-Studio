@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -235,6 +235,8 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
   const [activePanel, setActivePanel] = useState<DetailPanel>('none');
   const [revisions, setRevisions] = useState<RunRevisionSummary[] | null>(null);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const runIdRef = useRef(runId);
+  runIdRef.current = runId;
   const isMobile = useIsMobileViewport();
 
   // Reset panel & cached revision list whenever runId changes
@@ -514,11 +516,18 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                     const next = activePanel === 'revisions' ? 'none' : 'revisions';
                     setActivePanel(next);
                     if (next === 'revisions') {
+                      const targetRunId = runId;
                       setRevisionsLoading(true);
-                      void fetchRunRevisions(runId)
-                        .then((res) => setRevisions(res.revisions || []))
-                        .catch(() => setRevisions([]))
-                        .finally(() => setRevisionsLoading(false));
+                      void fetchRunRevisions(targetRunId)
+                        .then((res) => {
+                          if (runIdRef.current === targetRunId) setRevisions(res.revisions || []);
+                        })
+                        .catch(() => {
+                          if (runIdRef.current === targetRunId) setRevisions([]);
+                        })
+                        .finally(() => {
+                          if (runIdRef.current === targetRunId) setRevisionsLoading(false);
+                        });
                     }
                   }}
                 >

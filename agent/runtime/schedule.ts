@@ -119,6 +119,10 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           triedDisableThinking = true;
           disableThinking = true;
           reasoningEffort = undefined;
+          if (role !== "review") {
+            const baseMax = Number(r.max_tokens) || 16384;
+            boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 24576));
+          }
           if (tools.length) force = true;
           await rpc("progress",{...ref,stage:"retry",note:"推理思考耗时过长，已切换直接输出模式继续生成"});
           messages.push({role:"user", content:"上轮思考耗时过长且未调用工具（已自动关闭长思考模式）。请立即调用授权工具输出核心骨架草稿（优先使用内置参数化组件如 bifurcation_tree，交给引擎校验后再精修）。"});
@@ -127,7 +131,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        if (!reasoningRunaway && r.truncated && role !== "review") {
+        if (r.truncated && role !== "review" && (!reasoningRunaway || boostedMaxTokens === undefined)) {
           const baseMax = Number(r.max_tokens) || 16384;
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }

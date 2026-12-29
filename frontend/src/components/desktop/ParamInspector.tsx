@@ -619,6 +619,9 @@ export const ParamInspector: React.FC<ParamInspectorProps> = ({
                   className="fc-select w-full"
                 >
                   <option value="">自动（默认）</option>
+                  {sim.mesh_level != null && (sim.mesh_level < 3 || sim.mesh_level > 7) && (
+                    <option value={sim.mesh_level}>自定义 (L{sim.mesh_level})</option>
+                  )}
                   <option value="3">极细（窄缝推荐）</option>
                   <option value="4">较细</option>
                   <option value="5">常规</option>

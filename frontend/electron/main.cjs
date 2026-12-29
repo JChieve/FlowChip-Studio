@@ -908,35 +908,58 @@ ipcMain.handle('fc:choose-data-dir', async (event) => {
     return { ok: false, canceled: true, path: oldDir };
   }
   const nextDir = path.resolve(result.filePaths[0]);
-  if (path.resolve(oldDir).toLowerCase() === nextDir.toLowerCase()) {
+  const resolvedOld = path.resolve(oldDir);
+  if (resolvedOld.toLowerCase() === nextDir.toLowerCase()) {
     return { ok: true, canceled: false, path: nextDir, unchanged: true };
+  }
+  const relToOld = path.relative(resolvedOld, nextDir);
+  if (relToOld && !relToOld.startsWith('..') && !path.isAbsolute(relToOld)) {
+    return {
+      ok: false,
+      canceled: false,
+      path: oldDir,
+      error: '目标目录不能位于当前数据目录内部，请选择同级或其他独立目录。',
+    };
   }
   try {
     fs.mkdirSync(nextDir, { recursive: true });
-    // Stop current backend cleanly before migrating DB/key and restarting on the new path
+    // Cancel active IPC streams and stop current backend cleanly before migrating DB/key
+    pipe?.cancelAll();
     const owned = backendProcess;
-    if (owned) {
+    if (owned && owned.exitCode === null && !owned.killed) {
       const stopped = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(Error('等待后端退出超时')), 15000);
         owned.once('exit', () => { clearTimeout(timer); resolve(); });
       });
       stopOwnedBackend();
       await stopped;
+    } else if (owned) {
+      stopOwnedBackend();
     }
-    // Preserve saved encrypted API keys, database, and job artifacts when moving to an empty folder
-    for (const fname of ['llm.key', 'flowchip.sqlite3', 'flowchip.sqlite3-wal', 'flowchip.sqlite3-shm']) {
-      const src = path.join(oldDir, fname);
-      const dst = path.join(nextDir, fname);
-      if (fs.existsSync(src) && !fs.existsSync(dst)) {
-        try {
-          fs.copyFileSync(src, dst);
-        } catch (copyErr) {
-          if (
-            fname === 'flowchip.sqlite3' ||
-            fname === 'flowchip.sqlite3-wal' ||
-            fname === 'llm.key'
-          ) {
-            throw Error(`迁移关键文件 ${fname} 失败: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`);
+    // Preserve saved encrypted API keys
+    const keySrc = path.join(oldDir, 'llm.key');
+    const keyDst = path.join(nextDir, 'llm.key');
+    if (fs.existsSync(keySrc) && !fs.existsSync(keyDst)) {
+      try {
+        fs.copyFileSync(keySrc, keyDst);
+      } catch (copyErr) {
+        throw Error(`迁移关键文件 llm.key 失败: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`);
+      }
+    }
+    // Copy SQLite DB + WAL/SHM atomically as a single unit only when target has no existing DB
+    const dbSrc = path.join(oldDir, 'flowchip.sqlite3');
+    const dbDst = path.join(nextDir, 'flowchip.sqlite3');
+    if (fs.existsSync(dbSrc) && !fs.existsSync(dbDst)) {
+      for (const fname of ['flowchip.sqlite3', 'flowchip.sqlite3-wal', 'flowchip.sqlite3-shm']) {
+        const src = path.join(oldDir, fname);
+        const dst = path.join(nextDir, fname);
+        if (fs.existsSync(src)) {
+          try {
+            fs.copyFileSync(src, dst);
+          } catch (copyErr) {
+            if (fname === 'flowchip.sqlite3' || fname === 'flowchip.sqlite3-wal') {
+              throw Error(`迁移关键文件 ${fname} 失败: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`);
+            }
           }
         }
       }

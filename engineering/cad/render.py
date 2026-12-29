@@ -154,9 +154,18 @@ def _draw_annotations(
         )
 
     for ann in annotations:
+        if ann.get("recommended") is False:
+            continue
         kind = ann.get("kind")
-        lbl = str(ann.get("label") or "")[:18]
-        if kind == "linear":
+        raw_lbl = str(ann.get("label") or "").replace("μm", "um").replace("°", "deg")
+        # _FONT_5X7 only has ASCII glyphs — strip CJK chars so white pill boxes stay compact & readable in vision PNGs
+        ascii_lbl = "".join(ch for ch in raw_lbl if ch.upper() in _FONT_5X7 or ch == " ").strip()
+        if not ascii_lbl:
+            val_um = ann.get("length_um") or ann.get("value_um")
+            val_deg = ann.get("value_deg")
+            ascii_lbl = f"{val_um:g}um" if val_um else (f"{val_deg:g}deg" if val_deg else "")
+        lbl = " ".join(ascii_lbl.split())[:18]
+        if kind in ("linear", "dim"):
             p1 = ann.get("p1") or [0.0, 0.0]
             p2 = ann.get("p2") or [0.0, 0.0]
             x1, y1 = float(p1[0]), float(p1[1])
@@ -514,11 +523,13 @@ def _pick_zoom_bounds(preview_data: dict[str, Any]) -> tuple[float, float, float
     if g_span < 1200.0:
         return None
 
-    # Priority 1: annotated micro-feature region
+    # Priority 1: recommended micro-feature annotations (exclude macro span & optional stage dims)
     if annotations:
         axs: list[float] = []
         ays: list[float] = []
         for ann in annotations:
+            if ann.get("recommended") is False or ann.get("category") == "macro":
+                continue
             for k in ("p1", "p2", "vertex"):
                 pt = ann.get(k)
                 if isinstance(pt, (list, tuple)) and len(pt) >= 2:

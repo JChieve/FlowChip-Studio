@@ -315,6 +315,10 @@ export const App: React.FC = () => {
   activeRunIdRef.current = liveRun?.id ?? null;
   const liveRunStatusRef = useRef<RunStatus | undefined>(liveRun?.status);
   liveRunStatusRef.current = liveRun?.status;
+  const selectedVersionIdRef = useRef<string | null>(selectedVersionId);
+  selectedVersionIdRef.current = selectedVersionId;
+  const preferFormPreviewRef = useRef<boolean>(preferFormPreview);
+  preferFormPreviewRef.current = preferFormPreview;
 
   useModelHealthMonitor({
     enabled: apiHealthy === true && modelConfigs.length > 0,
@@ -504,7 +508,12 @@ export const App: React.FC = () => {
           if (activeProjectIdRef.current !== projectId) return;
           setProjectVersions(vers);
           setProjectRuns(runsList);
-          if (vers.length > 0 && liveRunStatusRef.current !== 'awaiting_confirmation') {
+          if (
+            vers.length > 0 &&
+            liveRunStatusRef.current !== 'awaiting_confirmation' &&
+            !preferFormPreviewRef.current &&
+            (!selectedVersionIdRef.current || selectedVersionIdRef.current === vers[0].id)
+          ) {
             setFormDesign(vers[0].parameters);
           }
         } catch {
@@ -1265,7 +1274,7 @@ export const App: React.FC = () => {
     }
     const withSim = sanitizeDesignForSubmit({
       ...design,
-      simulation: design.simulation || buildDefaultSimulation(design),
+      simulation: design.simulation || buildDefaultSimulation(design, effectivePreview.data?.ports),
     });
     setFormDesign(withSim);
     setActionBusy(true);
@@ -1633,8 +1642,10 @@ export const App: React.FC = () => {
                   }
                 }}
                 onCheckoutRevision={async (runId, rev) => {
+                  const expectedPid = activeProjectIdRef.current;
                   try {
                     const res = await previewRunRevision(runId, rev);
+                    if (activeProjectIdRef.current !== expectedPid) return;
                     setFormDesign(res.design);
                     setServerPreview(res.preview);
                     setPreferFormPreview(false);

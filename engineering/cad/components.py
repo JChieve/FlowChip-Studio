@@ -85,11 +85,17 @@ def bifurcation_tree(
         w_seq = [max(1.0, float(channel_width))] * (lv + 1)
 
     parts = []
+    # Record one canonical center-most arm per tree level for deterministic Feature-Tree auto-dimensioning
+    stage_samples: dict[int, tuple[float, float, float, float]] = {}  # level_idx -> (x_mid_arm, y, width, arm_len)
     # Build canonical left-to-right split tree rooted flush at x=0 with zero back-wall stubs
     def _build(x: float, y: float, level_idx: int, span: float) -> list[tuple[float, float]]:
         w = w_seq[level_idx]
         if level_idx == lv:
             x_end = x + max(branch_length, w / 2.0 + 40.0)
+            arm_len = x_end - x
+            prev = stage_samples.get(level_idx)
+            if prev is None or abs(y) < abs(prev[1]):
+                stage_samples[level_idx] = (x + arm_len * 0.5, y, w, arm_len)
             # Overlap inside parent vertical bar (x - w/2) to exact leaf tip x_end (flat)
             parts.append(LineString([(x - w / 2.0, y), (x_end, y)]).buffer(w / 2.0, cap_style=2))
             return [(x_end, y)]
@@ -100,6 +106,10 @@ def bifurcation_tree(
         dy = span / 2.0
         # Horizontal parent arm stops flush with child bar back-wall (x_mid + w_child/2), zero stub!
         x_start = x if level_idx == 0 else (x - w / 2.0)
+        arm_len = x_mid - x
+        prev = stage_samples.get(level_idx)
+        if prev is None or abs(y) < abs(prev[1]):
+            stage_samples[level_idx] = (x + arm_len * 0.5, y, w, arm_len)
         parts.append(LineString([(x_start, y), (x_mid + w_child / 2.0, y)]).buffer(w / 2.0, cap_style=2))
         parts.append(LineString([(x_mid, y - dy), (x_mid, y + dy)]).buffer(w_child / 2.0, cap_style=3))
         upper = _build(x_mid, y + dy, level_idx + 1, span / 2.0)
@@ -127,7 +137,31 @@ def bifurcation_tree(
     geom = shp_translate(geom, xoff=x0, yoff=y0)
     leaf_anchors = [Anchor(x0 + lx, y0 + ly, 1.0, 0.0, w_seq[lv]) for lx, ly in rel_leaves]
     trunk_anchor = Anchor(x0, y0, -1.0, 0.0, w_seq[0])
-    return ShapeRef(geom=geom, inlets=[trunk_anchor], outlets=leaf_anchors)
+    stages_meta = [
+        {
+            "level": k,
+            "x": round(x0 + sx, 3),
+            "y": round(y0 + sy, 3),
+            "width": round(sw, 2),
+            "arm_len": round(sal, 2),
+        }
+        for k, (sx, sy, sw, sal) in sorted(stage_samples.items())
+    ]
+    tree_feature = {
+        "kind": "bifurcation_tree",
+        "levels": lv,
+        "n_leaves": n_leaves,
+        "leaf_pitch": round(float(leaf_pitch), 2),
+        "branch_length": round(float(branch_length), 2),
+        "total_dx": round(float(total_dx), 2),
+        "x0": round(x0, 3),
+        "x_end": round(x0 + total_dx, 3),
+        "y0": round(y0, 3),
+        "leaf_ys": [round(y0 + ly, 3) for _, ly in rel_leaves],
+        "leaf_w": round(w_seq[lv], 2),
+        "stages": stages_meta,
+    }
+    return ShapeRef(geom=geom, inlets=[trunk_anchor], outlets=leaf_anchors, features=[tree_feature])
 
 
 def gradient_tree(
@@ -233,7 +267,9 @@ def pillar_array(
         col += 1
     if not pillars:
         raise ValueError("pillar_array bounds too small to place any pillars")
-    return ShapeRef(geom=unary_union(pillars))
+    c0 = pillars[0].centroid
+    p_feat = {"kind": "support_pillars", "d": diameter, "pitch": pitch_x, "cx": float(c0.x), "cy": float(c0.y)}
+    return ShapeRef(geom=unary_union(pillars), features=[p_feat])
 
 
 def spiral(

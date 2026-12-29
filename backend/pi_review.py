@@ -91,8 +91,21 @@ def check_geometry(
 
 def check_simulation(spec: dict, simulation: dict) -> str | None:
     requested = spec.get("simulation_spec") or {}
-    for field in ("dimension", "density_kg_m3", "dynamic_viscosity_pa_s",
-                  "inlet_flow_ul_min", "outlet_pressure_pa"):
+    inlet_mode = requested.get("inlet_mode") or simulation.get("inlet_mode") or "flow_rate"
+    fields = [
+        "dimension",
+        "density_kg_m3",
+        "dynamic_viscosity_pa_s",
+        "inlet_mode",
+        "outlet_pressure_pa",
+        "shallow_channel",
+        "mesh_level",
+    ]
+    if inlet_mode == "pressure":
+        fields.append("inlet_pressure_pa")
+    else:
+        fields.append("inlet_flow_ul_min")
+    for field in fields:
         expected = requested.get(field)
         if expected is not None and simulation.get(field) != expected:
             return f"{field} 应为 {expected}，当前配置为 {simulation.get(field)}。"

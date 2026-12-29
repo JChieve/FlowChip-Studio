@@ -85,7 +85,7 @@ async function smoke() {
     const probe=await call('/api/model-configs/'+fixture.id+'/test','POST',{vision:true,model:'qwen-plus-gateway'});
     assert.equal(probe.ok,true);
     assert.equal(probe.model,'qwen-plus-gateway');
-    const created=await call('/api/projects/'+project.id+'/agent-runs','POST',{message:'T junction',agent_mode:'team',agent_models:{cad_vision:fixture.id+'::qwen-plus-gateway'}},202);
+    const created=await call('/api/projects/'+project.id+'/agent-runs','POST',{message:'T junction',review_level:'strict',agent_models:{cad_vision:fixture.id+'::qwen-plus-gateway'}},202);
     let run=created;
     for(let i=0;i<120 && ['queued','parsing'].includes(run.status);i++){
       await new Promise(r=>setTimeout(r,500));
@@ -93,7 +93,7 @@ async function smoke() {
     }
     assert.equal(run.status,'awaiting_confirmation',JSON.stringify(run).slice(0,400));
     const board=await call('/api/runs/'+run.id+'/agents');
-    assert.deepEqual(board.tasks.map(t=>t.role).sort(),['audit','cad','cad_vision','main','review']);
+    assert.deepEqual(board.tasks.map(t=>t.role).sort(),['cad','cad_vision','main','review']);
     assert.deepEqual(seenImages.map(x=>x[0]),['qwen-plus-gateway','qwen-plus-gateway']);
     assert.notEqual(seenImages[0][1],seenImages[1][1]);
     const base='/api/runs/'+run.id;
@@ -109,7 +109,7 @@ async function smoke() {
         const job=await call('/api/simulations/'+state.job_id);
         const file=job.artifacts.find(a=>a.name==='geometry.dxf');
         assert.equal((await call('/api/artifacts/'+file.id)).length,file.size);
-        console.log('IPC Pi team, CAD and artifact OK with port occupied');
+        console.log('IPC Pi subagents, CAD and artifact OK with port occupied');
         return;
       }
       assert.notEqual(state.status,'failed',state.error);

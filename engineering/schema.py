@@ -690,8 +690,13 @@ class Design(Strict):
                         "Transition slope exceeds channel length; increase transition_angle_deg or arm length"
                     )
 
-        if self.simulation and len(self.simulation.inlet_flow_ul_min) != (2 if branch else 1):
-            raise ValueError("Provide one flow rate per inlet, in port order")
+        if self.simulation:
+            expected_inlets = 2 if branch else 1
+            if self.simulation.inlet_mode == "pressure":
+                if len(self.simulation.inlet_pressure_pa or []) != expected_inlets:
+                    raise ValueError("Provide one inlet pressure per inlet, in port order")
+            elif len(self.simulation.inlet_flow_ul_min) != expected_inlets:
+                raise ValueError("Provide one flow rate per inlet, in port order")
         return self
 
 

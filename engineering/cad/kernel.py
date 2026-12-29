@@ -44,6 +44,7 @@ class ShapeRef:
     outlets: list[Anchor] = field(default_factory=list)
     diameter: float | None = None
     is_well: bool = False
+    features: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
@@ -107,12 +108,46 @@ class ShapeRef:
         return (minx + margin, miny + margin, maxx - margin, maxy - margin)
 
     def translate(self, dx: float, dy: float) -> "ShapeRef":
+        def _tf(feats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            for f in feats:
+                nf = dict(f)
+                if "cx" in nf:
+                    nf["cx"] = float(nf["cx"]) + dx
+                if "cy" in nf:
+                    nf["cy"] = float(nf["cy"]) + dy
+                if "x0" in nf:
+                    nf["x0"] = float(nf["x0"]) + dx
+                if "x_end" in nf:
+                    nf["x_end"] = float(nf["x_end"]) + dx
+                if "y0" in nf:
+                    nf["y0"] = float(nf["y0"]) + dy
+                if "leaf_ys" in nf and isinstance(nf["leaf_ys"], list):
+                    nf["leaf_ys"] = [float(y) + dy for y in nf["leaf_ys"]]
+                if "stages" in nf and isinstance(nf["stages"], list):
+                    nf["stages"] = [
+                        {**s, "x": float(s["x"]) + dx, "y": float(s["y"]) + dy}
+                        for s in nf["stages"]
+                    ]
+                if "p1" in nf:
+                    nf["p1"] = (float(nf["p1"][0]) + dx, float(nf["p1"][1]) + dy)
+                if "p2" in nf:
+                    nf["p2"] = (float(nf["p2"][0]) + dx, float(nf["p2"][1]) + dy)
+                if "pts" in nf and isinstance(nf["pts"], list):
+                    nf["pts"] = [(float(x) + dx, float(y) + dy) for x, y in nf["pts"]]
+                if "bounds" in nf and len(nf["bounds"]) == 4:
+                    b = nf["bounds"]
+                    nf["bounds"] = (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+                out.append(nf)
+            return out
+
         return ShapeRef(
             geom=shp_translate(self.geom, xoff=dx, yoff=dy),
             inlets=[a.offset(dx, dy) for a in self.inlets],
             outlets=[a.offset(dx, dy) for a in self.outlets],
             diameter=self.diameter,
             is_well=self.is_well,
+            features=_tf(self.features) if self.features else [],
         )
 
 
@@ -344,6 +379,7 @@ class ChipBuilder:
         self._port_names: set[str] = set()
         self._well_circles: list[tuple[str, float, float, float]] = []
         self._annotations: list[dict[str, Any]] = []
+        self._features: list[dict[str, Any]] = []
         self._adaptive_fillet_cfg: dict[str, float] | None = (
             {"max_radius": 25.0, "ratio": 0.18, "min_radius": 1.5}
             if fillet_radius_um is None
@@ -427,7 +463,13 @@ class ChipBuilder:
         dist = math.hypot(x2 - x1, y2 - y1)
         if not math.isfinite(dist) or dist < 1e-6:
             return self
-        clean_label = str(label).strip()[:64] if label else f"{round(dist, 1):g} μm"
+        dist_txt = f"{int(round(dist))}" if abs(dist - round(dist)) < 0.05 else f"{round(dist, 1):g}"
+        if label and str(label).strip():
+            raw_lbl = str(label).strip()
+            has_unit = any(u in raw_lbl.lower() for u in ("μm", "um", "mm", "deg", "°"))
+            clean_label = raw_lbl[:64] if has_unit else f"{raw_lbl} {dist_txt} μm"[:64]
+        else:
+            clean_label = f"{dist_txt} μm"
         self._annotations.append({
             "kind": "dim",
             "p1": [round(x1, 4), round(y1, 4)],
@@ -438,6 +480,36 @@ class ChipBuilder:
             "layer": "DIMENSIONS",
         })
         return self
+
+    def dim_angle(
+        self,
+        vertex: Anchor | ShapeRef | tuple[float, float] | list[float],
+        p1: Anchor | ShapeRef | tuple[float, float] | list[float],
+        p2: Anchor | ShapeRef | tuple[float, float] | list[float],
+        label: str | None = None,
+        *,
+        radius: float = 25.0,
+    ) -> "ChipBuilder":
+        """Attach an engineering angle callout at `vertex` between `vertex->p1` and `vertex->p2`."""
+        vx, vy = _as_xy(vertex)
+        x1, y1 = _as_xy(p1)
+        x2, y2 = _as_xy(p2)
+        a1 = math.atan2(y1 - vy, x1 - vx)
+        a2 = math.atan2(y2 - vy, x2 - vx)
+        diff = abs(a2 - a1) % (2.0 * math.pi)
+        if diff > math.pi:
+            diff = 2.0 * math.pi - diff
+        deg = math.degrees(diff)
+        if not math.isfinite(deg) or deg < 0.1:
+            return self
+        deg_txt = f"{int(round(deg))}" if abs(deg - round(deg)) < 0.05 else f"{round(deg, 1):g}"
+        if label and str(label).strip():
+            raw_lbl = str(label).strip()
+            has_unit = any(u in raw_lbl.lower() for u in ("°", "deg"))
+            clean_label = raw_lbl[:48] if has_unit else f"{raw_lbl} {deg_txt}°"[:48]
+        else:
+            clean_label = f"{deg_txt}°"
+        return self.annotate_angle(vertex, p1, p2, label=clean_label, radius=radius)
 
     def enable_adaptive_fillet(
         self,
@@ -600,6 +672,8 @@ class ChipBuilder:
         """Add an existing ShapeRef or Shapely geometry to the fluid domain."""
         ref = obj if isinstance(obj, ShapeRef) else ShapeRef(geom=obj)
         self._solids.append(ref.geom)
+        if ref.features:
+            self._features.extend(ref.features)
         if ref.is_well and ref.diameter and ref.diameter > 0:
             c = ref.geom.centroid
             self._well_circles.append((self._active_layer, float(c.x), float(c.y), float(ref.diameter) / 2.0))
@@ -610,7 +684,17 @@ class ChipBuilder:
 
     def subtract(self, obj: Any) -> None:
         """Subtract obstacles (e.g. micropillars, posts, barriers) from the fluid domain."""
-        self._cuts.append(_as_geom(obj))
+        g = _as_geom(obj)
+        self._cuts.append(g)
+        if isinstance(obj, ShapeRef) and obj.features:
+            self._features.extend(obj.features)
+        elif isinstance(obj, ShapeRef) and obj.diameter and obj.diameter > 0:
+            c = g.centroid
+            self._features.append({"kind": "pillar", "cx": float(c.x), "cy": float(c.y), "d": float(obj.diameter)})
+        elif isinstance(g, Polygon) and not g.is_empty:
+            coords = list(g.exterior.coords)[:-1]
+            if 3 <= len(coords) <= 12:
+                self._features.append({"kind": "obstacle_poly", "pts": [(float(x), float(y)) for x, y in coords], "bounds": g.bounds})
 
     def rect(
         self,
@@ -629,6 +713,8 @@ class ChipBuilder:
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)
+            if abs(angle_deg) < 1e-3 and float(width) >= 2.0 and float(height) >= 2.0:
+                self._features.append({"kind": "rect", "cx": cx, "cy": cy, "w": float(width), "h": float(height)})
         return ref
 
     def circle(
@@ -1031,6 +1117,8 @@ class ChipBuilder:
             return ShapeRef(geom=Polygon())
         cut_geom = unary_union(pillars)
         self._cuts.append(cut_geom)
+        c0 = pillars[0].centroid
+        self._features.append({"kind": "support_pillars", "d": d, "pitch": p, "cx": float(c0.x), "cy": float(c0.y)})
         return ShapeRef(geom=cut_geom)
 
     def polygon(self, points: Sequence[tuple[float, float]], *, add: bool = True) -> ShapeRef:
@@ -1051,6 +1139,8 @@ class ChipBuilder:
         dy = anchor.y - (b[1] + b[3]) / 2.0
         moved = obj.translate(dx, dy)
         self._solids.append(moved.geom)
+        if moved.features:
+            self._features.extend(moved.features)
         return moved
 
     def place_left_of(self, ref: ShapeRef | Anchor, obj: ShapeRef, gap: float = 500.0) -> ShapeRef:
@@ -1060,6 +1150,8 @@ class ChipBuilder:
         dy = anchor.y - (b[1] + b[3]) / 2.0
         moved = obj.translate(dx, dy)
         self._solids.append(moved.geom)
+        if moved.features:
+            self._features.extend(moved.features)
         return moved
 
     # --- Channels & curves ---
@@ -1085,6 +1177,15 @@ class ChipBuilder:
         ref = ShapeRef(geom=poly)
         if add:
             self._solids.append(poly)
+            seg_len = math.hypot(x2 - x1, y2 - y1)
+            if seg_len >= 4.0 and float(width) >= 1.0:
+                self._features.append({
+                    "kind": "channel",
+                    "p1": (x1, y1),
+                    "p2": (x2, y2),
+                    "w": float(width),
+                    "len": seg_len,
+                })
         return ref
 
     def taper(
@@ -1122,6 +1223,15 @@ class ChipBuilder:
         ref = ShapeRef(geom=geom)
         if add:
             self._solids.append(geom)
+            if length >= 4.0:
+                self._features.append({
+                    "kind": "taper",
+                    "p1": (x1, y1),
+                    "p2": (x2, y2),
+                    "ws": float(width_start),
+                    "we": float(width_end),
+                    "len": length,
+                })
         return ref
 
     def polyline_channel(
@@ -1593,13 +1703,9 @@ class ChipBuilder:
         """Add a non-fluid linear dimension annotation (never affects fluid geometry or COMSOL)."""
         if len(self._annotations) >= 64:
             return self
-        if len(self._annotations) >= 64:
-            return self
         x1, y1 = _as_xy(p1)
         x2, y2 = _as_xy(p2)
         dist = math.hypot(x2 - x1, y2 - y1)
-        if not math.isfinite(dist) or dist < 1e-6:
-            return self
         if not math.isfinite(dist) or dist < 1e-6:
             return self
         if label is None or not str(label).strip():
@@ -1654,15 +1760,393 @@ class ChipBuilder:
         })
         return self
 
+    def _synthesize_feature_annotations(self, ports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Deterministically synthesize complete engineering dimensions from the recorded Feature Tree.
+
+        Manual `chip.dim()` / `chip.dim_angle()` annotations always take precedence and are marked
+        `recommended=True`. Missing distinct feature classes (tree stages, branch pitch, tapers,
+        slits, chambers, obstacles/angles, pillars) are auto-synthesized on the central canonical
+        branch so users get 100% coverage with zero LLM token cost and full toggle control.
+        """
+        out: list[dict[str, Any]] = []
+        for idx, ann in enumerate(self._annotations):
+            item = dict(ann)
+            item.setdefault("id", f"manual-{idx}")
+            item.setdefault("auto", False)
+            item.setdefault("recommended", True)
+            item.setdefault("category", "manual")
+            out.append(item)
+
+        if not self._features:
+            return out
+
+        def _fmt(v: float) -> str:
+            return f"{int(round(v))}" if abs(v - round(v)) < 0.05 else f"{round(v, 1):g}"
+
+        # Collect existing port lead segments so we don't duplicate W×L lead dimensions
+        lead_segs: list[tuple[float, float, float, float]] = []
+        for p in ports:
+            seg = p.get("lead_segment_um")
+            if isinstance(seg, list) and len(seg) == 2:
+                lead_segs.append((float(seg[0][0]), float(seg[0][1]), float(seg[1][0]), float(seg[1][1])))
+
+        def _near_port_lead(p1: tuple[float, float], p2: tuple[float, float]) -> bool:
+            mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+            for lx1, ly1, lx2, ly2 in lead_segs:
+                lmx, lmy = (lx1 + lx2) * 0.5, (ly1 + ly2) * 0.5
+                lspan = math.hypot(lx2 - lx1, ly2 - ly1)
+                if math.hypot(mx - lmx, my - lmy) <= max(60.0, lspan * 0.6):
+                    return True
+            return False
+
+        def _covered_linear(p1: tuple[float, float], p2: tuple[float, float]) -> bool:
+            dx = abs(p2[0] - p1[0])
+            dy = abs(p2[1] - p1[1])
+            L = math.hypot(dx, dy)
+            is_v = dy >= dx
+            mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+            for ex in out:
+                if ex.get("kind") not in ("dim", "linear"):
+                    continue
+                ep1 = ex.get("p1") or [0.0, 0.0]
+                ep2 = ex.get("p2") or [0.0, 0.0]
+                edx = abs(float(ep2[0]) - float(ep1[0]))
+                edy = abs(float(ep2[1]) - float(ep1[1]))
+                eL = math.hypot(edx, edy)
+                if (edy >= edx) != is_v:
+                    continue
+                if abs(eL - L) <= max(1.5, 0.06 * max(eL, L)):
+                    emx = (float(ep1[0]) + float(ep2[0])) * 0.5
+                    emy = (float(ep1[1]) + float(ep2[1])) * 0.5
+                    if L >= 500.0 or math.hypot(mx - emx, my - emy) <= max(80.0, L * 1.8):
+                        return True
+            return False
+
+        def _covered_angle(deg: float) -> bool:
+            for ex in out:
+                if ex.get("kind") == "angle":
+                    ed = float(ex.get("value_deg") or 0.0)
+                    if abs(ed - deg) <= 2.0:
+                        return True
+            return False
+
+        auto_idx = 0
+
+        def _add_dim(
+            p1: tuple[float, float],
+            p2: tuple[float, float],
+            label: str,
+            *,
+            offset: float = 0.0,
+            recommended: bool = True,
+            category: str = "feature",
+        ) -> None:
+            nonlocal auto_idx
+            if len(out) >= 48:
+                return
+            dist = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+            if not math.isfinite(dist) or dist < 1.0:
+                return
+            if _covered_linear(p1, p2):
+                return
+            auto_idx += 1
+            out.append({
+                "id": f"auto-{category}-{auto_idx}",
+                "kind": "dim",
+                "p1": [round(p1[0], 3), round(p1[1], 3)],
+                "p2": [round(p2[0], 3), round(p2[1], 3)],
+                "length_um": round(dist, 2),
+                "label": label[:48],
+                "offset": round(float(offset), 2),
+                "layer": "DIMENSIONS",
+                "auto": True,
+                "recommended": recommended,
+                "category": category,
+            })
+
+        def _add_angle(
+            vertex: tuple[float, float],
+            p1: tuple[float, float],
+            p2: tuple[float, float],
+            label: str,
+            *,
+            radius: float = 25.0,
+            deg: float = 60.0,
+            recommended: bool = True,
+        ) -> None:
+            nonlocal auto_idx
+            if len(out) >= 48 or _covered_angle(deg):
+                return
+            auto_idx += 1
+            out.append({
+                "id": f"auto-angle-{auto_idx}",
+                "kind": "angle",
+                "vertex": [round(vertex[0], 3), round(vertex[1], 3)],
+                "p1": [round(p1[0], 3), round(p1[1], 3)],
+                "p2": [round(p2[0], 3), round(p2[1], 3)],
+                "radius": round(max(6.0, float(radius)), 2),
+                "value_deg": round(deg, 2),
+                "label": label[:48],
+                "auto": True,
+                "recommended": recommended,
+                "category": "angle",
+            })
+
+        ys_all: list[float] = []
+        for f in self._features:
+            if "cy" in f:
+                ys_all.append(float(f["cy"]))
+            elif "y0" in f:
+                ys_all.append(float(f["y0"]))
+            elif "p1" in f and "p2" in f:
+                ys_all.append((float(f["p1"][1]) + float(f["p2"][1])) * 0.5)
+        mid_y = (min(ys_all) + max(ys_all)) * 0.5 if ys_all else 0.0
+
+        # 1. Bifurcation tree features
+        for f in self._features:
+            if f.get("kind") != "bifurcation_tree":
+                continue
+            leaf_ys = f.get("leaf_ys") or []
+            x0, x_end = float(f["x0"]), float(f["x_end"])
+            leaf_w = float(f.get("leaf_w") or 50.0)
+            pitch = float(f.get("leaf_pitch") or 100.0)
+            if leaf_ys:
+                top_y = max(leaf_ys) + leaf_w * 0.5
+                bot_y = min(leaf_ys) - leaf_w * 0.5
+                _add_dim(
+                    (min(x0, x_end), top_y),
+                    (max(x0, x_end), top_y),
+                    f"分流树总长 {_fmt(abs(x_end - x0))} μm",
+                    offset=80.0,
+                    recommended=True,
+                    category="macro",
+                )
+                _add_dim(
+                    (x_end, bot_y),
+                    (x_end, top_y),
+                    f"{f['n_leaves']}路阵列跨度 {_fmt(top_y - bot_y)} μm",
+                    offset=-90.0,
+                    recommended=True,
+                    category="macro",
+                )
+                if len(leaf_ys) >= 2:
+                    ci = min(range(len(leaf_ys) - 1), key=lambda i: abs((leaf_ys[i] + leaf_ys[i + 1]) * 0.5 - mid_y))
+                    _add_dim(
+                        (x_end, min(leaf_ys[ci], leaf_ys[ci + 1])),
+                        (x_end, max(leaf_ys[ci], leaf_ys[ci + 1])),
+                        f"分支中心距 {_fmt(pitch)} μm",
+                        offset=-max(18.0, leaf_w * 0.4),
+                        recommended=True,
+                        category="feature",
+                    )
+            seen_stage_w: set[float] = set()
+            for st in f.get("stages") or []:
+                lvl = int(st["level"])
+                sw = float(st["width"])
+                sx, sy = float(st["x"]), float(st["y"])
+                sal = float(st.get("arm_len") or 0.0)
+                if lvl == 0:
+                    continue
+                rw = round(sw, 1)
+                if rw not in seen_stage_w:
+                    seen_stage_w.add(rw)
+                    _add_dim(
+                        (sx, sy - sw * 0.5),
+                        (sx, sy + sw * 0.5),
+                        f"第{lvl}级宽 {_fmt(sw)} μm",
+                        offset=-max(12.0, sw * 0.35),
+                        recommended=False,
+                        category="stage",
+                    )
+                if lvl == int(f["levels"]) and sal >= 20.0:
+                    _add_dim(
+                        (sx - sal * 0.5, sy + sw * 0.5),
+                        (sx + sal * 0.5, sy + sw * 0.5),
+                        f"树支段长 {_fmt(sal)} μm",
+                        offset=max(14.0, sw * 0.4),
+                        recommended=False,
+                        category="stage",
+                    )
+
+        # 2. Tapers (use true tangent/normal vectors so vertical & oblique tapers align accurately)
+        taper_groups: dict[tuple[float, float, float], list[dict[str, Any]]] = {}
+        for f in self._features:
+            if f.get("kind") == "taper":
+                key = (round(float(f["len"]), 1), round(float(f["ws"]), 1), round(float(f["we"]), 1))
+                taper_groups.setdefault(key, []).append(f)
+        for (_, ws, we), grp in taper_groups.items():
+            rep = min(grp, key=lambda g: abs((g["p1"][1] + g["p2"][1]) * 0.5 - mid_y))
+            p1, p2 = rep["p1"], rep["p2"]
+            tlen = math.hypot(p2[0] - p1[0], p2[1] - p1[1]) or 1.0
+            nx, ny = -(p2[1] - p1[1]) / tlen, (p2[0] - p1[0]) / tlen
+            w_max = max(ws, we)
+            _add_dim(
+                (p1[0] + nx * w_max * 0.5, p1[1] + ny * w_max * 0.5),
+                (p2[0] + nx * w_max * 0.5, p2[1] + ny * w_max * 0.5),
+                f"收缩过渡长 {_fmt(rep['len'])} μm",
+                offset=max(12.0, w_max * 0.3),
+                recommended=True,
+                category="feature",
+            )
+
+        # 3. Rectangular chambers
+        rect_groups: dict[tuple[float, float], list[dict[str, Any]]] = {}
+        for f in self._features:
+            if f.get("kind") == "rect":
+                key = (round(float(f["w"]), 1), round(float(f["h"]), 1))
+                rect_groups.setdefault(key, []).append(f)
+        for (rw, rh), grp in rect_groups.items():
+            rep = min(grp, key=lambda g: abs(float(g["cy"]) - mid_y))
+            cx, cy = float(rep["cx"]), float(rep["cy"])
+            _add_dim(
+                (cx - rw * 0.5, cy + rh * 0.5),
+                (cx + rw * 0.5, cy + rh * 0.5),
+                f"腔室长 {_fmt(rw)} μm",
+                offset=max(12.0, rh * 0.35),
+                recommended=True,
+                category="feature",
+            )
+            _add_dim(
+                (cx + rw * 0.5, cy - rh * 0.5),
+                (cx + rw * 0.5, cy + rh * 0.5),
+                f"腔室宽 {_fmt(rh)} μm",
+                offset=-max(12.0, rw * 0.18),
+                recommended=True,
+                category="feature",
+            )
+
+        # 4. Channels (true tangent/normal vectors for horizontal, vertical, and oblique arms)
+        ch_groups: dict[tuple[float, float, bool], list[dict[str, Any]]] = {}
+        for f in self._features:
+            if f.get("kind") == "channel":
+                p1, p2 = f["p1"], f["p2"]
+                if _near_port_lead(p1, p2):
+                    continue
+                is_v = abs(p2[1] - p1[1]) > abs(p2[0] - p1[0])
+                key = (round(float(f["len"]), 1), round(float(f["w"]), 1), is_v)
+                ch_groups.setdefault(key, []).append(f)
+        sorted_ch = sorted(ch_groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))
+        for idx_c, ((clen, cw, _), grp) in enumerate(sorted_ch[:4]):
+            rep = min(grp, key=lambda g: abs((g["p1"][1] + g["p2"][1]) * 0.5 - mid_y))
+            p1, p2 = rep["p1"], rep["p2"]
+            # Canonicalize direction so outward normal points consistently (+Y for horizontal, -X/+X predictable)
+            if abs(p2[0] - p1[0]) >= abs(p2[1] - p1[1]) and p1[0] > p2[0]:
+                p1, p2 = p2, p1
+            elif abs(p2[1] - p1[1]) > abs(p2[0] - p1[0]) and p1[1] > p2[1]:
+                p1, p2 = p2, p1
+            seg_l = math.hypot(p2[0] - p1[0], p2[1] - p1[1]) or 1.0
+            nx, ny = -(p2[1] - p1[1]) / seg_l, (p2[0] - p1[0]) / seg_l
+            mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+            is_primary = idx_c == 0
+            tag = "窄缝" if cw <= 25.0 else "通道"
+            _add_dim(
+                (p1[0] - nx * cw * 0.5, p1[1] - ny * cw * 0.5),
+                (p2[0] - nx * cw * 0.5, p2[1] - ny * cw * 0.5),
+                f"{tag}长 {_fmt(clen)} μm",
+                offset=-max(12.0, cw * 0.8),
+                recommended=is_primary,
+                category="feature",
+            )
+            _add_dim(
+                (mx - nx * cw * 0.5, my - ny * cw * 0.5),
+                (mx + nx * cw * 0.5, my + ny * cw * 0.5),
+                f"{tag}宽 {_fmt(cw)} μm",
+                offset=-max(12.0, clen * 0.4),
+                recommended=is_primary,
+                category="feature",
+            )
+
+        # 5. Polygon obstacles
+        obs_groups: dict[tuple[int, float, float], list[dict[str, Any]]] = {}
+        for f in self._features:
+            if f.get("kind") == "obstacle_poly":
+                b = f["bounds"]
+                key = (len(f["pts"]), round(b[2] - b[0], 1), round(b[3] - b[1], 1))
+                obs_groups.setdefault(key, []).append(f)
+        for (n_v, bw, bh), grp in obs_groups.items():
+            rep = min(grp, key=lambda g: abs((g["bounds"][1] + g["bounds"][3]) * 0.5 - mid_y))
+            minx, miny, maxx, maxy = rep["bounds"]
+            _add_dim(
+                (maxx, miny),
+                (maxx, maxy),
+                f"障碍物宽 {_fmt(bh)} μm",
+                offset=-max(10.0, bw * 0.5),
+                recommended=True,
+                category="feature",
+            )
+            _add_dim(
+                (minx, miny),
+                (maxx, miny),
+                f"障碍物长 {_fmt(bw)} μm",
+                offset=-max(10.0, bh * 0.5),
+                recommended=False,
+                category="feature",
+            )
+            pts = rep["pts"]
+            if n_v == 3:
+                best_ang = (180.0, pts[0], pts[1], pts[2])
+                for i in range(3):
+                    v = pts[i]
+                    a, b = pts[(i + 1) % 3], pts[(i + 2) % 3]
+                    v1 = (a[0] - v[0], a[1] - v[1])
+                    v2 = (b[0] - v[0], b[1] - v[1])
+                    n1, n2 = math.hypot(*v1), math.hypot(*v2)
+                    if n1 > 1e-6 and n2 > 1e-6:
+                        cos_t = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)))
+                        deg = math.degrees(math.acos(cos_t))
+                        if deg < best_ang[0]:
+                            best_ang = (deg, v, a, b)
+                if 5.0 <= best_ang[0] <= 150.0:
+                    _add_angle(
+                        best_ang[1],
+                        best_ang[2],
+                        best_ang[3],
+                        f"楔角 {_fmt(best_ang[0])}°",
+                        radius=max(12.0, min(bw, bh) * 1.1),
+                        deg=best_ang[0],
+                        recommended=True,
+                    )
+
+        # 6. Pillars & support pillars
+        pillar_groups: dict[float, list[dict[str, Any]]] = {}
+        for f in self._features:
+            if f.get("kind") in ("pillar", "support_pillars"):
+                pillar_groups.setdefault(round(float(f["d"]), 1), []).append(f)
+        for pd, grp in pillar_groups.items():
+            rep = min(grp, key=lambda g: abs(float(g["cy"]) - mid_y))
+            cx, cy = float(rep["cx"]), float(rep["cy"])
+            _add_dim(
+                (cx - pd * 0.5, cy),
+                (cx + pd * 0.5, cy),
+                f"微柱 Ø{_fmt(pd)} μm",
+                offset=max(10.0, pd * 0.6),
+                recommended=True,
+                category="feature",
+            )
+            if rep.get("kind") == "support_pillars" and rep.get("pitch"):
+                pp = float(rep["pitch"])
+                _add_dim(
+                    (cx, cy),
+                    (cx + pp, cy),
+                    f"微柱间距 {_fmt(pp)} μm",
+                    offset=-max(12.0, pd * 0.7),
+                    recommended=False,
+                    category="feature",
+                )
+
+        return out
+
     def build_full(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         shapes, ports = self.build_shapes_and_ports()
-        return shapes, ports, list(self._annotations)
+        annotations = self._synthesize_feature_annotations(ports)
+        return shapes, ports, annotations
 
     def build_bundle(
         self,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         shapes, ports = self.build_shapes_and_ports()
-        return shapes, ports, list(self._annotations), list(self._param_defs)
+        annotations = self._synthesize_feature_annotations(ports)
+        return shapes, ports, annotations, list(self._param_defs)
 
     @staticmethod
     def _measure_cross_section_width(

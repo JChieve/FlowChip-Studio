@@ -214,6 +214,10 @@ code,
   background-image: none;
 }
 
+.canvas.measuring {
+  cursor: crosshair;
+}
+
 .canvas-3d-mount {
   position: absolute;
   inset: 0;

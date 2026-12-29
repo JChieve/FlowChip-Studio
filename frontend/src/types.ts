@@ -295,6 +295,7 @@ export interface PreviewShape {
 }
 
 export interface PreviewAnnotation {
+  id?: string;
   kind: 'linear' | 'angle' | 'dim';
   p1: [number, number];
   p2: [number, number];
@@ -305,6 +306,9 @@ export interface PreviewAnnotation {
   length_um?: number;
   value_deg?: number;
   label: string;
+  auto?: boolean;
+  recommended?: boolean;
+  category?: 'manual' | 'macro' | 'stage' | 'feature' | 'angle' | string;
 }
 
 export interface PreviewData {

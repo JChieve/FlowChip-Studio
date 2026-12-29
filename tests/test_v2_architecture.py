@@ -195,7 +195,9 @@ def build(chip):
     d1 = Design(chip_type="script", geometry={"channel_height": 50, "script_code": code})
     p1 = preview(d1)
     assert len(p1["param_defs"]) == 4
-    assert len(p1["annotations"]) == 1
+    assert len(p1["annotations"]) >= 2
+    assert p1["annotations"][0]["label"] == "主腔室 2000 μm"
+    assert any("1200" in a["label"] and a.get("auto") for a in p1["annotations"])
     in1 = next(p for p in p1["ports"] if p["name"] == "inlet")
     out1 = next(p for p in p1["ports"] if p["name"] == "outlet")
     assert in1["diameter_um"] == 1000.0
@@ -390,14 +392,53 @@ def test_bake_script_params_ast_safe():
         "# comment: chip.param('w', 999)\n"
         "def build(chip):\n"
         "    w = chip.param('w', 100, label='宽')\n"
-        "    l = chip.param('l', default=500, label='长')\n"
+        "    l = chip.param('l', label='入口长度', default=500)\n"
         "    expr = chip.param('expr', 200 * 2, label='表达式')\n"
     )
     baked = _bake_script_params(src, {"w": 150.0, "l": 750.5, "expr": 300.0})
     assert "# comment: chip.param('w', 999)" in baked
     assert "chip.param('w', 150, label='宽')" in baked
-    assert "chip.param('l', default=750.5, label='长')" in baked
+    assert "chip.param('l', label='入口长度', default=750.5)" in baked
     assert "chip.param('expr', 200 * 2, label='表达式')" in baked
+
+
+def test_feature_tree_auto_dimensions():
+    import math
+    from engineering.cad.kernel import ChipBuilder
+    from engineering.cad.components import bifurcation_tree
+
+    chip = ChipBuilder(channel_height_um=15)
+    wt = [400, 283, 200, 141, 100, 71, 50]
+    st = chip.add(bifurcation_tree(levels=6, widths=wt, branch_length=300, leaf_pitch=100, start=(0, 0), direction="split"))
+    x0 = st.outlets[0].x
+    mt = chip.add(bifurcation_tree(levels=6, widths=wt[::-1], branch_length=300, leaf_pitch=100, start=(x0 + 230, 0), direction="merge"))
+    h_w = 10.0 / math.tan(math.radians(30.0))
+    for a, b in zip(sorted(st.outlets, key=lambda p: p.y), sorted(mt.inlets, key=lambda p: p.y)):
+        y = a.y
+        x1, x2, x3 = a.x + 40, a.x + 70, a.x + 170
+        chip.taper((a.x, y), (x1, y), 50, 10)
+        chip.channel((x1, y), (x2, y), width=10)
+        chip.rect(width=100, height=50, center=(x2 + 50, y))
+        chip.channel((x3, y), (b.x, b.y), width=50)
+        chip.subtract(chip.polygon([(x2 + 10, y), (x2 + 10 + h_w, y + 10), (x2 + 10 + h_w, y - 10)], add=False))
+    chip.attach_port("inlet", st.inlets[0], width=400, length=800, diameter=1000, direction="left")
+    chip.attach_port("outlet", mt.outlets[0], width=400, length=800, diameter=1000, direction="right")
+
+    _, _, anns, _ = chip.build_bundle()
+    rec_labels = [a["label"] for a in anns if a.get("recommended")]
+    opt_labels = [a["label"] for a in anns if not a.get("recommended")]
+    # Zero manual chip.dim() calls, yet kernel deterministically synthesizes full core + optional dims
+    assert any("分支中心距" in s and "100" in s for s in rec_labels), rec_labels
+    assert any("收缩过渡长" in s and "40" in s for s in rec_labels), rec_labels
+    assert any("窄缝宽" in s and "10" in s for s in rec_labels), rec_labels
+    assert any("窄缝长" in s and "30" in s for s in rec_labels), rec_labels
+    assert any("腔室长" in s and "100" in s for s in rec_labels), rec_labels
+    assert any("腔室宽" in s and "50" in s for s in rec_labels), rec_labels
+    assert any("楔角" in s and "60°" in s for s in rec_labels), rec_labels
+    # Optional stage dims are exposed for user toggle
+    assert any("第1级宽" in s and "283" in s for s in opt_labels), opt_labels
+    assert any("第6级宽" in s and "50" in s for s in opt_labels), opt_labels
+    assert any("树支段长" in s for s in opt_labels), opt_labels
 
 
 
