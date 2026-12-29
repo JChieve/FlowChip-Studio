@@ -311,7 +311,6 @@ const VALID_AGENT_ROLES = new Set<string>([
   'simulation',
   'comsol_vision',
   'review',
-  'audit',
   'analysis',
 ]);
 
@@ -372,11 +371,11 @@ export function buildStartAgentRunBody(
   ) {
     cleanPayload.reasoning_effort = payload.reasoning_effort;
   }
+  if (payload.review_level === 'fast' || payload.review_level === 'strict') {
+    cleanPayload.review_level = payload.review_level;
+  }
 
   if (options.supportsAgentModes !== false) {
-    if (payload.agent_mode === 'subagents' || payload.agent_mode === 'team') {
-      cleanPayload.agent_mode = payload.agent_mode;
-    }
     const cleanAgentModels = sanitizeAgentModels(payload.agent_models, options.supportedRoles);
     if (Object.keys(cleanAgentModels).length > 0) {
       cleanPayload.agent_models = cleanAgentModels;
@@ -408,7 +407,12 @@ function normalizeTaskState(raw: unknown): TaskState {
 
 export function normalizeAgentBoard(raw: unknown): AgentBoard {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const mode: AgentMode = obj.mode === 'team' ? 'team' : 'subagents';
+  const mode: AgentMode = 'subagents';
+  const rawReview = obj.review_level;
+  const review_level =
+    rawReview === 'fast' || rawReview === 'standard' || rawReview === 'strict'
+      ? rawReview
+      : undefined;
   const rawTasks = Array.isArray(obj.tasks) ? obj.tasks : [];
   const rawMessages = Array.isArray(obj.messages) ? obj.messages : [];
 
@@ -459,7 +463,7 @@ export function normalizeAgentBoard(raw: unknown): AgentBoard {
   }
   messages.sort((a, b) => a.id - b.id);
 
-  return { mode, tasks, messages };
+  return review_level ? { mode, review_level, tasks, messages } : { mode, tasks, messages };
 }
 
 function parseMetrics(raw: unknown): AgentMetrics | undefined {
@@ -509,6 +513,43 @@ export async function cancelRun(runId: string): Promise<RunSnapshot> {
   return requestJson<RunSnapshot>(`/api/runs/${runId}/cancel`, {
     method: 'POST',
   });
+}
+
+export async function sendRunSignal(
+  runId: string,
+  kind: 'steer' | 'pause' | 'resume',
+  message = ''
+): Promise<{ ok: boolean; run_id: string; kind: string }> {
+  return requestJson<{ ok: boolean; run_id: string; kind: string }>(`/api/runs/${runId}/signal`, {
+    method: 'POST',
+    body: { kind, message },
+  });
+}
+
+export interface RunRevisionSummary {
+  revision: number;
+  channel_height?: number | null;
+  fillet_radius_um?: number | null;
+  summary: string;
+  lines: number;
+}
+
+export async function fetchRunRevisions(
+  runId: string
+): Promise<{ run_id: string; revisions: RunRevisionSummary[] }> {
+  return requestJson<{ run_id: string; revisions: RunRevisionSummary[] }>(
+    `/api/runs/${runId}/revisions`
+  );
+}
+
+export async function previewRunRevision(
+  runId: string,
+  rev: number
+): Promise<{ revision: number; design: Design; preview: import('./types').PreviewData }> {
+  return requestJson<{ revision: number; design: Design; preview: import('./types').PreviewData }>(
+    `/api/runs/${runId}/revisions/${rev}/preview`,
+    { method: 'POST' }
+  );
 }
 
 export async function submitDecision(
@@ -633,7 +674,7 @@ export function subscribeRunEvents(
       return;
     }
 
-    if (['agent.trace', 'agent.progress', 'tool.progress', 'run.status', 'run.error'].includes(eventType)) {
+    if (['agent.trace', 'agent.progress', 'agent.signal', 'tool.progress', 'run.status', 'run.error'].includes(eventType)) {
       handlers.onTrace?.(id, eventType, payload);
     }
     switch (eventType) {

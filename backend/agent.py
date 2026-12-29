@@ -7,7 +7,7 @@ import time
 from typing import Any, Literal, TypedDict
 
 from backend.llm_client import HumanMessage, SystemMessage, tool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.llm import create_model, record_usage
 from backend.schema import BlockElement, BlocksPattern, Design, Length, Simulation
@@ -137,8 +137,12 @@ class SimulationSpec(BaseModel):
     fluid_name: str = Field(default="", max_length=64, description="流体名称，如 水、PBS、培养基等")
     density_kg_m3: float | None = Field(default=None, gt=0, le=25000)
     dynamic_viscosity_pa_s: float | None = Field(default=None, gt=0, le=1000)
+    inlet_mode: Literal["flow_rate", "pressure"] | None = Field(default=None, description="入口驱动方式：flow_rate（恒流）或 pressure（恒压）")
     inlet_flow_ul_min: list[float] | None = Field(default=None, description="各入口流量列表（μL/min）")
+    inlet_pressure_pa: list[float] | None = Field(default=None, description="各入口驱动压力列表（Pa，仅 inlet_mode=pressure 时使用）")
     outlet_pressure_pa: float | None = Field(default=None, ge=-1e7, le=1e7)
+    shallow_channel: bool | None = Field(default=None, description="2D 浅通道近似（宽扁微流道建议 true）")
+    mesh_level: int | None = Field(default=None, ge=1, le=9, description="可选网格精细度 1..9（3 极细 / 5 常规 / 6 较粗）")
     notes: str = Field(default="", max_length=300, description="端口流量分配、网格精度或单单元抽样等补充说明")
 
 
@@ -161,6 +165,10 @@ class DesignSpec(BaseModel):
     topology_notes: list[str] = Field(
         default_factory=list,
         description="节点/阵列/通道连接关系与工程约束说明（多排重复结构注明单排单元 + pattern 阵列）",
+    )
+    assertions: dict[str, int | float | bool | str] | None = Field(
+        default=None,
+        description="可选确定性几何验收断言（如 min_inlets, min_outlets, equal_inlet_outlet_leads, min_hole_count, expected_layers），由内核 10ms 硬校验",
     )
     request_simulation: bool = False
     simulation_spec: SimulationSpec | None = None
@@ -435,14 +443,28 @@ class CadScriptInput(BaseModel):
     script_summary: str = Field(min_length=1, max_length=400, description="Brief Chinese summary of the scripted geometry")
     key_params: dict[str, str] | None = Field(
         default=None,
-        max_length=12,
-        description="3-8 concise Chinese parameter name -> formatted value pairs tailored to this chip (e.g. {'主腔室尺寸': '3000 × 800 μm', '微柱直径': '40 μm', '偏移周期': 'N = 10'})",
+        max_length=20,
+        description="3-12 concise Chinese parameter name -> formatted value pairs tailored to this chip (e.g. {'主腔室尺寸': '3000 × 800 μm', '微柱直径': '40 μm', '偏移周期': 'N = 10'})",
     )
     script_code: str = Field(
         min_length=20,
         max_length=40_000,
         description="Python code defining `def build(chip: ChipBuilder): ...` using MicrofluidicsKernel",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _trim_key_params(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("key_params"), dict):
+            kp = {
+                str(k).strip()[:64]: str(v).strip()[:120]
+                for k, v in data["key_params"].items()
+                if str(k).strip() and v is not None and str(v).strip()
+            }
+            if len(kp) > 20:
+                kp = dict(list(kp.items())[:20])
+            data = dict(data, key_params=kp or None)
+        return data
 
 
 @tool
@@ -707,24 +729,27 @@ def validate_simulation(state: State, payload: dict, args: dict, text: str) -> d
                 raise ValueError(
                     f"Unknown outlet_port_names {missing_out}; available ports: {sorted(available_port_names)}"
                 )
+    is_pressure_mode = sim_obj.inlet_mode == "pressure"
+    inlet_values = (sim_obj.inlet_pressure_pa or []) if is_pressure_mode else sim_obj.inlet_flow_ul_min
+    inlet_field = "inlet_pressure_pa" if is_pressure_mode else "inlet_flow_ul_min"
     if sim_obj.inlet_port_names:
-        if len(sim_obj.inlet_port_names) != len(sim_obj.inlet_flow_ul_min):
+        if len(sim_obj.inlet_port_names) != len(inlet_values):
             raise ValueError(
                 f"inlet_port_names has {len(sim_obj.inlet_port_names)} port(s) "
-                f"({sim_obj.inlet_port_names}), but inlet_flow_ul_min has "
-                f"{len(sim_obj.inlet_flow_ul_min)} value(s)."
+                f"({sim_obj.inlet_port_names}), but {inlet_field} has "
+                f"{len(inlet_values)} value(s)."
             )
     elif available_port_names and not inlet_ports:
         raise ValueError(
             f"Port names {sorted(available_port_names)} do not match standard inlet prefixes; "
             "explicitly specify `inlet_port_names` and `outlet_port_names` from `geometry_ports`."
         )
-    elif inlet_ports and not sim_obj.single_unit_only and len(inlet_ports) != len(sim_obj.inlet_flow_ul_min):
+    elif inlet_ports and not sim_obj.single_unit_only and len(inlet_ports) != len(inlet_values):
         raise ValueError(
             f"Geometry has {len(inlet_ports)} inlet port(s) "
             f"({[p.get('name') for p in inlet_ports]}), "
-            f"but inlet_flow_ul_min has {len(sim_obj.inlet_flow_ul_min)} value(s). "
-            "Match inlet_flow_ul_min to the actual inlet ports or call `ask_clarification`."
+            f"but {inlet_field} has {len(inlet_values)} value(s). "
+            f"Match {inlet_field} to the actual inlet ports or call `ask_clarification`."
         )
     merged = copy.deepcopy(base_design)
     merged["simulation"] = sim_obj.model_dump(mode="json", exclude_none=True)

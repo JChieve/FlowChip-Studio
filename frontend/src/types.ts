@@ -247,6 +247,9 @@ export interface Simulation {
   outlet_port_names?: string[] | null;
   single_unit_only?: boolean | null;
   mesh_level?: number | null;
+  inlet_mode?: 'flow_rate' | 'pressure';
+  inlet_pressure_pa?: number[] | null;
+  shallow_channel?: boolean;
 }
 
 export interface Design {
@@ -452,11 +455,12 @@ export interface ActiveModelSummary {
   source: 'user' | 'env';
 }
 
-export type AgentMode = 'subagents' | 'team';
+export type AgentMode = 'subagents';
 
-export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'audit' | 'analysis';
+export type AgentRole = 'main' | 'cad' | 'cad_vision' | 'simulation' | 'comsol_vision' | 'review' | 'analysis';
 
 export type ReasoningDepth = 'auto' | 'off' | 'low' | 'medium' | 'high';
+export type ReviewLevel = 'fast' | 'standard' | 'strict';
 
 export type AgentModels = Partial<Record<AgentRole, string>>;
 
@@ -498,6 +502,7 @@ export interface AgentMessage {
 
 export interface AgentBoard {
   mode: AgentMode;
+  review_level?: ReviewLevel;
   tasks: AgentTask[];
   messages: AgentMessage[];
 }
@@ -523,9 +528,9 @@ export interface StartAgentRunPayload {
   parent_version_id?: string | null;
   model_config_id?: string | null;
   model?: string | null;
-  agent_mode?: AgentMode | null;
   agent_models?: AgentModels | null;
   reasoning_effort?: ReasoningDepth | null;
+  review_level?: ReviewLevel | null;
 }
 
 export interface Capabilities {

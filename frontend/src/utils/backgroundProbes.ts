@@ -300,7 +300,7 @@ export async function startBackgroundSmartAssign(params: {
     return result;
   };
 
-  const fastRoles = orderedRoles.filter((r) => r === 'review' || r === 'audit' || r === 'analysis');
+  const fastRoles = orderedRoles.filter((r) => r === 'review' || r === 'analysis');
   const strongRoles = orderedRoles.filter((r) => r === 'main' || r === 'cad' || r === 'simulation');
   const visionRoles = orderedRoles.filter((r) => r === 'cad_vision' || r === 'comsol_vision');
 

@@ -401,37 +401,54 @@ def validate_simulation_inputs(
     if viscosity <= 0:
         raise ValueError(f"dynamic_viscosity_pa_s must be > 0, got {viscosity}")
 
-    raw_flows = sim.get("inlet_flow_ul_min")
-    if not isinstance(raw_flows, list) or not raw_flows:
-        raise ValueError("simulation.inlet_flow_ul_min must be a non-empty list of numbers")
-
-    inlet_flows_ul_min: list[float] = []
-    for idx, f in enumerate(raw_flows):
-        try:
-            fv = float(f)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid inlet_flow_ul_min[{idx}]: {f}") from exc
-        if not math.isfinite(fv) or fv <= 0:
-            raise ValueError(f"inlet_flow_ul_min[{idx}] must be > 0, got {fv}")
-        inlet_flows_ul_min.append(fv)
-
+    inlet_mode = "pressure" if str(sim.get("inlet_mode") or "").strip().lower() == "pressure" else "flow_rate"
     _, eff_ports = _filter_pattern_single_unit(parameters, shapes or [], ports)
     inlet_ports, _ = _resolve_inlet_outlet_ports(eff_ports, sim)
-    if len(inlet_ports) != len(inlet_flows_ul_min):
-        raise ValueError(
-            f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
-            f"and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
-        )
 
-    # Heuristic laminar flow check (reference only; does not block execution)
-    total_q_m3_s = sum(inlet_flows_ul_min) * 1e-9 / 60.0
-    h_m = channel_height * 1e-6
-    approx_re = (density * total_q_m3_s) / (viscosity * max(h_m, 1e-12))
-    if approx_re > 2000.0:
-        LOG.warning(
-            "Estimated Reynolds number (%.1f) exceeds 2000; steady laminar flow assumption may be invalid.",
-            approx_re,
-        )
+    inlet_flows_ul_min: list[float] = []
+    if inlet_mode == "pressure":
+        raw_pressures = sim.get("inlet_pressure_pa")
+        if not isinstance(raw_pressures, list) or not raw_pressures:
+            raise ValueError("simulation.inlet_pressure_pa must be a non-empty list when inlet_mode='pressure'")
+        for idx, p in enumerate(raw_pressures):
+            try:
+                pv = float(p)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid inlet_pressure_pa[{idx}]: {p}") from exc
+            if not math.isfinite(pv):
+                raise ValueError(f"inlet_pressure_pa[{idx}] must be finite, got {pv}")
+        if len(inlet_ports) != len(raw_pressures):
+            raise ValueError(
+                f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
+                f"and inlet_pressure_pa ({len(raw_pressures)})"
+            )
+        inlet_flows_ul_min = [1.0] * len(inlet_ports)
+    else:
+        raw_flows = sim.get("inlet_flow_ul_min")
+        if not isinstance(raw_flows, list) or not raw_flows:
+            raise ValueError("simulation.inlet_flow_ul_min must be a non-empty list of numbers")
+        for idx, f in enumerate(raw_flows):
+            try:
+                fv = float(f)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid inlet_flow_ul_min[{idx}]: {f}") from exc
+            if not math.isfinite(fv) or fv <= 0:
+                raise ValueError(f"inlet_flow_ul_min[{idx}] must be > 0, got {fv}")
+            inlet_flows_ul_min.append(fv)
+        if len(inlet_ports) != len(inlet_flows_ul_min):
+            raise ValueError(
+                f"Mismatch between inlet ports ({len(inlet_ports)}: {[p.get('name') for p in inlet_ports]}) "
+                f"and inlet_flow_ul_min ({len(inlet_flows_ul_min)})"
+            )
+        # Heuristic laminar flow check (reference only; does not block execution)
+        total_q_m3_s = sum(inlet_flows_ul_min) * 1e-9 / 60.0
+        h_m = channel_height * 1e-6
+        approx_re = (density * total_q_m3_s) / (viscosity * max(h_m, 1e-12))
+        if approx_re > 2000.0:
+            LOG.warning(
+                "Estimated Reynolds number (%.1f) exceeds 2000; steady laminar flow assumption may be invalid.",
+                approx_re,
+            )
 
     return dimension, channel_height, density, viscosity, inlet_flows_ul_min, outlet_pressure
 
@@ -639,6 +656,18 @@ def generate_java_source(
     inlet_count = len(inlet_ports)
     outlet_count = len(outlet_ports)
 
+    sim_cfg = parameters.get("simulation") or {}
+    inlet_mode = "pressure" if str(sim_cfg.get("inlet_mode") or "").strip().lower() == "pressure" else "flow_rate"
+    raw_inlet_p = sim_cfg.get("inlet_pressure_pa")
+    inlet_pressures_pa: list[float] = []
+    if inlet_mode == "pressure":
+        if not isinstance(raw_inlet_p, list) or len(raw_inlet_p) != len(inlet_ports):
+            raise ValueError(
+                f"inlet_mode='pressure' requires inlet_pressure_pa list matching inlet count ({len(inlet_ports)})"
+            )
+        inlet_pressures_pa = [float(p) for p in raw_inlet_p]
+    shallow_channel = bool(sim_cfg.get("shallow_channel", False))
+
     if dimension == "2D":
         return _generate_java_2d(
             chip_type=chip_type,
@@ -647,6 +676,9 @@ def generate_java_source(
             inlet_ports=inlet_ports,
             outlet_ports=outlet_ports,
             inlet_flows_ul_min=inlet_flows_ul_min,
+            inlet_mode=inlet_mode,
+            inlet_pressures_pa=inlet_pressures_pa,
+            shallow_channel=shallow_channel,
             outlet_pressure=outlet_pressure,
             channel_height=channel_height,
             channel_height_m=channel_height_m,
@@ -669,6 +701,8 @@ def generate_java_source(
         inlet_ports=inlet_ports,
         outlet_ports=outlet_ports,
         inlet_flows_ul_min=inlet_flows_ul_min,
+        inlet_mode=inlet_mode,
+        inlet_pressures_pa=inlet_pressures_pa,
         outlet_pressure=outlet_pressure,
         channel_height=channel_height,
         density=density,
@@ -692,6 +726,9 @@ def _generate_java_2d(
     inlet_ports: list[dict[str, Any]],
     outlet_ports: list[dict[str, Any]],
     inlet_flows_ul_min: list[float],
+    inlet_mode: str = "flow_rate",
+    inlet_pressures_pa: list[float] | None = None,
+    shallow_channel: bool = False,
     outlet_pressure: float,
     channel_height: float,
     channel_height_m: float,
@@ -748,7 +785,15 @@ def _generate_java_2d(
         flow_m3_s = flow_ul_min * 1e-9 / 60.0
         mean_vel_m_s = flow_m3_s / max(area_m2, 1e-18)
 
-        physics_inlet_blocks.append(f"""
+        if inlet_mode == "pressure" and inlet_pressures_pa:
+            inlet_p = inlet_pressures_pa[idx - 1]
+            physics_inlet_blocks.append(f"""
+    model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 1);
+    model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
+    model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Pressure");
+    model.component("comp1").physics("spf").feature("inl{idx}").set("p0", "{inlet_p:.12g}");""")
+        else:
+            physics_inlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 1);
     model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
     model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Velocity");
@@ -846,7 +891,13 @@ public class FlowChipSim {{
     model.component("comp1").physics("spf").feature("fp1").set("rho_mat", "userdef");
     model.component("comp1").physics("spf").feature("fp1").set("rho", "{density:.12g}");
     model.component("comp1").physics("spf").feature("fp1").set("mu_mat", "userdef");
-    model.component("comp1").physics("spf").feature("fp1").set("mu", "{viscosity:.12g}");
+    model.component("comp1").physics("spf").feature("fp1").set("mu", "{viscosity:.12g}");{"".join([f'''
+    try {{
+      model.component("comp1").physics("spf").prop("PhysicalModelProperty").set("ShallowChannel", true);
+      model.component("comp1").physics("spf").prop("PhysicalModelProperty").set("dz", "{channel_height_m:.12e}");
+    }} catch (Exception _scEx) {{
+      System.err.println("FLOWCHIP_SHALLOW_CHANNEL_WARN:" + _scEx.toString());
+    }}''' if shallow_channel else ""])}
 {"".join(physics_inlet_blocks)}
 {"".join(physics_outlet_blocks)}
 
@@ -977,6 +1028,8 @@ def _generate_java_3d(
     inlet_ports: list[dict[str, Any]],
     outlet_ports: list[dict[str, Any]],
     inlet_flows_ul_min: list[float],
+    inlet_mode: str = "flow_rate",
+    inlet_pressures_pa: list[float] | None = None,
     outlet_pressure: float,
     channel_height: float,
     density: float,
@@ -1042,7 +1095,15 @@ def _generate_java_3d(
         flow_m3_s = flow_ul_min * 1e-9 / 60.0
         mean_vel_m_s = flow_m3_s / max(area_m2, 1e-18)
 
-        physics_inlet_blocks.append(f"""
+        if inlet_mode == "pressure" and inlet_pressures_pa:
+            inlet_p = inlet_pressures_pa[idx - 1]
+            physics_inlet_blocks.append(f"""
+    model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 2);
+    model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
+    model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Pressure");
+    model.component("comp1").physics("spf").feature("inl{idx}").set("p0", "{inlet_p:.12g}");""")
+        else:
+            physics_inlet_blocks.append(f"""
     model.component("comp1").physics("spf").create("inl{idx}", "InletBoundary", 2);
     model.component("comp1").physics("spf").feature("inl{idx}").selection().named("{sel_name}");
     model.component("comp1").physics("spf").feature("inl{idx}").set("BoundaryCondition", "Velocity");

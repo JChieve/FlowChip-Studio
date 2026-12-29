@@ -692,12 +692,6 @@ option:disabled {
   cursor: not-allowed;
 }
 
-.agent-mode-trigger.is-team {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent-text);
-}
-
 .agent-mode-trigger .icon,
 .agent-role-config-btn .icon {
   width: 12px;
@@ -888,12 +882,6 @@ option:disabled {
   background: var(--surface-2);
   color: var(--text-2);
   border: 1px solid var(--border);
-}
-
-.agent-mode-pill.mode-team {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  border-color: transparent;
 }
 
 .agent-card-sep {
@@ -1464,32 +1452,45 @@ option:disabled {
 .fc-thumb-svg {
   width: 100%;
   height: 100%;
-  max-width: 190px;
+  max-width: 230px;
+  padding: 12px 6px 2px;
 }
 
-.fc-thumb-channel {
+.fc-thumb-wall path {
   fill: none;
   stroke: var(--channel-stroke);
-  opacity: 0.85;
-  transition: stroke 0.2s ease, opacity 0.2s ease;
+  transition: stroke 0.2s ease, filter 0.2s ease;
 }
 
-.fc-thumb-core {
+.fc-thumb-wall circle {
+  fill: var(--channel-stroke);
+  stroke: none;
+}
+
+.fc-thumb-fluid path {
   fill: none;
-  stroke: var(--bg-sidebar);
-  opacity: 0.72;
+  stroke: #dbeafe;
 }
 
-.fc-thumb-port {
-  fill: var(--surface);
-  stroke: var(--channel-stroke);
-  stroke-width: 1.6;
+.fc-thumb-fluid circle {
+  fill: #dbeafe;
+  stroke: none;
 }
 
-.fc-thumb-port-out {
-  fill: var(--accent-soft);
-  stroke: var(--accent);
-  stroke-width: 1.6;
+[data-theme='dark'] .fc-thumb-fluid path {
+  stroke: #1b3459;
+}
+
+[data-theme='dark'] .fc-thumb-fluid circle {
+  fill: #1b3459;
+}
+
+.fc-thumb-align path {
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  opacity: 0.7;
 }
 
 .fc-thumb-droplet {
@@ -1497,9 +1498,8 @@ option:disabled {
   opacity: 0.85;
 }
 
-.fc-welcome-card:hover .fc-thumb-channel {
-  opacity: 1;
-  filter: drop-shadow(0 0 4px rgba(76, 141, 255, 0.45));
+.fc-welcome-card:hover .fc-thumb-wall {
+  filter: drop-shadow(0 0 4px rgba(76, 141, 255, 0.35));
 }
 
 /* Precision CAD Coordinate & Scale Bar HUD (Bottom-Left of 2D Viewport) */

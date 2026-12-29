@@ -159,10 +159,11 @@ async def _call_local_mcp(directory: Path, template_version: str, timeout: int) 
         if getattr(sys, "frozen", False)
         else ["-m", "engineering.comsol.mcp_server"]
     )
+    data_dir = os.getenv("FLOWCHIP_DATA") or str(directory.resolve().parent.parent)
     server = StdioServerParameters(
         command=sys.executable,
         args=mcp_args,
-        env={**os.environ, "FLOWCHIP_DATA": str(root())},
+        env={**os.environ, "FLOWCHIP_DATA": data_dir},
     )
     async with asyncio.timeout(timeout + 60):
         async with stdio_client(server) as (read, write), ClientSession(read, write) as session:

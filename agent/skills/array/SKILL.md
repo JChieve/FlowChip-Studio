@@ -1,5 +1,5 @@
 ---
-roles: [cad, review, audit]
+roles: [cad, review]
 keywords: [阵列, 多孔, array, pattern, pitch_x, pitch_y]
 ---
 

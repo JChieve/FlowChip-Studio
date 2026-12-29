@@ -21,6 +21,20 @@ export interface TraceNode {
   output: number;
 }
 
+export interface TraceSignal {
+  id: number;
+  kind: string;
+  message: string;
+  time: number;
+}
+
+export interface RoleCgroupUsage {
+  calls: number;
+  max_calls: number;
+  output_tokens: number;
+  max_output_tokens: number;
+}
+
 export interface TraceRow {
   id: number;
   node: string;
@@ -75,8 +89,11 @@ function modelDetail(d: Record<string, unknown>) {
 export function buildTrace(events: TraceEvent[]) {
   const nodes = new Map<string, TraceNode>();
   const rows: TraceRow[] = [];
+  const signals: TraceSignal[] = [];
+  const roleUsage: Record<string, RoleCgroupUsage> = {};
   let status = '', steps = 0, used = 0, budget = 0, tools = 0, startedCalls = 0;
   let legacy = false;
+  let paused = false;
   const leaves = new Set<string>();
   const seen = new Set<number>();
   const text = (v: unknown) => typeof v === 'string' ? v : '';
@@ -84,6 +101,17 @@ export function buildTrace(events: TraceEvent[]) {
     if (seen.has(id)) continue;
     seen.add(id);
     const time = Date.parse(text(d.timestamp));
+    if (type === 'agent.signal') {
+      const kind = text(d.kind) || 'steer';
+      const msg = text(d.message);
+      if (kind === 'pause') paused = true;
+      else if (kind === 'resume' || kind === 'steer') paused = false;
+      signals.push({ id, kind, message: msg, time });
+      const sigTitle =
+        kind === 'pause' ? '进程已暂停 (SIGSTOP)' : kind === 'resume' ? '进程已恢复 (SIGCONT)' : '用户热插话引导 (SIGUSR1)';
+      rows.push({ id, node: '', label: '系统信号', time, title: sigTitle, detail: msg, tone: kind === 'pause' ? 'needs_input' : 'running', tool: false });
+      continue;
+    }
     const tool = text(d.tool);
     const engineering = type === 'tool.progress';
     const key = engineering ? 'job-' + tool : text(d.task_id);
@@ -116,12 +144,6 @@ export function buildTrace(events: TraceEvent[]) {
       const parents = explicit ? (d.parents as unknown[]).map(text).filter(k => nodes.has(k)) : [...leaves];
       // Engineering events and post-solver analysis follow the last workflow frontier.
       if (['analysis','comsol_vision'].includes(role) && !parents.length && nodes.has('job-submit_simulation')) parents.push('job-submit_simulation');
-      if (!explicit && !engineering && ['review', 'audit'].includes(role)) {
-        const peer = nodes.get(parents[0]);
-        if (peer && peer.role !== role && ['review', 'audit'].includes(peer.role)) {
-          parents.splice(0, parents.length, ...peer.parents);
-        }
-      }
       n = { id: key, role, parents, level: Math.max(-1, ...parents.map(p => nodes.get(p)!.level)) + 1,
         label: engineering ? actions[tool] || tool : role === 'principle_distiller' ? '经验提炼' : getAgentRoleLabel(role),
         state: 'running', activity: '准备中', attempt: 0, revision: 0, started: time, output: 0 };
@@ -146,6 +168,18 @@ export function buildTrace(events: TraceEvent[]) {
         steps = Math.max(steps, Number(d.steps));
         used = Number(d.used);
         budget = Number(d.budget);
+      }
+      if (d.role_usage && typeof d.role_usage === 'object') {
+        for (const [rKey, rVal] of Object.entries(d.role_usage as Record<string, Record<string, unknown>>)) {
+          if (rVal && typeof rVal === 'object') {
+            roleUsage[rKey] = {
+              calls: Number(rVal.calls) || 0,
+              max_calls: Number(rVal.max_calls) || 0,
+              output_tokens: Number(rVal.output_tokens) || 0,
+              max_output_tokens: Number(rVal.max_output_tokens) || 0,
+            };
+          }
+        }
       }
       const note = text(d.note);
       if (stage === 'running') {
@@ -185,5 +219,5 @@ export function buildTrace(events: TraceEvent[]) {
   }
   const levels: TraceNode[][] = [];
   for (const n of nodes.values()) (levels[n.level] ??= []).push(n);
-  return { levels, nodes, rows, status, steps, used, budget, tools, legacy };
+  return { levels, nodes, rows, signals, roleUsage, paused, status, steps, used, budget, tools, legacy };
 }

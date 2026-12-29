@@ -10,14 +10,27 @@ from test_flow import DESIGN, approve, client, project, send
 from test_models import create
 
 
+SCRIPT_T = {
+    "channel_height": 50,
+    "script_summary": "T 型微流控芯片",
+    "script_code": (
+        "def build(chip):\n"
+        "    chip.channel((0, 50), (1500, 50), width=100)\n"
+        "    chip.channel((760, 50), (760, 800), width=120)\n"
+        "    chip.mark_inlet('inlet_1', (0, 50), width=100)\n"
+        "    chip.mark_inlet('inlet_2', (760, 800), width=120)\n"
+        "    chip.mark_outlet('outlet', (1500, 50), width=100)\n"
+    ),
+}
+
+
 @pytest.mark.parametrize("conflict", [False, True])
-def test_team_review(client, monkeypatch, conflict):
+def test_strict_review(client, monkeypatch, conflict):
     create(client)
-    alternate = create(client, provider="openai", model="audit-model")
-    sync = Barrier(2, timeout=20)
+    alternate = create(client, provider="openai", model="review-model")
     pid = project(client)
     run = send(client, f"/api/projects/{pid}/agent-runs", {
-        "message": "核对 T 型芯片", "agent_mode": "team", "agent_models": {"audit": alternate["id"]},
+        "message": "核对 T 型芯片", "review_level": "strict", "agent_models": {"review": alternate["id"]},
     })
     assert client.delete(f"/api/model-configs/{alternate['id']}").status_code == 200
 
@@ -25,16 +38,15 @@ def test_team_review(client, monkeypatch, conflict):
         if stage == "language":
             name, args = "submit_design_spec", {"spec": {"chip_summary": "T 型"}}
         elif stage == "compiler":
-            name, args = "propose_design", {"design": DESIGN}
+            name, args = "propose_cad_script", {"script": SCRIPT_T}
         else:
-            assert stage in {"review", "audit"}
-            assert llm.active_config.get()["model"] == ("audit-model" if stage == "audit" else "test-model")
+            assert stage == "review"
+            assert llm.active_config.get()["model"] == "review-model"
             assert [t["function"]["name"] for t in model.kwargs["tools"]] == ["submit_review"]
-            sync.wait()
             name = "submit_review"
             args = {"target": "pass"}
             if conflict:
-                args = {"target": "cad" if stage == "review" else "user", "issue": stage}
+                args = {"target": "user", "issue": "尺寸需确认"}
         return AIMessage(content="", tool_calls=[{"id": stage, "name": name, "args": args}])
 
     monkeypatch.setattr(agent, "_invoke_llm", respond)
@@ -43,10 +55,9 @@ def test_team_review(client, monkeypatch, conflict):
     result = client.get(path).json()
     assert result["status"] == ("needs_input" if conflict else "awaiting_confirmation"), result
     board = client.get(path + "/agents").json()
-    assert board["mode"] == "team"
-    assert {t["role"] for t in board["tasks"]} == {"main", "cad", "review", "audit"}
-    assert all(t["state"] == "completed" for t in board["tasks"])
-    assert {m["sender"] for m in board["messages"]} >= {"review", "audit"}
+    assert board["mode"] == "subagents"
+    assert board["review_level"] == "strict"
+    assert {t["role"] for t in board["tasks"]} == {"main", "cad", "review"}
     assert "secret-test-key" not in json.dumps(board)
     assert not worker.tick()
     assert client.get(path + "/agents", headers={"Authorization": "Bearer " + "B"*32}).status_code == 404
@@ -95,7 +106,7 @@ def test_stale_port_edit_never_queues(client):
     assert not worker.tick()
 
 
-def test_team_corrects_once_and_rechecks(client, monkeypatch):
+def test_review_corrects_once_and_rechecks(client, monkeypatch):
     create(client)
     calls = []
 
@@ -107,34 +118,34 @@ def test_team_corrects_once_and_rechecks(client, monkeypatch):
         elif stage == "compiler":
             if calls.count("compiler") == 2:
                 assert data["review_issue"] == "调整高度"
-            name, args = "propose_design", {"design": DESIGN}
+            name, args = "propose_cad_script", {"script": SCRIPT_T}
         else:
             assert data["geometry_summary"]["shape_count"] == 1
             assert len(data["ports"]) == 3
             name, args = "submit_review", {"target": "pass"}
-            if stage == "audit" and not data["prior_issue"]:
+            if stage == "review" and not data["prior_issue"]:
                 args = {"target": "cad", "issue": "调整高度"}
         return AIMessage(content="", tool_calls=[{"id": stage, "name": name, "args": args}])
 
     monkeypatch.setattr(agent, "_invoke_llm", respond)
-    run = send(client, f"/api/projects/{project(client)}/agent-runs", {"agent_mode": "team", "message": "T 型"})
+    run = send(client, f"/api/projects/{project(client)}/agent-runs", {"review_level": "strict", "message": "T 型"})
     assert worker.tick()
     path = f"/api/runs/{run['id']}"
     assert client.get(path).json()["status"] == "awaiting_confirmation"
-    assert calls.count("compiler") == calls.count("audit") == calls.count("review") == 2
+    assert calls.count("compiler") == calls.count("review") == 2
     with db() as conn:
         trace = [json.loads(row[0]) for row in conn.execute(
             "SELECT payload FROM events WHERE run_id=? AND type='agent.trace' ORDER BY id", (run["id"],))]
     nodes = [frame for frame in trace if frame["phase"] == "start"]
     assert nodes[0]["parents"] == []
     assert nodes[1]["parents"] == [nodes[0]["task_id"]]
-    assert {n["agent"] for n in nodes[2:4]} == {"review", "audit"}
-    assert all(n["parents"] == [nodes[1]["task_id"]] for n in nodes[2:4])
-    assert set(nodes[4]["parents"]) == {n["task_id"] for n in nodes[2:4]}
+    assert nodes[2]["agent"] == "review"
+    assert nodes[2]["parents"] == [nodes[1]["task_id"]]
+    assert nodes[3]["parents"] == [nodes[2]["task_id"]]
     for kind in ("tool", "model"):
         starts = {e["call_id"] for e in trace if e["phase"] == kind + "_start"}
         ends = {e["call_id"] for e in trace if e["phase"] == kind + "_end"}
-        assert len(starts) == 7 and starts == ends
+        assert len(starts) == 5 and starts == ends
     assert "调整高度" not in json.dumps(trace, ensure_ascii=False)
     assert any(m["recipient"] == "cad" and m["body"] == "调整高度"
                for m in client.get(path + "/agents").json()["messages"])
@@ -147,13 +158,13 @@ def test_rework_exhausted_reports_clear_reason(client, monkeypatch):
         if stage == "language":
             name, args = "submit_design_spec", {"spec": {"chip_summary": "T 型"}}
         elif stage == "compiler":
-            name, args = "propose_design", {"design": DESIGN}
+            name, args = "propose_cad_script", {"script": SCRIPT_T}
         else:
             name, args = "submit_review", {"target": "cad", "issue": "通道宽度偏差"}
         return AIMessage(content="", tool_calls=[{"id": stage, "name": name, "args": args}])
 
     monkeypatch.setattr(agent, "_invoke_llm", respond)
-    run = send(client, f"/api/projects/{project(client)}/agent-runs", {"agent_mode": "team", "message": "T 型"})
+    run = send(client, f"/api/projects/{project(client)}/agent-runs", {"review_level": "strict", "message": "T 型"})
     assert worker.tick()
     result = client.get(f"/api/runs/{run['id']}").json()
     assert result["status"] == "needs_input"

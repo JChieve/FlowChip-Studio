@@ -16,7 +16,6 @@ _DASHBOARD_STAGE_LABELS = {
     "compiler": "CAD 建模",
     "comsol": "COMSOL 仿真配置",
     "review": "工程审查",
-    "audit": "独立复核",
     "analysis": "仿真解读",
     "error_feedback": "异常诊断",
     "title": "项目命名",

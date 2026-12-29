@@ -24,7 +24,11 @@ def markdown(path):
 
 def _context(value):
     if isinstance(value, dict):
-        return {k: _context(v) for k, v in value.items() if v is not None and k != "history"}
+        return {
+            k: _context(v)
+            for k, v in value.items()
+            if v is not None and k not in {"history", "learned_principles", "physics_preflight"}
+        }
     if isinstance(value, list):
         return [_context(item) for item in value]
     return value
@@ -85,23 +89,71 @@ def setting(name, default):
     return int(value) if value.isdecimal() and 0 < int(value) <= 10_000_000 else default
 
 
+ROLE_CGROUPS: dict[str, dict[str, int]] = {
+    "main": {"steps": 8, "output_tokens": 24_000},
+    "cad": {"steps": 18, "output_tokens": 96_000},
+    "cad_vision": {"steps": 5, "output_tokens": 48_000},
+    "simulation": {"steps": 6, "output_tokens": 24_000},
+    "comsol_vision": {"steps": 4, "output_tokens": 36_000},
+    "review": {"steps": 4, "output_tokens": 16_000},
+    "analysis": {"steps": 4, "output_tokens": 16_000},
+    "principle_distiller": {"steps": 2, "output_tokens": 8_000},
+}
+ROLE_STEP_QUOTAS: dict[str, int] = {k: v["steps"] for k, v in ROLE_CGROUPS.items()}
+
+
 class Budget:
     def __init__(self):
         self.limit = setting("MAX_TASK_OUTPUT_TOKENS", 0)  # zero means metering only
         self.steps = setting("MAX_AGENT_STEPS", 30)
         self.used = self.input_used = self.held = self.calls = 0
+        self.role_calls: dict[str, int] = {}
+        self.role_tokens: dict[str, int] = {}
+        self.role_output_tokens: dict[str, int] = {}
         self.lock = Lock()
 
-    def invoke(self, model, call):
+    def role_remaining(self, role: str) -> int:
+        with self.lock:
+            cg = ROLE_CGROUPS.get(role)
+            quota = cg["steps"] if cg else self.steps
+            max_out = cg["output_tokens"] if cg else 0
+            if max_out and self.role_output_tokens.get(role, 0) >= max_out:
+                return 0
+            return max(0, min(self.steps - self.calls, quota - self.role_calls.get(role, 0)))
+
+    def role_usage_snapshot(self) -> dict[str, dict[str, int]]:
+        with self.lock:
+            snap: dict[str, dict[str, int]] = {}
+            for role, calls in self.role_calls.items():
+                cg = ROLE_CGROUPS.get(role, {})
+                snap[role] = {
+                    "calls": calls,
+                    "max_calls": cg.get("steps", self.steps),
+                    "output_tokens": self.role_output_tokens.get(role, 0),
+                    "max_output_tokens": cg.get("output_tokens", 0),
+                }
+            return snap
+
+    def invoke(self, model, call, *, role: str = ""):
         with self.lock:
             cap = getattr(model, "max_tokens", None)
             requested = cap if isinstance(cap, int) else 8192
             available = self.limit - self.used - self.held if self.limit else requested
-            if available <= 0 or self.calls >= self.steps:
+            cg = ROLE_CGROUPS.get(role) if role else None
+            role_quota = cg["steps"] if cg else self.steps
+            role_max_out = cg["output_tokens"] if cg else 0
+            if (
+                available <= 0
+                or self.calls >= self.steps
+                or (role and self.role_calls.get(role, 0) >= role_quota)
+                or (role and role_max_out and self.role_output_tokens.get(role, 0) >= role_max_out)
+            ):
                 raise RuntimeError("AGENT_BUDGET")
             amount = min(requested, available)
             self.held += amount
             self.calls += 1
+            if role:
+                self.role_calls[role] = self.role_calls.get(role, 0) + 1
         charged = 0
         in_charged = 0
         try:
@@ -116,11 +168,21 @@ class Budget:
             charged = counts["output_tokens"] or amount
             in_charged = counts["input_tokens"] or 0
             return result
+        except Exception as exc:
+            if exc.__class__.__name__ == "StreamPreemptedError":
+                with self.lock:
+                    self.calls = max(0, self.calls - 1)
+                    if role and self.role_calls.get(role, 0) > 0:
+                        self.role_calls[role] -= 1
+            raise
         finally:
             with self.lock:
                 self.held -= amount
                 self.used += charged
                 self.input_used += in_charged
+                if role:
+                    self.role_tokens[role] = self.role_tokens.get(role, 0) + charged + in_charged
+                    self.role_output_tokens[role] = self.role_output_tokens.get(role, 0) + charged
 
 
 class Team:
@@ -128,7 +190,8 @@ class Team:
         self.run_id = run_id
         with db() as conn:
             row = conn.execute("SELECT mode,models FROM agent_settings WHERE run_id=?", (run_id,)).fetchone()
-        self.parallel = bool(row and row["mode"] == "team")
+        raw_review = row["mode"] if row else "standard"
+        self.review_level = raw_review if raw_review in {"fast", "standard", "strict"} else "standard"
         self.models = llm.decrypt(row["models"]) if row else {}
         raw_effort = self.models.pop("_reasoning_effort", "auto")
         self.reasoning_effort = raw_effort if raw_effort in {"auto", "off", "low", "medium", "high"} else "auto"
@@ -156,8 +219,8 @@ class Team:
     def auxiliary(self, role, operation, *, parents=(), **kwargs):
         """Run optional specialist work under the same quota, with traceable outcomes."""
         task = self.start(role, [], parents)
-        if not self.remaining or (self.budget.limit and self.budget.used >= self.budget.limit):
-            self.progress(task, role, "completed", 0, note="调用预算不足，已跳过")
+        if not self.budget.role_remaining(role) or (self.budget.limit and self.budget.used >= self.budget.limit):
+            self.progress(task, role, "completed", 0, note="角色配额或调用预算不足，已跳过")
             return task, {"status": "skipped", "skipped": True, "reason": "budget"}
         self.progress(task, role, "running", 1)
         def invoke(model, messages):
@@ -177,7 +240,7 @@ class Team:
                     self.trace(task, role, 1, "model_end", call_id=ident,
                                duration_ms=round((time.monotonic()-start)*1000),
                                **model_end(result, bounded.max_tokens))
-            reply = self.budget.invoke(model, call)
+            reply = self.budget.invoke(model, call, role=role)
             meta = reply.response_metadata or {}
             if (meta.get("finish_reason") or meta.get("stop_reason")) in ("length", "max_tokens"):
                 raise RuntimeError("MODEL_MAX_TOKENS")
@@ -275,11 +338,37 @@ class Team:
                     steps = self.budget.calls
                     limit = self.budget.limit
                     max_steps = self.budget.steps
+                role_usage = self.budget.role_usage_snapshot()
                 event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage=stage, attempt=attempt,
                       used=used, input_used=input_used,
                       total_used=input_used + used,
                       budget=limit, steps=steps,
-                      max_steps=max_steps, **details)
+                      max_steps=max_steps,
+                      **({"role_usage": role_usage} if role_usage else {}),
+                      **details)
+
+    def cancel_task(self, task_id, role, note=""):
+        """Mark a speculative or active task as cancelled (even if it already completed before rollback)."""
+        with db(write=True) as conn:
+            changed = conn.execute("""
+                UPDATE agent_tasks SET state='cancelled', finished_at=COALESCE(finished_at, ?)
+                WHERE id=? AND run_id=? AND role=? AND state!='cancelled'
+            """, (now(), task_id, self.run_id, role))
+            if changed.rowcount:
+                with self.budget.lock:
+                    used = self.budget.used
+                    input_used = self.budget.input_used
+                    steps = self.budget.calls
+                    limit = self.budget.limit
+                    max_steps = self.budget.steps
+                role_usage = self.budget.role_usage_snapshot()
+                event(conn, self.run_id, "agent.progress", task_id=task_id, agent=role, stage="cancelled", attempt=1,
+                      used=used, input_used=input_used,
+                      total_used=input_used + used,
+                      budget=limit, steps=steps,
+                      max_steps=max_steps,
+                      note=note,
+                      **({"role_usage": role_usage} if role_usage else {}))
 
     def tell(self, sender, recipient, body):
         with db(write=True) as conn:

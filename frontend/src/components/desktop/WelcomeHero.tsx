@@ -49,95 +49,158 @@ const STARTER_CARDS: StarterCard[] = [
   },
 ];
 
+// Generate a planar, zero-self-intersection Archimedean spiral path (CCW)
+// ending at bottom tangent (+x) so it exits cleanly to the right bifurcated outlets.
+function buildSpiralPath(cx: number, cy: number, rStart: number, rEnd: number, turns: number): {
+  path: string;
+  endX: number;
+  endY: number;
+} {
+  const thetaStart = Math.PI * 0.5;
+  const thetaEnd = thetaStart + turns * Math.PI * 2; // ends at 3*pi/2 + 2k*pi -> bottom, tangent +x
+  const steps = Math.round(turns * 48);
+  const pts: string[] = [];
+  let endX = cx;
+  let endY = cy;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const theta = thetaStart + t * (thetaEnd - thetaStart);
+    const r = rStart + t * (rEnd - rStart);
+    const x = cx + r * Math.cos(theta);
+    const y = cy - r * Math.sin(theta);
+    endX = x;
+    endY = y;
+    pts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
+  }
+  return { path: pts.join(' '), endX, endY };
+}
+
+const SPIRAL_GEOM = buildSpiralPath(76, 41, 6.5, 31.5, 2.5);
+
 const BlueprintThumb: React.FC<{ id: StarterCard['id'] }> = ({ id }) => {
+  // Two-pass CAD silhouette rendering:
+  // Pass 1 renders outer channel walls + outer port circles in stroke color;
+  // Pass 2 renders inner fluid core + inner port fills on top -> seamless boolean union with zero interior seams.
   if (id === 't-junction') {
     return (
-      <svg viewBox="0 0 180 76" className="fc-thumb-svg" aria-hidden="true">
-        <path
-          d="M 24 44 L 156 44 M 90 14 L 90 44"
-          className="fc-thumb-channel"
-          strokeWidth="10"
-          strokeLinecap="round"
-        />
-        <path
-          d="M 24 44 L 156 44 M 90 14 L 90 44"
-          className="fc-thumb-core"
-          strokeWidth="6.5"
-          strokeLinecap="round"
-        />
-        <circle cx="24" cy="44" r="7.5" className="fc-thumb-port" />
-        <circle cx="90" cy="14" r="7" className="fc-thumb-port" />
-        <circle cx="156" cy="44" r="7.5" className="fc-thumb-port-out" />
-        <circle cx="114" cy="44" r="2.2" className="fc-thumb-droplet" />
-        <circle cx="129" cy="44" r="2.2" className="fc-thumb-droplet" />
-        <circle cx="142" cy="44" r="2.2" className="fc-thumb-droplet" />
+      <svg viewBox="0 0 220 84" className="fc-thumb-svg" aria-hidden="true">
+        {/* Pass 1: Unified outer wall */}
+        <g className="fc-thumb-wall">
+          <path d="M 28 48 L 96 48" strokeWidth="8.4" strokeLinecap="round" />
+          <path d="M 96 17 L 96 48" strokeWidth="8.4" strokeLinecap="round" />
+          <path d="M 96 48 L 192 48" strokeWidth="11" strokeLinecap="round" />
+          <circle cx="28" cy="48" r="8.2" />
+          <circle cx="96" cy="17" r="8.2" />
+          <circle cx="192" cy="48" r="9" />
+        </g>
+        {/* Pass 2: Seamless inner fluid domain */}
+        <g className="fc-thumb-fluid">
+          <path d="M 28 48 L 96 48" strokeWidth="5.6" strokeLinecap="round" />
+          <path d="M 96 17 L 96 48" strokeWidth="5.6" strokeLinecap="round" />
+          <path d="M 96 48 L 192 48" strokeWidth="8.2" strokeLinecap="round" />
+          <circle cx="28" cy="48" r="6.8" />
+          <circle cx="96" cy="17" r="6.8" />
+          <circle cx="192" cy="48" r="7.6" />
+        </g>
+        {/* Droplets generated downstream */}
+        <circle cx="122" cy="48" r="2.2" className="fc-thumb-droplet" />
+        <circle cx="144" cy="48" r="2.2" className="fc-thumb-droplet" />
+        <circle cx="166" cy="48" r="2.2" className="fc-thumb-droplet" />
       </svg>
     );
   }
   if (id === 'y-serpentine') {
+    // 2 angled inlets -> Y junction -> true 4-period rounded serpentine -> outlet
+    const yPath =
+      'M 22 22 L 46 42 M 22 62 L 46 42 L 58 42 ' +
+      'L 58 23 A 6.5 6.5 0 0 1 71 23 L 71 61 A 6.5 6.5 0 0 0 84 61 ' +
+      'L 84 23 A 6.5 6.5 0 0 1 97 23 L 97 61 A 6.5 6.5 0 0 0 110 61 ' +
+      'L 110 23 A 6.5 6.5 0 0 1 123 23 L 123 61 A 6.5 6.5 0 0 0 136 61 ' +
+      'L 136 23 A 6.5 6.5 0 0 1 149 23 L 149 61 A 6.5 6.5 0 0 0 162 61 ' +
+      'L 162 42 L 196 42';
     return (
-      <svg viewBox="0 0 180 76" className="fc-thumb-svg" aria-hidden="true">
-        <path
-          d="M 22 20 L 48 38 M 22 56 L 48 38 L 62 38 L 62 20 L 78 20 L 78 56 L 94 56 L 94 20 L 110 20 L 110 56 L 126 56 L 126 38 L 158 38"
-          className="fc-thumb-channel"
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M 22 20 L 48 38 M 22 56 L 48 38 L 62 38 L 62 20 L 78 20 L 78 56 L 94 56 L 94 20 L 110 20 L 110 56 L 126 56 L 126 38 L 158 38"
-          className="fc-thumb-core"
-          strokeWidth="5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="22" cy="20" r="6.5" className="fc-thumb-port" />
-        <circle cx="22" cy="56" r="6.5" className="fc-thumb-port" />
-        <circle cx="158" cy="38" r="7" className="fc-thumb-port-out" />
+      <svg viewBox="0 0 220 84" className="fc-thumb-svg" aria-hidden="true">
+        <g className="fc-thumb-wall">
+          <path d={yPath} strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="22" cy="22" r="7.2" />
+          <circle cx="22" cy="62" r="7.2" />
+          <circle cx="196" cy="42" r="7.8" />
+        </g>
+        <g className="fc-thumb-fluid">
+          <path d={yPath} strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="22" cy="22" r="5.8" />
+          <circle cx="22" cy="62" r="5.8" />
+          <circle cx="196" cy="42" r="6.4" />
+        </g>
       </svg>
     );
   }
   if (id === 'binary-tree') {
+    // True 1 -> 2 -> 4 -> 8 symmetric equal-resistance bifurcation tree + 8 parallel reaction chambers -> 4 -> 2 -> 1
+    const y8 = [8, 17.7, 27.4, 37.1, 46.9, 56.6, 66.3, 76];
+    const y4 = [12.85, 32.25, 51.75, 71.15];
+    const y2 = [22.55, 61.45];
+    const trunkPath = 'M 18 42 L 34 42 M 186 42 L 202 42';
+    const stage1Path =
+      `M 34 ${y2[0]} L 34 ${y2[1]} M 34 ${y2[0]} L 50 ${y2[0]} M 34 ${y2[1]} L 50 ${y2[1]} ` +
+      `M 186 ${y2[0]} L 186 ${y2[1]} M 170 ${y2[0]} L 186 ${y2[0]} M 170 ${y2[1]} L 186 ${y2[1]}`;
+    const stage2Path =
+      `M 50 ${y4[0]} L 50 ${y4[1]} M 50 ${y4[2]} L 50 ${y4[3]} ` +
+      y4.map((y) => `M 50 ${y} L 66 ${y}`).join(' ') + ' ' +
+      `M 170 ${y4[0]} L 170 ${y4[1]} M 170 ${y4[2]} L 170 ${y4[3]} ` +
+      y4.map((y) => `M 154 ${y} L 170 ${y}`).join(' ');
+    const stage3Path =
+      `M 66 ${y8[0]} L 66 ${y8[1]} M 66 ${y8[2]} L 66 ${y8[3]} M 66 ${y8[4]} L 66 ${y8[5]} M 66 ${y8[6]} L 66 ${y8[7]} ` +
+      `M 154 ${y8[0]} L 154 ${y8[1]} M 154 ${y8[2]} L 154 ${y8[3]} M 154 ${y8[4]} L 154 ${y8[5]} M 154 ${y8[6]} L 154 ${y8[7]} ` +
+      y8.map((y) => `M 66 ${y} L 154 ${y}`).join(' ');
+    const chambersPath = y8.map((y) => `M 94 ${y} L 126 ${y}`).join(' ');
+
     return (
-      <svg viewBox="0 0 180 76" className="fc-thumb-svg" aria-hidden="true">
-        <path
-          d="M 20 38 L 36 38 M 36 38 L 54 20 L 70 20 M 36 38 L 54 56 L 70 56 M 70 20 L 84 12 L 104 12 M 70 20 L 84 28 L 104 28 M 70 56 L 84 48 L 104 48 M 70 56 L 84 64 L 104 64 M 104 12 L 118 20 L 134 20 M 104 28 L 118 20 M 104 48 L 118 56 L 134 56 M 104 64 L 118 56 M 134 20 L 150 38 L 162 38 M 134 56 L 150 38"
-          className="fc-thumb-channel"
-          strokeWidth="5.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M 20 38 L 36 38 M 36 38 L 54 20 L 70 20 M 36 38 L 54 56 L 70 56 M 70 20 L 84 12 L 104 12 M 70 20 L 84 28 L 104 28 M 70 56 L 84 48 L 104 48 M 70 56 L 84 64 L 104 64 M 104 12 L 118 20 L 134 20 M 104 28 L 118 20 M 104 48 L 118 56 L 134 56 M 104 64 L 118 56 M 134 20 L 150 38 L 162 38 M 134 56 L 150 38"
-          className="fc-thumb-core"
-          strokeWidth="3.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="20" cy="38" r="6.5" className="fc-thumb-port" />
-        <circle cx="162" cy="38" r="6.5" className="fc-thumb-port-out" />
+      <svg viewBox="0 0 220 84" className="fc-thumb-svg" aria-hidden="true">
+        {/* Corner alignment crosses */}
+        <g className="fc-thumb-align">
+          <path d="M 16 11 H 22 M 19 8 V 14 M 198 11 H 204 M 201 8 V 14 M 16 73 H 22 M 19 70 V 76 M 198 73 H 204 M 201 70 V 76" />
+        </g>
+        <g className="fc-thumb-wall">
+          <path d={trunkPath} strokeWidth="6.4" strokeLinecap="round" />
+          <path d={stage1Path} strokeWidth="5.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={stage2Path} strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={stage3Path} strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={chambersPath} strokeWidth="4.8" strokeLinecap="round" />
+          <circle cx="18" cy="42" r="7.2" />
+          <circle cx="202" cy="42" r="7.2" />
+        </g>
+        <g className="fc-thumb-fluid">
+          <path d={trunkPath} strokeWidth="4.2" strokeLinecap="round" />
+          <path d={stage1Path} strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={stage2Path} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={stage3Path} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={chambersPath} strokeWidth="3.0" strokeLinecap="round" />
+          <circle cx="18" cy="42" r="5.8" />
+          <circle cx="202" cy="42" r="5.8" />
+        </g>
       </svg>
     );
   }
+  // Planar Archimedean spiral: center inlet -> 2.5 smooth non-crossing turns -> tangential exit -> dual-outlet bifurcation
+  const exitPath =
+    `${SPIRAL_GEOM.path} L 122 ${SPIRAL_GEOM.endY.toFixed(1)} ` +
+    `C 138 ${SPIRAL_GEOM.endY.toFixed(1)}, 142 42, 158 42 ` +
+    `L 164 42 M 164 42 L 188 26 M 164 42 L 188 58`;
   return (
-    <svg viewBox="0 0 180 76" className="fc-thumb-svg" aria-hidden="true">
-      <path
-        d="M 88 38 C 88 31, 98 31, 98 38 C 98 48, 80 48, 80 38 C 80 23, 107 23, 107 38 C 107 56, 71 56, 71 38 C 71 15, 116 15, 116 38 C 116 62, 62 64, 52 50 L 36 50 M 116 38 L 146 30 M 116 38 L 146 48"
-        className="fc-thumb-channel"
-        strokeWidth="6.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M 88 38 C 88 31, 98 31, 98 38 C 98 48, 80 48, 80 38 C 80 23, 107 23, 107 38 C 107 56, 71 56, 71 38 C 71 15, 116 15, 116 38 C 116 62, 62 64, 52 50 L 36 50 M 116 38 L 146 30 M 116 38 L 146 48"
-        className="fc-thumb-core"
-        strokeWidth="3.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="36" cy="50" r="6" className="fc-thumb-port" />
-      <circle cx="146" cy="30" r="5.5" className="fc-thumb-port-out" />
-      <circle cx="146" cy="48" r="5.5" className="fc-thumb-port-out" />
+    <svg viewBox="0 0 220 84" className="fc-thumb-svg" aria-hidden="true">
+      <g className="fc-thumb-wall">
+        <path d={exitPath} strokeWidth="6.0" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="76" cy="34.5" r="5.6" />
+        <circle cx="188" cy="26" r="6.8" />
+        <circle cx="188" cy="58" r="6.8" />
+      </g>
+      <g className="fc-thumb-fluid">
+        <path d={exitPath} strokeWidth="3.6" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="76" cy="34.5" r="4.3" />
+        <circle cx="188" cy="26" r="5.5" />
+        <circle cx="188" cy="58" r="5.5" />
+      </g>
     </svg>
   );
 };

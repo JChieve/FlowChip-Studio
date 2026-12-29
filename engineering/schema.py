@@ -485,11 +485,24 @@ class Simulation(Strict):
     outlet_port_names: list[str] | None = Field(default=None, min_length=1, max_length=16)
     dimension: Literal["2D", "3D"] = "2D"
     mesh_level: int | None = Field(default=None, ge=1, le=9)
+    inlet_mode: Literal["flow_rate", "pressure"] = "flow_rate"
+    inlet_pressure_pa: list[Annotated[float, Field(ge=-1e7, le=1e7, allow_inf_nan=False)]] | None = Field(
+        default=None, min_length=1, max_length=16
+    )
+    shallow_channel: bool = False
     single_unit_only: bool | None = None
 
     @model_validator(mode="after")
     def check_port_flow_match(self):
-        if self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_flow_ul_min):
+        if self.inlet_mode == "pressure":
+            if not self.inlet_pressure_pa:
+                raise ValueError("inlet_pressure_pa is required when inlet_mode='pressure'")
+            if self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_pressure_pa):
+                raise ValueError(
+                    f"inlet_port_names count ({len(self.inlet_port_names)}) must match "
+                    f"inlet_pressure_pa count ({len(self.inlet_pressure_pa)})"
+                )
+        elif self.inlet_port_names is not None and len(self.inlet_port_names) != len(self.inlet_flow_ul_min):
             raise ValueError(
                 f"inlet_port_names count ({len(self.inlet_port_names)}) must match "
                 f"inlet_flow_ul_min count ({len(self.inlet_flow_ul_min)})"
@@ -686,7 +699,7 @@ class ProjectInput(Strict):
     name: str = Field(min_length=1, max_length=120)
 
 
-AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "audit", "analysis"]
+AgentRole = Literal["main", "cad", "cad_vision", "simulation", "comsol_vision", "review", "analysis"]
 ReasoningDepth = Literal["auto", "off", "low", "medium", "high"]
 
 
@@ -695,10 +708,10 @@ class RunInput(Strict):
     thread_id: ID | None = None
     parent_version_id: ID | None = None
     model_config_id: ID | None = None
-    agent_mode: Literal["subagents", "team"] = "subagents"
     agent_models: dict[AgentRole, str] = Field(default_factory=dict)
     model: str | None = Field(default=None, min_length=1, max_length=200)
     reasoning_effort: ReasoningDepth = "auto"
+    review_level: Literal["fast", "standard", "strict"] = "standard"
 
 
 class Decision(Strict):

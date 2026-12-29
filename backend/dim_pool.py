@@ -1,7 +1,7 @@
 """Shared Dimension & Fact Pool (`dim_pool`) for Multi-Agent CAD Governance.
 
 Acts like a versioned per-run shared memory table across `main`, `cad`,
-`cad_vision`, `review`, `audit`, and `simulation`:
+`cad_vision`, `review`, and `simulation`:
   - `spec_dims`: owned by `main` (target design parameters, read-only to others)
   - `actual_dims`: owned by the deterministic Shapely geometry engine (cannot be
     hallucinated by any LLM; atomically replaced on every CAD revision)
@@ -202,6 +202,20 @@ def record_governance(
     return pool
 
 
+def record_user_steer(state: dict[str, Any], message: str) -> dict[str, Any]:
+    """Persist a mid-run user hot-steer instruction into the shared blackboard so all downstream threads obey it."""
+    clean = str(message or "").strip()[:800]
+    if not clean:
+        return get_pool(state)
+    pool = get_pool(state)
+    rev = int(pool.get("revision") or 0)
+    steers = list(pool.get("user_steers") or [])
+    if not steers or steers[-1].get("note") != clean:
+        steers.append({"revision": rev, "note": clean})
+    pool["user_steers"] = steers[-8:]
+    return pool
+
+
 def format_pool_for_prompt(
     state: dict[str, Any],
     *,
@@ -222,6 +236,12 @@ def format_pool_for_prompt(
         compact_spec = {k: v for k, v in spec_dims.items() if k != "user_request_excerpt" and v is not None}
         if compact_spec:
             lines.append(f"- 目标规格(main): {json.dumps(compact_spec, ensure_ascii=False)}")
+    steers = [s for s in (pool.get("user_steers") or []) if s.get("note")]
+    if steers:
+        lines.append(
+            "- 【用户运行中热插话指令（最高优先级，必须遵守）】: "
+            + " | ".join(str(s["note"])[:200] for s in steers[-4:])
+        )
     if actual:
         span = actual.get("span_um") or []
         bbox = actual.get("bbox_um") or []

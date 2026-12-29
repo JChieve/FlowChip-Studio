@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
@@ -22,6 +23,13 @@ import httpx
 from pydantic import BaseModel, create_model
 
 LOG = logging.getLogger("flowchip.llm_client")
+
+
+class StreamPreemptedError(RuntimeError):
+    """Raised when an active streaming LLM call is preempted by a user pause/steer/cancel signal."""
+
+
+active_abort_check: ContextVar[Callable[[], bool] | None] = ContextVar("active_abort_check", default=None)
 
 # Remember (base_url, model) pairs whose gateway rejects OpenAI `reasoning_effort` with HTTP 400/422
 # so we don't waste round-trips and can jump straight to `disable_thinking` on runaway reasoning.
@@ -609,9 +617,8 @@ class NativeChatModel:
                         if status is None and getattr(stream_exc, "response", None) is not None:
                             status = getattr(stream_exc.response, "status_code", None)
                         if status in {400, 422} and ("reasoning_effort" in req or "extra_body" in req):
-                            if "reasoning_effort" in req:
-                                _mark_reasoning_effort_unsupported(endpoint_key)
-                                req.pop("reasoning_effort", None)
+                            _mark_reasoning_effort_unsupported(endpoint_key)
+                            req.pop("reasoning_effort", None)
                             req.pop("extra_body", None)
                             try:
                                 return self._stream_openai(completions, req, on_text_delta)
@@ -792,6 +799,13 @@ class NativeChatModel:
 
         try:
             for chunk in stream_iter:
+                abort_fn = active_abort_check.get()
+                if abort_fn is not None and abort_fn():
+                    try:
+                        stream_iter.close()
+                    except Exception:
+                        pass
+                    raise StreamPreemptedError("STREAM_PREEMPTED")
                 usage_obj = getattr(chunk, "usage", None)
                 if usage_obj is not None:
                     in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
@@ -1022,12 +1036,17 @@ class NativeChatModel:
                 s_attempt = 0
                 while s_attempt < max_stream_attempts:
                     try:
+                        abort_fn = active_abort_check.get()
                         with client.messages.stream(**req) as stream:
                             for text_chunk in stream.text_stream:
+                                if abort_fn is not None and abort_fn():
+                                    raise StreamPreemptedError("USER_PREEMPT")
                                 if text_chunk and on_text_delta is not None:
                                     on_text_delta(text_chunk)
                             resp = stream.get_final_message()
                         break
+                    except StreamPreemptedError:
+                        raise
                     except Exception as stream_exc:
                         status = getattr(stream_exc, "status_code", None)
                         if status is None and getattr(stream_exc, "response", None) is not None:

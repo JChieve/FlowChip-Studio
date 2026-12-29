@@ -1,5 +1,5 @@
 ---
-roles: [simulation, review, audit]
+roles: [simulation, review]
 keywords: [流量, 入口, outlet, inlet, 端口, 边界条件]
 ---
 

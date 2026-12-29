@@ -64,7 +64,7 @@ def capability_boundaries(role: str = "main") -> str:
             f"- 当前暂不支持的制图附加项仅限：{unsup_draw}（严禁伪造这些图形混入流体多边形）。"
         )
 
-    if role in {"cad_vision", "review", "audit"}:
+    if role in {"cad_vision", "review"}:
         return (
             "【运行时能力边界与审查准则】\n"
             "- 对**真实几何偷懒或缺陷**（如 64 路只画几路、漏画微柱/楔形障碍、曲线画成生硬折线、流体断连/粘连）必须严格打回修正。\n"

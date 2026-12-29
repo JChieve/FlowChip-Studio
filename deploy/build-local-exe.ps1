@@ -29,7 +29,7 @@ if (-not $SkipFrontendBuild) {
 
 $VenvPy = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path $VenvPy)) {
-  throw "Virtualenv not found at $VenvPy. Run deploy\start-local.bat once or create .venv first."
+  throw "Virtualenv not found at $VenvPy. Please create .venv and install requirements.txt first."
 }
 
 Write-Host "=== [2/3] Ensuring PyInstaller is installed ===" -ForegroundColor Cyan

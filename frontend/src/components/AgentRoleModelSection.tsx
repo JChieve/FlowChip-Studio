@@ -316,11 +316,6 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
                 <div className="role-model-info">
                   <div className="role-model-title">
                     <strong>{meta.label}</strong>
-                    {meta.teamOnly && (
-                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
-                        仅团队模式生效
-                      </span>
-                    )}
                     {isInvalid && (
                       <span className="rounded bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
                         连接已失效

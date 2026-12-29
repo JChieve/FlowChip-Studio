@@ -88,7 +88,7 @@ def capabilities_payload(conn, identity: str) -> dict:
         "model_configured": active is not None,
         "active_model": active,
         "agent_runtime": "pi",
-        "agent_modes": ["subagents", "team"],
+        "agent_modes": ["subagents"],
         "agent_roles": list(get_args(AgentRole)),
         "templates": ["straight", "T_junction", "Y_junction", "modular", "blocks", "script"],
         "cad_formats": ["dxf", *(["step", "fcstd"] if freecad_artifacts() else [])],

@@ -182,6 +182,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
   const [zoom, setZoom] = useState<number>(100);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showDims, setShowDims] = useState<boolean>(true);
+  const [forceAllDims, setForceAllDims] = useState<boolean>(false);
   const [hiddenLayers, setHiddenLayers] = useState<Record<string, boolean>>({});
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({});
   const [cursorUm, setCursorUm] = useState<{ x: number; y: number } | null>(null);
@@ -896,6 +897,11 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           <g className="cad-annotations" style={{ pointerEvents: 'none' }}>
             {previewData.annotations.map((ann, idx) => {
               const strokeCol = '#d97706';
+              const zFactor = Math.max(1, zoom / 100);
+              const annFont = Math.max(2.0, 8.5 / zFactor);
+              const annDotR = Math.max(0.4, 1.8 / zFactor);
+              const annHalo = Math.max(0.55, 2.2 / zFactor);
+              const annTextOff = Math.max(1.0, 3.5 / zFactor);
               if (ann.kind === 'linear' || ann.kind === 'dim') {
                 const [x1, y1] = ann.p1;
                 const [x2, y2] = ann.p2;
@@ -909,6 +915,9 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 const [sx2, sy2] = mapPt(x2, y2);
                 const [ax1, ay1] = mapPt(x1 + nx * off, y1 + ny * off);
                 const [ax2, ay2] = mapPt(x2 + nx * off, y2 + ny * off);
+                // LOD: hide micro-scale annotations when their on-screen span is too small (< 16 px) unless user expanded all
+                const screenSpanPx = Math.hypot(ax2 - ax1, ay2 - ay1) * (zoom / 100);
+                if (!forceAllDims && screenSpanPx < 16) return null;
                 const mx = (ax1 + ax2) / 2;
                 const my = (ay1 + ay2) / 2;
                 return (
@@ -920,18 +929,18 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                       </>
                     )}
                     <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
-                    <circle cx={ax1} cy={ay1} r={1.8} fill={strokeCol} />
-                    <circle cx={ax2} cy={ay2} r={1.8} fill={strokeCol} />
+                    <circle cx={ax1} cy={ay1} r={annDotR} fill={strokeCol} />
+                    <circle cx={ax2} cy={ay2} r={annDotR} fill={strokeCol} />
                     {ann.label && (
                       <text
                         x={mx}
-                        y={my - 3}
+                        y={my - annTextOff}
                         textAnchor="middle"
-                        fontSize={8.5}
+                        fontSize={annFont}
                         fontWeight={600}
                         fill={strokeCol}
                         stroke="var(--surface)"
-                        strokeWidth={2.2}
+                        strokeWidth={annHalo}
                         paintOrder="stroke"
                       >
                         {ann.label}
@@ -945,7 +954,8 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 const [svx, svy] = mapPt(vx, vy);
                 const [sp1x, sp1y] = mapPt(ann.p1[0], ann.p1[1]);
                 const [sp2x, sp2y] = mapPt(ann.p2[0], ann.p2[1]);
-                const rPx = Math.max(8, (ann.radius ?? 25) * scale);
+                const rPx = Math.max(8 / zFactor, (ann.radius ?? 25) * scale);
+                if (rPx * (zoom / 100) < 12) return null;
                 const a1 = Math.atan2(sp1y - svy, sp1x - svx);
                 const a2 = Math.atan2(sp2y - svy, sp2x - svx);
                 let delta = a2 - a1;
@@ -970,14 +980,14 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                     />
                     {ann.label && (
                       <text
-                        x={svx + Math.cos(mid) * (rPx + 8)}
-                        y={svy + Math.sin(mid) * (rPx + 8)}
+                        x={svx + Math.cos(mid) * (rPx + 8 / zFactor)}
+                        y={svy + Math.sin(mid) * (rPx + 8 / zFactor)}
                         textAnchor="middle"
-                        fontSize={8.5}
+                        fontSize={annFont}
                         fontWeight={600}
                         fill={strokeCol}
                         stroke="var(--surface)"
-                        strokeWidth={2.2}
+                        strokeWidth={annHalo}
                         paintOrder="stroke"
                       >
                         {ann.label}
@@ -1066,7 +1076,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               );
             }))}
 
-        {showDims && zoom <= 260 && ports.length <= 12 && (
+        {showDims && ports.length <= 12 && (
           <g className="port-lead-dims" style={{ pointerEvents: 'none' }}>
             {ports.map((port, idx) => {
               if (!port.lead_segment_um || !port.lead_width_um || !port.lead_length_um) return null;
@@ -1074,7 +1084,12 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               const [sx1, sy1] = mapPt(x1, y1);
               const [sx2, sy2] = mapPt(x2, y2);
               const segPx = Math.hypot(sx2 - sx1, sy2 - sy1);
-              if (segPx < 24) return null;
+              const screenSegPx = segPx * (zoom / 100);
+              if (screenSegPx < 16) return null;
+              const zFactor = Math.max(1, zoom / 100);
+              const leadFont = Math.max(2.0, 8.5 / zFactor);
+              const leadDotR = Math.max(0.4, 1.6 / zFactor);
+              const leadHalo = Math.max(0.55, 2.4 / zFactor);
               const dx = sx2 - sx1;
               const dy = sy2 - sy1;
               const halfWPx = (port.lead_width_um / 2) * scale;
@@ -1082,7 +1097,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               // Choose perpendicular side with fewer collisions against placed port labels
               const n1x = -dy / segPx;
               const n1y = dx / segPx;
-              const offPx = Math.max(10, halfWPx + 7);
+              const offPx = Math.max(10 / zFactor, halfWPx + 7 / zFactor);
               const scoreSide = (nx: number, ny: number) => {
                 const mx = (sx1 + sx2) / 2 + nx * offPx;
                 const my = (sy1 + sy2) / 2 + ny * offPx;
@@ -1106,25 +1121,25 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
               const my = (ay1 + ay2) / 2;
               const leadLabel = `W${Math.round(port.lead_width_um)} × L${Math.round(port.lead_length_um)}`;
               const dimCol = isOutletPort(port.name) ? '#c2410c' : '#2563eb';
-              const txtX = isVertical ? mx + (nx >= 0 ? 4 : -4) : mx;
-              const txtY = isVertical ? my + 3 : ny <= 0 ? my - 4 : my + 10;
+              const txtX = isVertical ? mx + (nx >= 0 ? 4 / zFactor : -4 / zFactor) : mx;
+              const txtY = isVertical ? my + 3 / zFactor : ny <= 0 ? my - 4 / zFactor : my + 10 / zFactor;
               const txtAnchor = isVertical ? (nx >= 0 ? 'start' : 'end') : 'middle';
               return (
                 <g key={`lead-dim-${port.name}-${idx}`}>
                   <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
                   <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
                   <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={dimCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
-                  <circle cx={ax1} cy={ay1} r={1.6} fill={dimCol} />
-                  <circle cx={ax2} cy={ay2} r={1.6} fill={dimCol} />
+                  <circle cx={ax1} cy={ay1} r={leadDotR} fill={dimCol} />
+                  <circle cx={ax2} cy={ay2} r={leadDotR} fill={dimCol} />
                   <text
                     x={txtX}
                     y={txtY}
                     textAnchor={txtAnchor}
-                    fontSize={8.5}
+                    fontSize={leadFont}
                     fontWeight={600}
                     fill={dimCol}
                     stroke="var(--surface)"
-                    strokeWidth={2.4}
+                    strokeWidth={leadHalo}
                     paintOrder="stroke"
                   >
                     {leadLabel}
@@ -1570,21 +1585,43 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             scaleBar = { label, widthPx };
           }
         }
-        if (!scaleBar && !cursorUm) return null;
+        let hiddenMicroDims = 0;
+        if (showDims && !forceAllDims && map && Array.isArray(previewData?.annotations)) {
+          for (const ann of previewData.annotations) {
+            if (ann.kind === 'linear' || ann.kind === 'dim') {
+              const spanUm = Math.hypot(ann.p2[0] - ann.p1[0], ann.p2[1] - ann.p1[1]);
+              const screenPx = spanUm * map.scale * (zoom / 100);
+              if (screenPx < 16) hiddenMicroDims += 1;
+            }
+          }
+        }
+        if (!scaleBar && !cursorUm && hiddenMicroDims === 0 && !forceAllDims) return null;
         return (
-          <div className="canvas-hud-left" aria-hidden="true">
+          <div className="canvas-hud-left">
             {scaleBar && (
-              <div className="canvas-scalebar">
+              <div className="canvas-scalebar" aria-hidden="true">
                 <span className="canvas-scalebar-line" style={{ width: scaleBar.widthPx }} />
                 <span className="mono">{scaleBar.label}</span>
               </div>
             )}
             {cursorUm && (
-              <div className="canvas-coords mono">
+              <div className="canvas-coords mono" aria-hidden="true">
                 <span>X {cursorUm.x.toFixed(1)}</span>
                 <span className="opacity-40">·</span>
                 <span>Y {cursorUm.y.toFixed(1)} μm</span>
               </div>
+            )}
+            {showDims && (hiddenMicroDims > 0 || forceAllDims) && (
+              <button
+                type="button"
+                onClick={() => setForceAllDims((v) => !v)}
+                className="pointer-events-auto cursor-pointer rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-text)] shadow-sm transition-colors hover:border-[var(--accent)]"
+                title={forceAllDims ? '恢复随缩放自动折叠微观标注' : '展开显示所有被缩放折叠的微米级标注'}
+              >
+                {forceAllDims
+                  ? '已展开全部标注 · 点击折叠'
+                  : `放大可看 ${hiddenMicroDims} 处微米标注 · 点此展开`}
+              </button>
             )}
           </div>
         );

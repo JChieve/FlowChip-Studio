@@ -24,11 +24,17 @@ def cad_workspace(action: Literal["create", "read", "append", "patch", "validate
 
 def _auto_extract_key_params(script_code: str, spec: dict[str, Any] | None, existing: dict[str, Any] | None) -> dict[str, str] | None:
     if isinstance(existing, dict) and existing:
-        return {str(k): str(v) for k, v in existing.items() if str(k).strip() and str(v).strip()}
+        items = [(str(k).strip(), str(v).strip()) for k, v in existing.items() if str(k).strip() and v is not None and str(v).strip()]
+        return dict(items[:20]) or None
+    # Scripts using `chip.param(...)` expose structured editable param_defs as the single source of truth.
+    if script_code and ".param(" in script_code:
+        return None
     extracted: dict[str, str] = {}
     dims = (spec or {}).get("dimensions_um")
     if isinstance(dims, dict):
         for k, v in dims.items():
+            if len(extracted) >= 20:
+                break
             ks = str(k).strip()
             if ks and v is not None and str(v).strip():
                 extracted[ks] = f"{v} μm" if isinstance(v, (int, float)) else str(v).strip()
@@ -80,6 +86,7 @@ class Workspace:
         self.valid = data.get("valid")
         self.revision = data.get("revision", 0)
         self.issue = data.get("issue", "")
+        self.history: list[dict] = list(data.get("history") or [])
         self.summary = None
         self.seen = {encode(self.current)} if self.current else set()
 
@@ -87,6 +94,7 @@ class Workspace:
         checkpoint = dict(kind="cad-v1", spec=state["spec"], steps=state["spec_steps"],
                           request=state["message"], current=self.current, valid=self.valid,
                           revision=self.revision, issue=self.issue,
+                          history=self.history[-8:],
                           cad_vision_notes=state.get("cad_vision_notes", ""),
                           dim_pool=state.get("dim_pool"))
         with db(write=True) as conn:
@@ -105,6 +113,9 @@ class Workspace:
         self.summary = None
         self.issue = ""
         self.revision += 1
+        self.history.append({"revision": self.revision, "script": value})
+        if len(self.history) > 8:
+            self.history = self.history[-8:]
         return True
 
     def edit(self, args, spec):
@@ -120,6 +131,11 @@ class Workspace:
                                      script_code=op.code, script_summary=op.summary or "参数化草稿",
                                      key_params=kp))
         if op.action == "restore":
+            if op.offset > 0:
+                target_snap = next((h["script"] for h in self.history if h.get("revision") == op.offset), None)
+                if not target_snap:
+                    raise ValueError(f"未找到修订 #{op.offset} 快照")
+                return self.replace(target_snap, restore=True)
             if not self.valid:
                 raise ValueError("还没有通过校验的版本")
             return self.replace(self.valid, restore=True)

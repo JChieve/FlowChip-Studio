@@ -20,7 +20,11 @@ Rules:
    - If the user states water / 水 / PBS / aqueous solution at room temperature without explicit numbers, use `density_kg_m3=1000.0`, `dynamic_viscosity_pa_s=0.001`.
    - If `outlet_pressure_pa` is not specified, use `0.0` Pa (atmospheric gauge pressure).
    - If fluid type/properties or inlet flow rate are completely missing, call `ask_clarification`.
-4. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
-5. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
+4. Advanced boundary & mesh controls:
+   - **Inlet driving mode**: Default `inlet_mode="flow_rate"` (using `inlet_flow_ul_min`). If the user specifies pressure-driven pumping (e.g. "气压泵 50 kPa", "入口压力 20 kPa"), set `inlet_mode="pressure"`, `inlet_pressure_pa=[...]` (in Pa), and keep a placeholder positive `inlet_flow_ul_min` list of matching length.
+   - **2D Shallow Channel Approximation**: For 2D simulations on flat high-aspect-ratio chips (`channel_width / channel_height >= 5`, e.g. 400 μm wide × 15 μm tall), set `shallow_channel=true` so COMSOL includes top/bottom wall viscous drag (`dz = H`) and reports realistic pressure drops.
+   - **Mesh level (`mesh_level`, 1..9)**: Leave `null` by default, or set `3`/`4` (finer) if the user requests fine mesh / narrow-slit resolution, or `6`/`7` for fast coarse screening.
+5. For multi-unit patterned chips (`has_pattern=true`), set `single_unit_only=true` by default to prevent solver timeout unless the user explicitly asks for full-array simulation, and mention this in `summary_note`.
+6. Never claim that COMSOL has already finished running; state clearly in `summary_note` that these parameters will be submitted to the background COMSOL solver after user confirmation.
 
 Resolve review_issue if present. Keep the supplied geometry unchanged.

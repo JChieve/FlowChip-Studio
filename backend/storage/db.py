@@ -88,56 +88,6 @@ def set_run(conn, run_id: str, status: str, **fields: Any) -> None:
     event(conn, run_id, "run.status", status=status)
 
 
-def load_thread_checkpoint(conn, project_id: str, thread_id: str) -> dict[str, Any] | None:
-    """Return the latest active checkpoint_state for a thread (e.g. awaiting COMSOL clarification)."""
-    row = conn.execute(
-        """SELECT checkpoint_state FROM runs
-           WHERE project_id=? AND thread_id=? AND status='needs_input' AND checkpoint_state IS NOT NULL
-           ORDER BY created_at DESC LIMIT 1""",
-        (project_id, thread_id),
-    ).fetchone()
-    if row is None or not row["checkpoint_state"]:
-        return None
-    try:
-        data = json.loads(row["checkpoint_state"])
-        return data if isinstance(data, dict) else None
-    except Exception:
-        return None
-
-
-def load_last_simulation_summary(conn, project_id: str) -> dict[str, Any] | None:
-    """Fetch the latest succeeded simulation metrics for closed-loop optimization."""
-    row = conn.execute(
-        """SELECT j.id AS job_id, j.output, j.finished_at, v.parameters
-           FROM jobs j
-           LEFT JOIN versions v ON v.id = j.version_id
-           WHERE j.project_id=? AND j.state='succeeded' AND j.output IS NOT NULL
-           ORDER BY j.finished_at DESC LIMIT 1""",
-        (project_id,),
-    ).fetchone()
-    if row is None:
-        return None
-    try:
-        out = json.loads(row["output"])
-    except Exception:
-        return None
-    if not isinstance(out, dict) or out.get("simulation_status") != "succeeded":
-        return None
-    sim_params = None
-    if row["parameters"]:
-        try:
-            sim_params = json.loads(row["parameters"]).get("simulation")
-        except Exception:
-            sim_params = None
-    result_dict = out.get("result") if isinstance(out.get("result"), dict) else {}
-    return {
-        "job_id": row["job_id"],
-        "finished_at": row["finished_at"],
-        "metrics": result_dict.get("metrics") or out.get("metrics") or {},
-        "simulation_params": sim_params,
-    }
-
-
 _HEAVY_ARTIFACT_NAMES = {"solution.mph", "sim_field_3d.json"}
 
 

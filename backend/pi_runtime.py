@@ -20,8 +20,8 @@ LOG = logging.getLogger("flowchip.pi")
 
 
 ENTRY = ROOT / ("dist/main.mjs" if getattr(sys, "frozen", False) else "runtime/main.ts")
-STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review": "review", "audit": "audit", "analysis": "analysis"}
-LIMITS = {"main": 4, "cad": 18, "simulation": 4, "review": 2, "audit": 2, "analysis": 1}
+STAGES = {"main": "language", "cad": "compiler", "simulation": "comsol", "review": "review", "analysis": "analysis"}
+LIMITS = {"main": 4, "cad": 18, "simulation": 4, "review": 2, "analysis": 1}
 
 
 def _clip_issue(text: str, limit: int = 2400) -> str:
@@ -32,6 +32,81 @@ def _clip_issue(text: str, limit: int = 2400) -> str:
     if len(cut) < limit // 2:
         cut = clean[:limit].rstrip()
     return f"{cut}…"
+
+
+def _bake_script_params(code: str, overrides: dict[str, float] | None) -> str:
+    """AST-safe baking of user-tuned script_params into chip.param(...) default literals."""
+    if not code or not overrides:
+        return code
+    import ast
+    import math
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    clean_ov: dict[str, str] = {}
+    for key, val in overrides.items():
+        if not isinstance(key, str) or not key:
+            continue
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(fval):
+            continue
+        clean_ov[key] = str(int(fval)) if fval.is_integer() else f"{fval:g}"
+    if not clean_ov:
+        return code
+
+    lines = code.splitlines(keepends=True)
+    line_offsets = [0]
+    for ln in lines:
+        line_offsets.append(line_offsets[-1] + len(ln))
+
+    def _span(node: ast.AST) -> tuple[int, int] | None:
+        if not hasattr(node, "lineno") or not hasattr(node, "end_lineno"):
+            return None
+        s_off = line_offsets[node.lineno - 1] + node.col_offset
+        e_off = line_offsets[node.end_lineno - 1] + node.end_col_offset
+        return s_off, e_off
+
+    replacements: list[tuple[int, int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not (isinstance(node.func, ast.Attribute) and node.func.attr == "param"):
+            continue
+        # Extract key (1st positional or `key=` keyword)
+        key_node = node.args[0] if len(node.args) >= 1 else next((kw.value for kw in node.keywords if kw.arg == "key"), None)
+        if not (isinstance(key_node, ast.Constant) and isinstance(key_node.value, str)):
+            continue
+        lit = clean_ov.get(key_node.value)
+        if lit is None:
+            continue
+        # Extract default value node (2nd positional or `default=` keyword)
+        val_node = node.args[1] if len(node.args) >= 2 else next((kw.value for kw in node.keywords if kw.arg == "default"), None)
+        if val_node is None:
+            continue
+        # Only replace pure numeric literals (int/float or unary +/- on numeric literal), never expressions like `200 * 2`
+        is_num = isinstance(val_node, ast.Constant) and isinstance(val_node.value, (int, float)) and not isinstance(val_node.value, bool)
+        is_unary_num = (
+            isinstance(val_node, ast.UnaryOp)
+            and isinstance(val_node.op, (ast.UAdd, ast.USub))
+            and isinstance(val_node.operand, ast.Constant)
+            and isinstance(val_node.operand.value, (int, float))
+        )
+        if not (is_num or is_unary_num):
+            continue
+        sp = _span(val_node)
+        if sp is not None:
+            replacements.append((sp[0], sp[1], lit))
+
+    if not replacements:
+        return code
+    out = code
+    for s_off, e_off, lit in sorted(replacements, key=lambda x: x[0], reverse=True):
+        out = out[:s_off] + lit + out[e_off:]
+    return out
 
 
 def _review_inspect(proposal: dict, simulation: dict | None) -> tuple[list[dict], dict]:
@@ -46,6 +121,9 @@ class Round:
         self.cancelled = cancelled
         self.state = dict(state or {})
         self.output = self.candidate = self.simulation = self.rework = None
+        self.task_id = None
+        self.bound_geometry = None
+        self.parent = None
         self.workspace = Workspace(team.run_id)
         self.parents = []
         self.active_tool = None
@@ -123,7 +201,8 @@ class Round:
             self.workspace.persist(self.state)
 
     def task(self, role, payload, tools):
-        if not self.team.remaining:
+        role_rem = self.team.budget.role_remaining(role)
+        if not self.team.remaining or role_rem <= 0:
             raise RuntimeError("AGENT_BUDGET")
         self.role = role
         prompt, self.tools, skills = profile(role, payload, tools, {
@@ -142,17 +221,17 @@ class Round:
             if effort_mode == "off" and hasattr(model, "with_disable_thinking"):
                 model = model.with_disable_thinking(True)
             elif effort_mode in {"low", "medium", "high"} and hasattr(model, "with_reasoning_effort"):
-                if effort_mode == "high" and role in {"main", "review", "audit"}:
+                if effort_mode == "high" and role in {"main", "review"}:
                     model = model.with_reasoning_effort("medium")
                 else:
                     model = model.with_reasoning_effort(effort_mode)
             else:
-                if role in {"main", "review", "audit", "analysis"} and hasattr(model, "with_reasoning_effort"):
+                if role in {"main", "review", "analysis"} and hasattr(model, "with_reasoning_effort"):
                     model = model.with_reasoning_effort("low")
                 elif role in {"cad", "simulation"} and hasattr(model, "with_reasoning_effort"):
                     model = model.with_reasoning_effort("medium")
             self.model = model.bind_tools(list(self.tools.values())) if self.tools else model
-        self.limit = min(LIMITS[role], self.team.remaining)
+        self.limit = min(LIMITS[role], role_rem)
         self.pending = None
         content = encode(payload)
         self.messages = [SystemMessage(content=prompt), HumanMessage(content=content)]
@@ -309,7 +388,7 @@ class Round:
             verdict = pi_review.submit_review.get_input_schema().model_validate(args)
             if not verdict.issue.strip() and verdict.target != "pass":
                 raise ValueError("请说明具体偏差或需要用户确认的问题。")
-            if self.team.parallel or verdict.target == "pass":
+            if verdict.target == "pass":
                 self.progress("completed")
             self.output = {"target": verdict.target, "issue": _clip_issue(verdict.issue)}
             return
@@ -361,6 +440,10 @@ class Round:
         if not self.workspace.current and self.parent and self.parent.get("chip_type") == "script":
             geom = self.parent["geometry"]
             metadata = {k: geom[k] for k in agent.CadScriptInput.model_fields if k in geom}
+            tuned = geom.get("script_params") if isinstance(geom.get("script_params"), dict) else None
+            if tuned and isinstance(metadata.get("script_code"), str):
+                metadata["script_code"] = _bake_script_params(metadata["script_code"], tuned)
+                payload["user_tuned_params"] = dict(tuned)
             metadata["script_summary"] = (metadata.get("script_summary") or "已有脚本")[:400]
             self.workspace.replace(metadata)
         if self.workspace.current:
@@ -385,6 +468,9 @@ class Round:
             payload.update(review_issue=self.rework, previous_draft=(
                 agent._summarize_parent_design(prior) if prior.get("chip_type") == "script" else prior))
             self.state.pop("cad_summary", None)
+        steers = [st.get("note") for st in ((self.state.get("dim_pool") or {}).get("user_steers") or []) if st.get("note")]
+        if steers:
+            payload["user_hot_steers"] = steers[-4:]
         # Any geometry rewrite invalidates the previous ports and configuration.
         self.simulation = None
         self.bound_geometry = None
@@ -475,7 +561,6 @@ def check_runtime():
         "type": "run.start",
         "resume": False,
         "job": False,
-        "parallel": False,
         "same": 2,
         "stalls": 3,
         "task": {

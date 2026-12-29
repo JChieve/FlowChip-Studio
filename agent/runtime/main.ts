@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage, type JsonObject, type Model } from "@earendil-works/pi-ai";
 
-type Role = "main" | "cad" | "simulation" | "review" | "audit" | "analysis";
+type Role = "main" | "cad" | "simulation" | "review" | "analysis";
 type Task = { role: Role; prompt: string; input: string; tools: string[]; limit: number };
 type Reply = {
   text: string;

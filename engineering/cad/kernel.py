@@ -395,7 +395,7 @@ class ChipBuilder:
             val = lo_f
         if hi_f is not None and val > hi_f:
             val = hi_f
-        if clean_key not in self._param_seen:
+        if clean_key not in self._param_seen and len(self._param_defs) < 32:
             self._param_seen.add(clean_key)
             entry: dict[str, Any] = {
                 "key": clean_key,
@@ -420,9 +420,13 @@ class ChipBuilder:
         offset: float = 0.0,
     ) -> "ChipBuilder":
         """Attach an engineering dimension callout between two points (rendered in 2D canvas & DXF)."""
+        if len(self._annotations) >= 64:
+            return self
         x1, y1 = _as_xy(p1)
         x2, y2 = _as_xy(p2)
         dist = math.hypot(x2 - x1, y2 - y1)
+        if not math.isfinite(dist) or dist < 1e-6:
+            return self
         clean_label = str(label).strip()[:64] if label else f"{round(dist, 1):g} μm"
         self._annotations.append({
             "kind": "dim",
@@ -1437,6 +1441,127 @@ class ChipBuilder:
     ) -> None:
         self._register_port(name, target, normal, width)
 
+    def attach_port(
+        self,
+        name: str,
+        target: Anchor | ShapeRef | tuple[float, float],
+        width: float = 400.0,
+        length: float = 600.0,
+        diameter: float = 1000.0,
+        *,
+        direction: str | tuple[float, float] = "auto",
+        kind: str = "auto",
+    ) -> ShapeRef:
+        """Kernel syscall: attach a circular well + straight lead channel of exact net `length` (outside well rim)
+        to `target`, and register it as inlet/outlet automatically. Eliminates manual well-center coordinate math."""
+        tx, ty = _as_xy(target)
+        w = float(width)
+        net_len = float(length)
+        diam = float(diameter)
+        if w <= 0 or net_len < 0 or diam <= 0:
+            raise ValueError(f"attach_port requires width>0, length>=0, diameter>0 (got w={w}, l={net_len}, d={diam})")
+
+        lname = str(name).lower()
+        is_out = (
+            kind.lower() == "outlet"
+            if kind.lower() in ("inlet", "outlet")
+            else ("outlet" in lname or (lname.startswith("out") and "inlet" not in lname))
+        )
+        dir_map = {
+            "left": (-1.0, 0.0),
+            "right": (1.0, 0.0),
+            "up": (0.0, 1.0),
+            "down": (0.0, -1.0),
+        }
+        if isinstance(direction, (tuple, list)) and len(direction) == 2:
+            dx, dy = float(direction[0]), float(direction[1])
+            dl = math.hypot(dx, dy)
+            if dl < 1e-6:
+                raise ValueError("attach_port direction vector cannot be zero")
+            dx, dy = dx / dl, dy / dl
+        elif isinstance(direction, str) and direction.lower() in dir_map:
+            dx, dy = dir_map[direction.lower()]
+        elif isinstance(target, Anchor) and math.hypot(target.nx, target.ny) > 1e-6:
+            dl = math.hypot(target.nx, target.ny)
+            dx, dy = target.nx / dl, target.ny / dl
+        else:
+            dx, dy = (1.0, 0.0) if is_out else (-1.0, 0.0)
+
+        r = diam / 2.0
+        well_cx = tx + dx * (net_len + r)
+        well_cy = ty + dy * (net_len + r)
+        embed = min(max(10.0, w * 0.25), 50.0)
+        self.channel((tx - dx * embed, ty - dy * embed), (well_cx, well_cy), width=w, cap="flat")
+        w_ref = self.well(diameter=diam, center=(well_cx, well_cy))
+        if is_out:
+            self.mark_outlet(name, w_ref)
+        else:
+            self.mark_inlet(name, w_ref)
+        return w_ref
+
+    def manifold_collector(
+        self,
+        anchors: Sequence[Anchor | ShapeRef | tuple[float, float]],
+        width: float,
+        *,
+        branch_width: float | None = None,
+        offset: float = 0.0,
+        direction: str = "right",
+        end_margin: float | None = None,
+    ) -> ShapeRef:
+        """Kernel syscall: collect N parallel branch endpoints into a single constant-width bus manifold
+        (zero corner notches, guaranteed overlap) and expose `.outlets[0]` at the outer midpoint."""
+        pts = [_as_xy(a) for a in anchors]
+        if not pts:
+            raise ValueError("manifold_collector requires at least 1 anchor")
+        w = float(width)
+        if w <= 0:
+            raise ValueError("manifold_collector width must be > 0")
+        d = str(direction).strip().lower()
+        if d not in ("right", "left", "up", "down"):
+            raise ValueError("manifold_collector direction must be 'right', 'left', 'up', or 'down'")
+        bw = float(branch_width) if branch_width is not None else (
+            float(anchors[0].width) if isinstance(anchors[0], Anchor) and anchors[0].width else min(w * 0.25, 50.0)
+        )
+        margin = float(end_margin) if end_margin is not None else max(bw * 0.5, 10.0)
+        off = max(0.0, float(offset))
+
+        if d in ("right", "left"):
+            sign = 1.0 if d == "right" else -1.0
+            base_x = max(p[0] for p in pts) if d == "right" else min(p[0] for p in pts)
+            bus_inner_x = base_x + sign * off
+            bus_cx = bus_inner_x + sign * (w / 2.0)
+            bus_outer_x = bus_inner_x + sign * w
+            ys = [p[1] for p in pts]
+            y_min, y_max = min(ys), max(ys)
+            mid_y = 0.5 * (y_min + y_max)
+            bus_h = max(w, (y_max - y_min) + 2.0 * margin)
+            # Connect each anchor cleanly into the bus bar (with tiny backward overlap for watertight flat joins)
+            for px, py in pts:
+                self.channel((px - sign * 5.0, py), (bus_cx, py), width=bw, cap="flat")
+            ref = self.rect(width=w, height=bus_h, center=(bus_cx, mid_y))
+            out_anchor = Anchor(bus_outer_x, mid_y, sign, 0.0, w)
+            in_anchor = Anchor(bus_inner_x, mid_y, -sign, 0.0, w)
+        else:
+            sign = 1.0 if d == "up" else -1.0
+            base_y = max(p[1] for p in pts) if d == "up" else min(p[1] for p in pts)
+            bus_inner_y = base_y + sign * off
+            bus_cy = bus_inner_y + sign * (w / 2.0)
+            bus_outer_y = bus_inner_y + sign * w
+            xs = [p[0] for p in pts]
+            x_min, x_max = min(xs), max(xs)
+            mid_x = 0.5 * (x_min + x_max)
+            bus_w = max(w, (x_max - x_min) + 2.0 * margin)
+            for px, py in pts:
+                self.channel((px, py - sign * 5.0), (px, bus_cy), width=bw, cap="flat")
+            ref = self.rect(width=bus_w, height=w, center=(mid_x, bus_cy))
+            out_anchor = Anchor(mid_x, bus_outer_y, 0.0, sign, w)
+            in_anchor = Anchor(mid_x, bus_inner_y, 0.0, -sign, w)
+
+        ref.inlets = [in_anchor]
+        ref.outlets = [out_anchor]
+        return ref
+
     # --- Finalize ---
 
     def _extract_polys(self, domain: Any) -> list[Polygon]:
@@ -1468,9 +1593,13 @@ class ChipBuilder:
         """Add a non-fluid linear dimension annotation (never affects fluid geometry or COMSOL)."""
         if len(self._annotations) >= 64:
             return self
+        if len(self._annotations) >= 64:
+            return self
         x1, y1 = _as_xy(p1)
         x2, y2 = _as_xy(p2)
         dist = math.hypot(x2 - x1, y2 - y1)
+        if not math.isfinite(dist) or dist < 1e-6:
+            return self
         if not math.isfinite(dist) or dist < 1e-6:
             return self
         if label is None or not str(label).strip():

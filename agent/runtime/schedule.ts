@@ -58,10 +58,17 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         if (++attempt > t.limit) throw Error("INVALID_MODEL_OUTPUT");
         const request: Frame = { ...ref, messages, model:role, tools, force, call_id:task_id+"-"+attempt };
         if (boostedMaxTokens !== undefined) request.max_tokens = boostedMaxTokens;
-        else if (["review","audit"].includes(role)) request.max_tokens = 4096;
+        else if (role === "review") request.max_tokens = 4096;
         if (disableThinking) request.disable_thinking = true;
         else if (reasoningEffort) request.reasoning_effort = reasoningEffort;
         let r = await rpc("model.request", request);
+        if (r.speculative_error) throw Error(String(r.speculative_error));
+        if (Array.isArray(r.steers) && r.steers.length) {
+          messages.push({
+            role: "user",
+            content: "【用户运行中热插话指令，请立即在当前步骤采纳并按此调整】\n" + r.steers.join("\n"),
+          });
+        }
         if (r.unsupported) {
           force = false;
           boostedMaxTokens = undefined;
@@ -72,6 +79,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           delete fallbackReq.reasoning_effort;
           delete fallbackReq.disable_thinking;
           r = await rpc("model.request", fallbackReq);
+          if (r.speculative_error) throw Error(String(r.speculative_error));
         }
         extracted = false;
         const stitchedText = partialChunks.length ? partialChunks.join("") + (r.text || "") : (r.text || "");
@@ -85,7 +93,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               channel_height:t.height, script_code:code.trim(), script_summary:"从模型输出提取的参数化微流控 CAD 脚本"}}});
           }
         }
-        if (!r.calls.length && ["review","audit"].includes(role) && tools.includes("submit_review") && (attempt >= t.limit || (r.truncated && !(r.text || "").trim()))) {
+        if (!r.calls.length && role === "review" && tools.includes("submit_review") && (attempt >= t.limit || (r.truncated && !(r.text || "").trim()))) {
           extracted = true;
           const truncNote = r.truncated ? "自动复核因推理超限未完成，已默认通过已校验几何方案，请人工复核关键尺寸。" : "";
           r.truncated = false;
@@ -119,7 +127,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         stalls.push(reason);
         if (attempt>=t.limit || stalls.length>=start.stalls || stalls.filter(x=>x===reason).length>start.same)
           throw Error(r.truncated?"MODEL_MAX_TOKENS":"INVALID_MODEL_OUTPUT");
-        if (!reasoningRunaway && r.truncated && !["review","audit"].includes(role)) {
+        if (!reasoningRunaway && r.truncated && role !== "review") {
           const baseMax = Number(r.max_tokens) || 16384;
           boostedMaxTokens = Math.min(32768, Math.max(baseMax * 2, 16384));
         }
@@ -141,7 +149,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
           content = cut ? "上轮输出达到长度上限（已自动扩容）。只提交一次完整工具调用，省略推导、坐标表和逐项说明。保留全部设计约束。"+
             (tools.includes("propose_cad_script") && !tools.includes("patch_blocks") ?
             "改用 cad_workspace，每次只创建或追加一个小片段，以循环和公式生成重复几何，最后 finalize。" : "") :
-            (r.truncated && ["review","audit"].includes(role)) ? "上轮复核思考过长触发输出上限（已自动扩容）。请立即停止冗长推导，直接调用 submit_review 给出简短结论（50字以内）。" :
+            (r.truncated && role === "review") ? "上轮复核思考过长触发输出上限（已自动扩容）。请立即停止冗长推导，直接调用 submit_review 给出简短结论（50字以内）。" :
             r.invalid ? "上轮工具参数 JSON 格式有误（可能包含未转义引号或截断）。请精简内容并严格输出合法 JSON 调用授权工具。" :
             role==="cad" && !r.calls.length ? (
               tools.includes("cad_workspace") && !tools.includes("propose_cad_script")
@@ -158,6 +166,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
         model: f => model(f).catch(e=>{error=e;throw e;}),
         async tool(callId,name,args) {
           result = await rpc("tool.request", {...ref, callId, name, args, extracted, call_id:task_id+"-"+attempt});
+          if (result.speculative_error) throw Error(String(result.speculative_error));
           if (result.changed) stalls.length=0;
           if (result.rejected) {
             const hint=result.message;
@@ -172,7 +181,7 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
                   ? "仿真参数校验未通过，正在修正"
                   : role === "main"
                     ? "方案校验未通过，正在调整"
-                    : ["review", "audit"].includes(role)
+                    : role === "review"
                       ? "复核结果校验未通过，正在重试"
                       : "输出校验未通过，正在重试";
               await rpc("progress",{...ref,stage:"retry",note:rejectNote});
@@ -184,7 +193,8 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
     } catch (e) { throw error || e; }
     return result;
   }
-  const open = (role:string, issue?:string) => rpc("open",{role,issue});
+  const open = (role:string, issue?:string, speculative?:boolean) =>
+    rpc("open", speculative ? {role, issue, speculative: true} : {role, issue});
   async function execute() {
     if (start.job) {
       const v = await rpc("comsol_vision");
@@ -210,9 +220,37 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
       let issue = r.facts.issue, target = task.role, force=false, sender="main";
       let remaining = typeof r.remaining === "number" ? r.remaining : 99;
       if (!issue && task.role==="cad") {
-        if (revisions<2 && r.textOnly) await rpc("vision_skipped");
-        if (revisions<2 && !r.textOnly) {
-          const v=await rpc("cad_vision");
+        const reviewLevel = String(start.review_level || "standard");
+        const skipVision = reviewLevel === "fast";
+        if (!skipVision && revisions<2 && r.textOnly) await rpc("vision_skipped");
+        let speculativeSim: Frame | null = null;
+        let speculativeSimTaskId = "";
+        if (!skipVision && revisions<2 && !r.textOnly) {
+          // OS Multi-Threaded Pipeline: when simulation is also requested, overlap cad_vision
+          // with isolated speculative simulation ChildRound; Commit on pass or Rollback on rework.
+          let v: Frame;
+          if (r.simulation && remaining >= 4) {
+            const [visionRes, simOutcome] = await Promise.all([
+              rpc("cad_vision"),
+              open("simulation", undefined, true)
+                .then(async (simTask) => {
+                  if (!simTask || simTask.speculative_error) return null;
+                  if (simTask.speculative_early_done) {
+                    return { taskId: simTask.task_id || "", res: { finished: true, done: true } };
+                  }
+                  const res = await turn(simTask);
+                  return { taskId: simTask.task_id || "", res };
+                })
+                .catch(() => null),
+            ]);
+            v = visionRes;
+            if (simOutcome) {
+              speculativeSimTaskId = simOutcome.taskId;
+              speculativeSim = simOutcome.res;
+            }
+          } else {
+            v = await rpc("cad_vision");
+          }
           if (typeof v.remaining === "number") remaining = v.remaining;
           if (!v.skipped) {
             if (v.issue && ["revise_cad","revise_main"].includes(v.status)) {
@@ -229,31 +267,55 @@ export async function schedule(start: Frame, lines: AsyncIterator<string>, run: 
               if(v.watch_notes) await rpc("watch",{notes:v.watch_notes});
             }
           }
+          if (issue && speculativeSimTaskId) {
+            await rpc("rollback_sim", { task_id: speculativeSimTaskId });
+            speculativeSim = null;
+            speculativeSimTaskId = "";
+          }
         }
         if(!issue && r.correction && !corrected) {
           corrected=true;
           await rpc("distill",{source:"user_correction",error:r.messageText});
         }
-        if(!issue && r.simulation){task=await open("simulation");continue;}
+        if(!issue && r.simulation){
+          if (speculativeSim) {
+            if (speculativeSimTaskId) {
+              await rpc("commit_sim", { task_id: speculativeSimTaskId });
+            }
+            if (!speculativeSim.finished || speculativeSim.done) return;
+            if (speculativeSim.facts?.issue) {
+              issue = speculativeSim.facts.issue;
+              target = "simulation";
+            }
+          } else {
+            task=await open("simulation");continue;
+          }
+        }
       }
       if(!issue) {
-        if(start.parallel && remaining<4) {
-          await rpc("answer",{text:"本轮剩余调用配额不足以完成并行工程复核，暂未提交方案，请缩小修改范围后重试。"});
+        const reviewLevel = String(start.review_level || "standard");
+        // Agent review intensity (orthogonal to model reasoning_effort):
+        // - fast: deterministic kernel checks only (skip vision & text review)
+        // - standard: deterministic + cad_vision (text review only when simulation is configured)
+        // - strict: deterministic + cad_vision + full engineering review
+        const needsTextReview = Boolean(
+          reviewLevel === "strict" ||
+          (reviewLevel !== "fast" && r.simulation)
+        );
+        if (!needsTextReview) {
+          await rpc("accept", { note: "" });
           return;
         }
-        const readers:Task[]=await Promise.all((start.parallel?["review","audit"]:["review"]).map(role=>open(role)));
-        const results=await Promise.all(readers.map(turn));
-        await rpc("join",{tasks:readers.map(x=>x.task_id)});
-        for (const res of results) {
-          if (typeof res.remaining === "number") remaining = Math.min(remaining, res.remaining);
-        }
-        const votes=results.map(x=>x.verdict);
-        if(!start.parallel && votes[0].answer){await rpc("answer",{text:votes[0].answer});return;}
-        const problems=votes.filter(x=>x.target!=="pass");
-        if(!problems.length){await rpc("accept",{note:start.parallel?"":votes[0].issue});return;}
-        target=new Set(problems.map(x=>x.target)).size===1 ? problems[0].target || "user" : "user";
-        issue=[...new Set(problems.map(x=>x.issue||x.answer||"通过"))].join("；");
-        if(!start.parallel)sender="review";
+        const reviewer: Task = await open("review");
+        const reviewRes = await turn(reviewer);
+        await rpc("join", { tasks: [reviewer.task_id] });
+        if (typeof reviewRes.remaining === "number") remaining = Math.min(remaining, reviewRes.remaining);
+        const verdict = reviewRes.verdict;
+        if (verdict.answer) { await rpc("answer", { text: verdict.answer }); return; }
+        if (verdict.target === "pass") { await rpc("accept", { note: verdict.issue }); return; }
+        target = verdict.target || "user";
+        issue = verdict.issue || verdict.answer || "通过";
+        sender = "review";
       }
       const stop=(rework&&!force)||remaining<2||target==="user"||(target==="cad"&&r.intent==="simulate_current")||
         (target==="simulation"&&!r.simulation);

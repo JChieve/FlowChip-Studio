@@ -1,4 +1,4 @@
-import type { Design, ModularSegment, ParamRow, Simulation } from '../types';
+import type { Design, ModularSegment, ParamRow, ScriptParamDef, Simulation } from '../types';
 
 export const DEFAULT_DESIGN: Design = {
   chip_type: 'T_junction',
@@ -38,7 +38,31 @@ function positiveOrNull(val: number | null | undefined): number | null {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
 }
 
-export function countDesignPorts(design: Design): { inlets: number; outlets: number } {
+export function countDesignPorts(
+  design: Design,
+  previewPorts?: ReadonlyArray<{ name?: string }> | null
+): { inlets: number; outlets: number } {
+  if (design.chip_type === 'script') {
+    if (design.simulation?.inlet_port_names?.length) {
+      return {
+        inlets: design.simulation.inlet_port_names.length,
+        outlets: design.simulation.outlet_port_names?.length ?? 1,
+      };
+    }
+    if (Array.isArray(previewPorts) && previewPorts.length > 0) {
+      const names = previewPorts.map((p) => String(p.name || '')).filter(Boolean);
+      const outs = names.filter((n) => BLOCKS_OUTLET_RE.test(n));
+      const ins = names.filter((n) => BLOCKS_INLET_RE.test(n) && !BLOCKS_OUTLET_RE.test(n));
+      if (ins.length > 0) return { inlets: ins.length, outlets: Math.max(1, outs.length) };
+    }
+    const code = design.geometry.script_code || '';
+    const markIns = (code.match(/mark_inlet\s*\(/g) || []).length;
+    const markOuts = (code.match(/mark_outlet\s*\(/g) || []).length;
+    if (markIns > 0 && !/\bfor\s+/.test(code)) {
+      return { inlets: markIns, outlets: Math.max(1, markOuts) };
+    }
+    return { inlets: 1, outlets: 1 };
+  }
   if (design.chip_type === 'blocks') {
     const els = design.geometry.elements || [];
     const ports: string[] = [];
@@ -84,8 +108,11 @@ export function countDesignPorts(design: Design): { inlets: number; outlets: num
   return { inlets, outlets: 1 };
 }
 
-export function buildDefaultSimulation(design: Design): Simulation {
-  const { inlets } = countDesignPorts(design);
+export function buildDefaultSimulation(
+  design: Design,
+  previewPorts?: ReadonlyArray<{ name?: string }> | null
+): Simulation {
+  const { inlets } = countDesignPorts(design, previewPorts);
   const count = Math.max(1, Math.min(16, inlets));
   return {
     physics: 'laminar_flow',
@@ -164,10 +191,26 @@ export function sanitizeDesignForSubmit(design: Design): Design {
         density_kg_m3: finiteOr(design.simulation.density_kg_m3, 998),
         dynamic_viscosity_pa_s: finiteOr(design.simulation.dynamic_viscosity_pa_s, 0.001),
         outlet_pressure_pa: finiteOr(design.simulation.outlet_pressure_pa, 0),
+        inlet_mode: design.simulation.inlet_mode === 'pressure' ? ('pressure' as const) : ('flow_rate' as const),
         inlet_flow_ul_min:
           design.simulation.inlet_flow_ul_min && design.simulation.inlet_flow_ul_min.length > 0
             ? design.simulation.inlet_flow_ul_min.map((v) => (Number.isFinite(v) && v > 0 ? v : 2))
             : [2],
+        ...(design.simulation.inlet_mode === 'pressure'
+          ? {
+              inlet_pressure_pa:
+                design.simulation.inlet_pressure_pa && design.simulation.inlet_pressure_pa.length > 0
+                  ? design.simulation.inlet_pressure_pa.map((v) => (Number.isFinite(v) ? v : 10000))
+                  : [10000],
+            }
+          : { inlet_pressure_pa: null }),
+        shallow_channel: Boolean(design.simulation.shallow_channel && (design.simulation.dimension || '2D') === '2D'),
+        mesh_level:
+          typeof design.simulation.mesh_level === 'number' &&
+          design.simulation.mesh_level >= 1 &&
+          design.simulation.mesh_level <= 9
+            ? Math.round(design.simulation.mesh_level)
+            : null,
       }
     : null;
 
@@ -242,6 +285,14 @@ export function sanitizeDesignForSubmit(design: Design): Design {
     ? {
         ...sim,
         inlet_flow_ul_min: Array.from({ length: expectedInlets }, (_, i) => sim.inlet_flow_ul_min[i] || (i === 0 ? 2 : 4)),
+        ...(sim.inlet_mode === 'pressure'
+          ? {
+              inlet_pressure_pa: Array.from(
+                { length: expectedInlets },
+                (_, i) => sim.inlet_pressure_pa?.[i] ?? 10000
+              ),
+            }
+          : { inlet_pressure_pa: null }),
       }
     : null;
 
@@ -270,7 +321,7 @@ export function sanitizeDesignForSubmit(design: Design): Design {
   };
 }
 
-export function designToParamRows(design: Design): ParamRow[] {
+export function designToParamRows(design: Design, paramDefs?: ScriptParamDef[] | null): ParamRow[] {
   const g = design.geometry;
   const rows: ParamRow[] = [
     { label: '芯片拓扑', value: CHIP_TYPE_LABELS[design.chip_type] || design.chip_type, source: '拓扑' },
@@ -293,14 +344,30 @@ export function designToParamRows(design: Design): ParamRow[] {
     if (g.inlet_port_diameter) rows.push({ label: '入口圆孔', value: `Ø ${g.inlet_port_diameter} μm`, source: '端口' });
     if (g.outlet_port_diameter) rows.push({ label: '出口圆孔', value: `Ø ${g.outlet_port_diameter} μm`, source: '端口' });
   } else if (design.chip_type === 'script') {
-    const kp = g.key_params;
-    if (kp && typeof kp === 'object' && Object.keys(kp).length > 0) {
-      for (const [label, val] of Object.entries(kp).slice(0, 12)) {
+    const sp = g.script_params && typeof g.script_params === 'object' ? g.script_params : null;
+    if (Array.isArray(paramDefs) && paramDefs.length > 0) {
+      for (const def of paramDefs.slice(0, 16)) {
+        const label = (def.label || def.key || '').trim();
+        if (!label || label === '通道高度' || label === '芯片拓扑' || def.key === 'channel_height' || def.key === 'channel_height_um') {
+          continue;
+        }
+        const curVal = sp && typeof sp[def.key] === 'number' && Number.isFinite(sp[def.key]) ? sp[def.key] : def.value;
+        const unit = (def.unit || '').trim();
+        rows.push({
+          label,
+          value: unit ? `${curVal} ${unit}` : `${curVal}`,
+          source: '参数化',
+        });
+      }
+    } else if (g.key_params && typeof g.key_params === 'object' && Object.keys(g.key_params).length > 0) {
+      for (const [label, val] of Object.entries(g.key_params).slice(0, 12)) {
         const cleanLabel = label.trim();
         if (
           cleanLabel &&
           cleanLabel !== '通道高度' &&
           cleanLabel !== '芯片拓扑' &&
+          cleanLabel !== 'channel_height' &&
+          cleanLabel !== 'channel_height_um' &&
           val !== undefined &&
           val !== null &&
           String(val).trim()
@@ -345,21 +412,45 @@ export function designToParamRows(design: Design): ParamRow[] {
 
   if (design.simulation) {
     const s = design.simulation;
+    const meshLabels: Record<number, string> = {
+      3: '极细 (L3)',
+      4: '较细 (L4)',
+      5: '常规 (L5)',
+      6: '较粗 (L6)',
+      7: '粗 (L7)',
+    };
+    const shallowSuffix = (s.dimension || '2D') === '2D' && s.shallow_channel ? ' · 浅通道近似' : '';
     rows.push({
       label: '层流仿真',
-      value: `${s.dimension || '2D'} · ρ=${s.density_kg_m3} kg/m³ · μ=${s.dynamic_viscosity_pa_s} Pa·s`,
+      value: `${s.dimension || '2D'}${shallowSuffix} · ρ=${s.density_kg_m3} kg/m³ · μ=${s.dynamic_viscosity_pa_s} Pa·s`,
       source: '仿真',
     });
-    rows.push({
-      label: '入口流量',
-      value: s.inlet_flow_ul_min.map((q) => `${q} μL/min`).join(' / '),
-      source: '边界',
-    });
+    if (s.inlet_mode === 'pressure') {
+      const ps = Array.isArray(s.inlet_pressure_pa) && s.inlet_pressure_pa.length > 0 ? s.inlet_pressure_pa : [10000];
+      rows.push({
+        label: '入口驱动压力',
+        value: ps.map((p) => `${p} Pa`).join(' / '),
+        source: '边界',
+      });
+    } else {
+      rows.push({
+        label: '入口流量',
+        value: s.inlet_flow_ul_min.map((q) => `${q} μL/min`).join(' / '),
+        source: '边界',
+      });
+    }
     rows.push({
       label: '出口参考压',
       value: `${s.outlet_pressure_pa} Pa`,
       source: '边界',
     });
+    if (typeof s.mesh_level === 'number' && s.mesh_level >= 1 && s.mesh_level <= 9) {
+      rows.push({
+        label: '网格精细度',
+        value: meshLabels[s.mesh_level] || `L${s.mesh_level}`,
+        source: '网格',
+      });
+    }
   } else {
     rows.push({ label: '层流仿真', value: '仅生成 CAD（未启用仿真）', source: '模式' });
   }

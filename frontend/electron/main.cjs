@@ -931,7 +931,11 @@ ipcMain.handle('fc:choose-data-dir', async (event) => {
         try {
           fs.copyFileSync(src, dst);
         } catch (copyErr) {
-          if (fname === 'flowchip.sqlite3' || fname === 'llm.key') {
+          if (
+            fname === 'flowchip.sqlite3' ||
+            fname === 'flowchip.sqlite3-wal' ||
+            fname === 'llm.key'
+          ) {
             throw Error(`迁移关键文件 ${fname} 失败: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`);
           }
         }

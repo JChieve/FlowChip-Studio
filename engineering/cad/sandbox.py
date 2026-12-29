@@ -244,6 +244,13 @@ def find_unused_chip_params(code: str) -> list[str]:
                     if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
                         if tgt.id not in declared:
                             declared.append(tgt.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Attribute) and fn.attr == "param":
+                tgt = node.target
+                if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                    if tgt.id not in declared:
+                        declared.append(tgt.id)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             loaded.add(node.id)
     return [name for name in declared if name not in loaded]

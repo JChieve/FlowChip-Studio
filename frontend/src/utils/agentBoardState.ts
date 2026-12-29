@@ -15,7 +15,6 @@ export interface AgentRoleMeta {
   runningCopy: string;
   shortRunningCopy: string;
   purpose: string;
-  teamOnly?: boolean;
 }
 
 export const AGENT_ROLE_ORDER: AgentRole[] = [
@@ -25,7 +24,6 @@ export const AGENT_ROLE_ORDER: AgentRole[] = [
   'simulation',
   'comsol_vision',
   'review',
-  'audit',
   'analysis',
 ];
 
@@ -72,14 +70,6 @@ export const AGENT_ROLE_META: Record<AgentRole, AgentRoleMeta> = {
     shortRunningCopy: '核对需求中',
     purpose: '对照用户输入与历史版本核查候选方案偏差，必要时退回修正',
   },
-  audit: {
-    id: 'audit',
-    label: '独立复核员',
-    runningCopy: '正在独立复核工程约束',
-    shortRunningCopy: '核对约束中',
-    purpose: '并行独立复核几何、端口与工程合理性',
-    teamOnly: true,
-  },
   analysis: {
     id: 'analysis',
     label: '仿真解读师',
@@ -99,15 +89,9 @@ export interface AgentModeOption {
 export const AGENT_MODE_OPTIONS: Record<AgentMode, AgentModeOption> = {
   subagents: {
     value: 'subagents',
-    label: '专家模式',
+    label: '专家协作',
     badgeLabel: '专家协作',
     description: '按需调用专业角色，简单问答由设计总控直接完成',
-  },
-  team: {
-    value: 'team',
-    label: '团队模式',
-    badgeLabel: '团队协作',
-    description: '两名审查员并行核对同一份方案，可能增加模型用量',
   },
 };
 
@@ -162,7 +146,7 @@ export function getTaskStateLabel(
   }
   if (task.state === 'needs_input') return '需要补充信息';
   if (task.state === 'rework') {
-    if (task.role === 'cad_vision' || task.role === 'comsol_vision' || task.role === 'audit') {
+    if (task.role === 'cad_vision' || task.role === 'comsol_vision') {
       return '提出修改建议';
     }
     return '已退回修正';
@@ -180,7 +164,6 @@ export function getTaskStateLabel(
       case 'simulation':
         return '正在修正仿真参数';
       case 'review':
-      case 'audit':
         return '正在重试复核';
       case 'analysis':
         return '正在重试解读';
@@ -209,7 +192,7 @@ export function getTaskShortStateLabel(
   }
   if (task.state === 'needs_input') return '需要补充信息';
   if (task.state === 'rework') {
-    if (task.role === 'cad_vision' || task.role === 'comsol_vision' || task.role === 'audit') {
+    if (task.role === 'cad_vision' || task.role === 'comsol_vision') {
       return '建议修改';
     }
     return '已退回修正';
@@ -225,7 +208,6 @@ export function getTaskShortStateLabel(
       case 'simulation':
         return '修正参数中';
       case 'review':
-      case 'audit':
         return '重试复核中';
       case 'analysis':
         return '重试解读中';
@@ -383,7 +365,8 @@ export function mergeBoardSnapshot(
   messages.sort((a, b) => a.id - b.id);
 
   let merged: AgentBoard = {
-    mode: snapshot.mode === 'team' ? 'team' : 'subagents',
+    mode: 'subagents',
+    ...(snapshot.review_level ? { review_level: snapshot.review_level } : {}),
     tasks,
     messages,
   };
@@ -442,23 +425,16 @@ export function summarizeAgentBoard(
   options?: SummarizeAgentBoardOptions
 ): AgentBoardSummary {
   const modeLabel =
-    board.mode === 'team' ? AGENT_MODE_OPTIONS.team.badgeLabel : AGENT_MODE_OPTIONS.subagents.badgeLabel;
+    board.review_level === 'fast'
+      ? '极速审查'
+      : board.review_level === 'strict'
+      ? '严格审查'
+      : AGENT_MODE_OPTIONS.subagents.badgeLabel;
   const tasks = board.tasks;
   const runningTasks = tasks.filter((t) => t.state === 'running');
   const hasEngineeringPhase = Boolean(options?.hasEngineeringPhase);
 
   if (runningTasks.length > 0) {
-    if (runningTasks.length === 2) {
-      const roles = new Set(runningTasks.map((t) => t.role));
-      if (roles.has('review') && roles.has('audit')) {
-        return {
-          modeLabel,
-          headline: '2 名审查员正在复核',
-          tone: 'running',
-          runningTasks,
-        };
-      }
-    }
     if (runningTasks.length > 1) {
       const names = runningTasks.map((t) => getAgentRoleLabel(t.role)).join('、');
       return {
@@ -669,7 +645,7 @@ export function clampAgentMode(
   current: AgentMode,
   availableModes: readonly AgentMode[]
 ): AgentMode {
-  const valid = availableModes.filter((m): m is AgentMode => m === 'subagents' || m === 'team');
+  const valid = availableModes.filter((m): m is AgentMode => m === 'subagents');
   if (valid.length === 0) return current;
   return valid.includes(current) ? current : valid[0];
 }

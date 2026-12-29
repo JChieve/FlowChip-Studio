@@ -44,8 +44,30 @@ def check_geometry(
 
     if preview_data:
         ports = preview_data.get("ports") or []
+        shapes = preview_data.get("shapes") or []
         inlets = [p for p in ports if "inlet" in str(p.get("name") or "").lower()]
         outlets = [p for p in ports if "outlet" in str(p.get("name") or "").lower()]
+
+        # Deterministic Spec Assertions (10 ms zero-LLM verification)
+        assertions = spec.get("assertions") if isinstance(spec.get("assertions"), dict) else {}
+        if assertions:
+            min_in = assertions.get("min_inlets")
+            if isinstance(min_in, (int, float)) and len(inlets) < int(min_in):
+                return f"规格断言要求至少 {int(min_in)} 个入口，但实测仅有 {len(inlets)} 个入口，请补齐 mark_inlet/attach_port。"
+            min_out = assertions.get("min_outlets")
+            if isinstance(min_out, (int, float)) and len(outlets) < int(min_out):
+                return f"规格断言要求至少 {int(min_out)} 个出口，但实测仅有 {len(outlets)} 个出口，请补齐 mark_outlet/attach_port。"
+            min_holes = assertions.get("min_hole_count")
+            if isinstance(min_holes, (int, float)):
+                fluid_holes = sum(len(s.get("holes") or []) for s in shapes if s.get("kind", "fluid") == "fluid")
+                if fluid_holes < int(min_holes):
+                    return f"规格断言要求流体域至少包含 {int(min_holes)} 处内孔/障碍物，但实测仅 {fluid_holes} 处，请检查是否遗漏阵列/障碍物。"
+            exp_layers = assertions.get("expected_layers")
+            if isinstance(exp_layers, (int, float)):
+                fluid_layers = {str(s.get("layer") or "main") for s in shapes if s.get("kind", "fluid") in ("fluid", "membrane")}
+                if len(fluid_layers) < int(exp_layers):
+                    return f"规格断言要求至少 {int(exp_layers)} 个结构图层，但实测仅 {len(fluid_layers)} 层（{sorted(fluid_layers)}）。"
+
         if (
             len(inlets) == 1
             and len(outlets) == 1
@@ -53,7 +75,8 @@ def check_geometry(
             and outlets[0].get("lead_length_um")
         ):
             combined_req = f"{user_request}\n{spec.get('chip_summary') or ''}\n{spec.get('topology_notes') or ''}"
-            if _EQUAL_LEAD_RE.search(combined_req):
+            want_equal = bool(assertions.get("equal_inlet_outlet_leads")) or bool(_EQUAL_LEAD_RE.search(combined_req))
+            if want_equal:
                 in_len = float(inlets[0]["lead_length_um"])
                 out_len = float(outlets[0]["lead_length_um"])
                 diff = abs(in_len - out_len)
@@ -61,7 +84,7 @@ def check_geometry(
                     return (
                         f"用户明确要求进/出口主干道等长，但内核实测入口引出直段为 {in_len:.0f} μm、"
                         f"出口引出直段为 {out_len:.0f} μm（相差 {diff:.0f} μm）。"
-                        "请用同一参数（如 l_main）从流道主体左右边界对称延伸进/出口直段净长（注意同时计入孔半径 d_port/2）。"
+                        "请用同一参数（如 l_main）配合 chip.attach_port 对称延伸进/出口直段净长。"
                     )
     return None
 

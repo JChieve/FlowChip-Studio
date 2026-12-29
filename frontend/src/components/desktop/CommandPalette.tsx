@@ -11,7 +11,7 @@ import {
   Sun,
   Users,
 } from 'lucide-react';
-import type { AgentMode, ProjectSummary } from '../../types';
+import type { ProjectSummary } from '../../types';
 import type { DesktopSettingsTab } from './SettingsDialog';
 
 export interface CommandItem {
@@ -29,13 +29,9 @@ export interface CommandPaletteProps {
   onClose: () => void;
   projects: ProjectSummary[];
   theme: 'dark' | 'light';
-  agentMode: AgentMode;
-  supportsMultiAgent: boolean;
-  isRunning?: boolean;
   onNewProject: () => void;
   onSelectProject: (p: ProjectSummary) => void;
   onToggleTheme: () => void;
-  onSelectAgentMode: (mode: AgentMode) => void;
   onNavigate: (nav: 'workbench' | 'templates' | 'telemetry') => void;
   onOpenSettings: (tab: DesktopSettingsTab) => void;
 }
@@ -45,13 +41,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   projects,
   theme,
-  agentMode,
-  supportsMultiAgent,
-  isRunning = false,
   onNewProject,
   onSelectProject,
   onToggleTheme,
-  onSelectAgentMode,
   onNavigate,
   onOpenSettings,
 }) => {
@@ -75,23 +67,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />,
         run: onToggleTheme,
       },
-      ...(supportsMultiAgent
-        ? [
-            {
-              id: 'toggle-mode',
-              label: agentMode === 'team' ? '切换为专家协作模式' : '切换为团队协作模式',
-              group: '多 Agent 协作',
-              hint: isRunning ? '运行中已锁定' : undefined,
-              disabled: isRunning,
-              icon: <Users className="h-3.5 w-3.5" />,
-              run: () => {
-                if (!isRunning) {
-                  onSelectAgentMode(agentMode === 'team' ? 'subagents' : 'team');
-                }
-              },
-            },
-          ]
-        : []),
       {
         id: 'open-templates',
         label: '打开标准芯片模板库',
@@ -146,13 +121,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     projects,
     query,
     theme,
-    agentMode,
-    supportsMultiAgent,
-    isRunning,
     onNewProject,
     onSelectProject,
     onToggleTheme,
-    onSelectAgentMode,
     onNavigate,
     onOpenSettings,
   ]);

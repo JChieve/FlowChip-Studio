@@ -28,7 +28,6 @@ import {
   updateModelConfig,
 } from '../../api';
 import type {
-  AgentMode,
   AgentModels,
   AgentRole,
   Capabilities,
@@ -36,8 +35,8 @@ import type {
   ModelConfigPublic,
   ModelProviderInfo,
   ModelTestResult,
+  ReviewLevel,
 } from '../../types';
-import { AGENT_MODE_OPTIONS } from '../../utils/agentBoardState';
 import {
   cancelBatchProbe,
   evictBatchProbe,
@@ -104,9 +103,8 @@ export interface SettingsDialogProps {
   modelConfigsLoading: boolean;
   onRefreshModels: () => Promise<void>;
   capabilities: Capabilities | null;
-  availableAgentModes: AgentMode[];
-  agentMode: AgentMode;
-  onSelectAgentMode: (mode: AgentMode) => void;
+  reviewLevel: ReviewLevel;
+  onSelectReviewLevel: (level: ReviewLevel) => void;
   agentModels: AgentModels;
   invalidAgentRoles: AgentRole[];
   onChangeRoleModel: (role: AgentRole, configId: string | null) => void;
@@ -134,9 +132,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   modelConfigsLoading,
   onRefreshModels,
   capabilities,
-  availableAgentModes,
-  agentMode,
-  onSelectAgentMode,
+  reviewLevel,
+  onSelectReviewLevel,
   agentModels,
   invalidAgentRoles,
   onChangeRoleModel,
@@ -515,7 +512,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   const headerTitle: Record<DesktopSettingsTab, { title: string; desc: string }> = {
     providers: { title: '模型连接', desc: '管理大模型 API 凭证、端点地址与默认模型' },
-    agents: { title: 'Agent 与角色', desc: '配置默认协作模式，并为各专业角色分配独立模型连接' },
+    agents: { title: 'Agent 与角色', desc: '配置 Agent 审查强度，并为各专业角色分配独立模型连接' },
     principles: { title: '经验原理库', desc: '管理从图纸复核与工程纠错中自动沉淀的微流控第一性原理' },
     engine: { title: '引擎与仿真', desc: '查看本地 CAD / COMSOL 引擎状态，或切换远程后端服务' },
     appearance: { title: '外观与快捷键', desc: '切换桌面界面主题与查看常用键盘快捷键' },
@@ -1055,46 +1052,59 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {/* 2. Agent & Role Routing */}
           {activeTab === 'agents' && (
             <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
-              {availableAgentModes.length > 0 && (
-                <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
-                  <div className="mb-2 text-[12.5px] font-semibold text-[var(--text)]">
-                    当前会话协作模式
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {availableAgentModes.map((mode) => {
-                      const meta = AGENT_MODE_OPTIONS[mode];
-                      const active = agentMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() => onSelectAgentMode(mode)}
-                          className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors ${
-                            active
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text)]">
-                              {mode === 'team' ? (
-                                <Users className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                              ) : (
-                                <UserCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                              )}
-                              <span>{meta.label}</span>
-                            </span>
-                            {active && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
-                          </div>
-                          <div className="text-[11.5px] leading-relaxed text-[var(--text-2)]">
-                            {meta.description}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
+              <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                <div className="mb-1 text-[12.5px] font-semibold text-[var(--text)]">
+                  Agent 审查强度
+                </div>
+                <div className="mb-2.5 text-[11px] text-[var(--text-3)]">
+                  控制多 Agent 协作把关层级，与对话栏底部的「模型思考深度」相互独立
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'fast' as const,
+                        label: '极速草图',
+                        desc: '仅内核几何与物理硬校验，跳过视觉与文字审查，最快最省额度',
+                      },
+                      {
+                        id: 'standard' as const,
+                        label: '标准工程（推荐）',
+                        desc: '内核硬校验 + 多模态图纸复核，带 COMSOL 仿真时自动加仿真审查',
+                      },
+                      {
+                        id: 'strict' as const,
+                        label: '严格深审',
+                        desc: '内核硬校验 + 图纸复核 + 工程审查员独立把关，适合终稿验证',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = reviewLevel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onSelectReviewLevel(opt.id)}
+                        className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[12px] font-semibold text-[var(--text)]">
+                            {opt.label}
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                        </div>
+                        <div className="text-[11px] leading-relaxed text-[var(--text-2)]">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
 
               {capabilities?.agent_roles && capabilities.agent_roles.length > 0 ? (
                 <AgentRoleModelSection
