@@ -647,8 +647,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <span>
                   CAD 引擎：
                   {capabilities?.cad_formats?.includes('step')
-                    ? '支持导出标准 DXF / 3D STEP（可直接导入 AutoCAD / SolidWorks）'
-                    : '支持导出标准 DXF（可导入 AutoCAD / SolidWorks；导出 3D STEP 需本机装 FreeCAD）'}
+                    ? '支持导出标准 DXF / 3D STEP'
+                    : '支持导出标准 DXF（3D STEP 需本机安装 FreeCAD）'}
                 </span>
                 <span>
                   COMSOL 求解器：
@@ -660,7 +660,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   图纸复核模型：
                   {hasVisionConfigured
                     ? '已配置（图纸复核 + 仿真云图诊断已启用）'
-                    : '未配置（保存主模型后，建议在「Agent 与角色」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
+                    : '未配置（保存主模型后，建议在「智能体配置」中为图纸复核与仿真云图诊断指定多模态模型，如 Gemini / GPT-4o / Claude / Qwen-VL）'}
                 </span>
               </div>
             </div>
@@ -678,7 +678,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   onClick={() => onChangeTab('agents')}
                   className="fc-btn h-6 shrink-0 border border-[var(--warning)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--warning)] hover:bg-[var(--surface-hover)]"
                 >
-                  前往配置多模态模型 →
+                  前往配置多模态模型
                 </button>
               )}
             </div>
@@ -1078,7 +1078,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   审查强度
                 </div>
                 <div className="mb-2.5 text-[11px] text-[var(--text-3)]">
-                  控制多 Agent 协作把关层级，与对话栏底部的「模型思考深度」相互独立
+                  控制设计结果的审查严格程度，与对话栏底部的「思考深度」相互独立
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
@@ -1139,7 +1139,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 />
               ) : (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 text-[12px] text-[var(--text-2)]">
-                  当前后端未返回多 Agent 角色列表，将使用普通单通道对话模式。
+                  当前后端未返回智能体配置列表，将使用默认单模型对话模式。
                 </div>
               )}
             </div>

@@ -48,15 +48,15 @@ export const SettingsEngineTab: React.FC<SettingsEngineTabProps> = ({
           >
             {apiHealthy ? (localMode ? '本机私有引擎在线' : '远程服务在线') : '未连接'}
           </span>
-          <span className="text-[var(--text-2)]">多 Agent 内核</span>
-          <span className="mono text-right text-[var(--text)]">
-            {capabilities?.agent_runtime || '—'}
+          <span className="text-[var(--text-2)]">智能体引擎</span>
+          <span className="text-right text-[var(--text)]">
+            {capabilities?.agent_runtime ? `已就绪 (${capabilities.agent_runtime})` : '—'}
           </span>
           <span className="text-[var(--text-2)]">CAD 几何引擎</span>
           <span className="text-right text-[var(--text)]">
             {capabilities?.cad_formats?.includes('step')
-              ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
-              : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 需 FreeCAD）'}
+              ? '内置 DXF + 3D STEP 已就绪'
+              : '内置 DXF 已就绪（3D STEP 需安装 FreeCAD）'}
           </span>
           <span className="text-[var(--text-2)]">COMSOL 求解器</span>
           <span className="text-right text-[var(--text)]">
@@ -98,7 +98,7 @@ export const SettingsEngineTab: React.FC<SettingsEngineTabProps> = ({
               onClick={() => void onLogout()}
               className="fc-btn fc-btn-ghost text-[var(--danger)]"
             >
-              清除本地凭证与协作缓存
+              清除本地凭证与缓存
             </button>
             <button
               type="button"

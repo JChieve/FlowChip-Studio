@@ -108,7 +108,7 @@ export function buildTrace(events: TraceEvent[]) {
       else if (kind === 'resume' || kind === 'steer') paused = false;
       signals.push({ id, kind, message: msg, time });
       const sigTitle =
-        kind === 'pause' ? '进程已暂停 (SIGSTOP)' : kind === 'resume' ? '进程已恢复 (SIGCONT)' : '用户热插话引导 (SIGUSR1)';
+        kind === 'pause' ? '任务已暂停' : kind === 'resume' ? '任务已恢复' : '用户补充引导';
       rows.push({ id, node: '', label: '系统信号', time, title: sigTitle, detail: msg, tone: kind === 'pause' ? 'needs_input' : 'running', tool: false });
       continue;
     }

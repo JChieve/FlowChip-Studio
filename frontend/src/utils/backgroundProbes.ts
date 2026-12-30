@@ -471,9 +471,9 @@ export async function startBackgroundSmartAssign(params: {
           onChangeRoleModel(role, fastWin.candidate.value);
           nextResults[role] = { ...fastWin.result, selection: fastWin.candidate.value };
         }
-        assigned.push(`快速角色 → ${fastWin.candidate.modelId} (${fastWin.result.latency_ms}ms)`);
+        assigned.push(`快速环节 → ${fastWin.candidate.modelId} (${fastWin.result.latency_ms}ms)`);
       } else {
-        missing.push('快速角色');
+        missing.push('快速环节');
       }
     }
     if (strongRoles.length > 0) {
@@ -482,9 +482,9 @@ export async function startBackgroundSmartAssign(params: {
           onChangeRoleModel(role, strongWin.candidate.value);
           nextResults[role] = { ...strongWin.result, selection: strongWin.candidate.value };
         }
-        assigned.push(`建模角色 → ${strongWin.candidate.modelId} (${strongWin.result.latency_ms}ms)`);
+        assigned.push(`建模环节 → ${strongWin.candidate.modelId} (${strongWin.result.latency_ms}ms)`);
       } else {
-        missing.push('建模角色');
+        missing.push('建模环节');
       }
     }
     if (visionRoles.length > 0) {
@@ -493,9 +493,9 @@ export async function startBackgroundSmartAssign(params: {
           onChangeRoleModel(role, visionWin.candidate.value);
           nextResults[role] = { ...visionWin.result, selection: visionWin.candidate.value };
         }
-        assigned.push(`视觉角色 → ${visionWin.candidate.modelId} (${visionWin.result.latency_ms}ms)`);
+        assigned.push(`视觉环节 → ${visionWin.candidate.modelId} (${visionWin.result.latency_ms}ms)`);
       } else {
-        missing.push('视觉角色');
+        missing.push('视觉环节');
       }
     }
 
@@ -522,7 +522,7 @@ export async function startBackgroundSmartAssign(params: {
     };
     emitSmart();
     if (onToast) {
-      onToast(assigned.length > 0 ? `一键智能推荐已完成（${assigned.length} 类角色已更新）` : '一键智能推荐完成：暂未找到可用模型');
+      onToast(assigned.length > 0 ? `一键智能推荐已完成（${assigned.length} 类环节已更新）` : '一键智能推荐完成：暂未找到可用模型');
     }
   } finally {
     if (smartController === controller) {

@@ -37,7 +37,7 @@ export interface TitleBarProps {
 
 const STATUS_BADGE: Record<string, { label: string; color: string; bg: string }> = {
   queued: { label: '排队中', color: 'var(--accent-text)', bg: 'var(--accent-soft)' },
-  parsing: { label: '多 Agent 协作中', color: 'var(--accent-text)', bg: 'var(--accent-soft)' },
+  parsing: { label: '设计运行中', color: 'var(--accent-text)', bg: 'var(--accent-soft)' },
   awaiting_confirmation: { label: '待人工确认', color: 'var(--warning)', bg: 'var(--warning-soft)' },
   engineering: { label: 'CAD / 仿真计算中', color: 'var(--accent-text)', bg: 'var(--accent-soft)' },
   completed: { label: '已完成', color: 'var(--success)', bg: 'var(--success-soft)' },
@@ -246,7 +246,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={() => onOpenSettings()}
-            title={settingsAlert ? '设置（有模型或角色配置待处理）' : '设置 (模型 / Agent / 第一性原理 / 引擎)'}
+            title={settingsAlert ? '设置（有模型配置待处理）' : '设置（模型 / 智能体 / 经验原理库 / 运行环境）'}
             className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 transition-colors ${
               settingsOpen
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'

@@ -452,7 +452,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                   : run.status === 'rejected'
                   ? '该参数方案已拒绝。'
                   : run.status === 'failed'
-                  ? '该轮任务执行异常结束，可展开协作记录查看详情。'
+                  ? '该轮任务执行异常结束，可展开执行记录查看详情。'
                   : run.status === 'awaiting_confirmation'
                   ? '该轮参数方案未确认。'
                   : null
@@ -779,7 +779,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         : '已触发单轮步数保护（默认 30 步，并非 API 欠费），可分步提交或调低思考深度后重试。';
                     } else if (code === 'MODEL_MAX_TOKENS') {
                       title = '模型单次输出达到长度上限';
-                      detail = '建议将左下角「思考深度」调低为「低思考 / 关闭思考」，或在「设置 → 模型连接」调大最大输出量后重试。';
+                      detail = '建议将左下角「思考深度」调低为「低思考 / 关闭思考」，或在「设置 → 模型」调大最大输出量后重试。';
                     } else if (code === 'MODEL_TIMEOUT') {
                       title = '模型接口响应超时';
                       detail = '上游模型响应过慢或网络波动，请稍后重试，或切换响应更快的模型。';
@@ -788,13 +788,13 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                       detail = '当前模型接口账户余额不足，请充值后重试，或在「设置 → 模型」切换其他可用接口。';
                     } else if (code === 'MODEL_RATE_LIMITED') {
                       title = '模型接口限流或套餐额度受限';
-                      detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型连接」切换其他可用接口。';
+                      detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型」切换其他可用接口。';
                     } else if (code === 'MODEL_AUTH_FAILED') {
                       title = '模型接口鉴权失败或无权限';
-                      detail = '请检查「设置 → 模型连接」中的 API Key，以及当前 Key 是否已开通所选模型权限。';
+                      detail = '请检查「设置 → 模型」中的 API Key，以及当前 Key 是否已开通所选模型权限。';
                     } else if (code === 'MODEL_NOT_CONFIGURED') {
                       title = '尚未配置可用模型连接';
-                      detail = '请先在「设置 → 模型连接」添加并测试至少一个可用接口。';
+                      detail = '请先在「设置 → 模型」添加并测试至少一个可用接口。';
                     } else if (code === 'MODEL_CONNECTION_ERROR' || code === 'MODEL_UPSTREAM_ERROR' || code === 'MODEL_REQUEST_FAILED') {
                       title = '模型服务通信异常';
                       detail = '上游接口返回临时错误或流式连接中断，可直接重试或切换备用接口。';
@@ -946,8 +946,8 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             }}
             placeholder={
               canHotSteer
-                ? '运行中可随时补充要求（Enter 立即生效，无需停止重跑）…'
-                : '描述微流控芯片拓扑、微米尺寸或仿真目标（Enter 发送，Shift+Enter 换行）…'
+                ? '运行中可随时补充或调整要求，发送后立即生效'
+                : '描述你想设计的微流控芯片，如流道结构、尺寸或仿真需求'
             }
             className="block max-h-[160px] min-h-[54px] w-full resize-none border-0 bg-transparent px-4 pt-3 pb-1.5 text-[13px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-3)]"
           />
@@ -1045,7 +1045,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                         void onSignalRun!(next ? 'pause' : 'resume');
                       }}
                       aria-label={paused ? '继续执行' : '暂停进程'}
-                      title={paused ? '继续当前多 Agent 进程 (SIGCONT)' : '暂停当前多 Agent 进程 (SIGSTOP)'}
+                      title={paused ? '继续当前任务' : '暂停当前任务'}
                       className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] transition-colors hover:bg-[var(--surface-hover)]"
                     >
                       {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}

@@ -226,7 +226,7 @@ test('out-of-order and duplicate running events never overwrite terminal tasks',
 });
 
 test('unknown role and stage fall back safely and missing timestamps stay blank', () => {
-  assert.equal(getAgentRoleLabel('custom_agent'), '协作角色');
+  assert.equal(getAgentRoleLabel('custom_agent'), '执行环节');
   assert.equal(getAgentRoleLabel('user'), '用户');
   assert.equal(
     getTaskStateLabel({ role: 'custom_agent', state: 'running', stage: 'mystery_stage' }),
@@ -970,7 +970,7 @@ test('summarizeAgentBoard does not mark completed collaboration as failed when p
   // Pre-approval failure without a failed task still surfaces as collaboration error
   const beforeApprovalFail = summarizeAgentBoard(completedBoard, 'failed', { hasEngineeringPhase: false });
   assert.equal(beforeApprovalFail.tone, 'error');
-  assert.equal(beforeApprovalFail.headline, '协作执行异常');
+  assert.equal(beforeApprovalFail.headline, '任务执行异常');
 
   // If an agent task itself (e.g. post-solve analysis) failed, still report error
   const failedTaskBoard: AgentBoard = {
@@ -982,7 +982,7 @@ test('summarizeAgentBoard does not mark completed collaboration as failed when p
   };
   const taskFailed = summarizeAgentBoard(failedTaskBoard, 'failed', { hasEngineeringPhase: true });
   assert.equal(taskFailed.tone, 'error');
-  assert.equal(taskFailed.headline, '协作执行异常');
+  assert.equal(taskFailed.headline, '任务执行异常');
 });
 
 test('deriveViewportBuffers shows CAD and simulation buffers during planning/engineering and clears on completion or failure', () => {

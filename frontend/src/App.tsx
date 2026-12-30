@@ -1186,7 +1186,7 @@ export const App: React.FC = () => {
         await refreshModelsAndCaps();
         setSettingsTab('agents');
         setSettingsOpen(true);
-        showToast('所选模型或角色连接已失效，已刷新列表，请重新选择或恢复继承');
+        showToast('所选模型连接已失效，已刷新列表，请重新选择或恢复继承');
       } else {
         showToast(err instanceof Error ? err.message : '发送请求失败');
       }
@@ -1965,7 +1965,7 @@ export const App: React.FC = () => {
           setProjects([]);
           setModelConfigs([]);
           setModelConfigsLoaded(false);
-          showToast('已清除本地凭证与协作缓存');
+          showToast('已清除本地凭证与缓存');
         }}
         onToast={showToast}
       />

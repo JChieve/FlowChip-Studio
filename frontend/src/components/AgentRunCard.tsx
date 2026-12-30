@@ -115,7 +115,7 @@ function renderStateIcon(task: AgentTask) {
 
 const MessageList: React.FC<{ messages: AgentMessage[] }> = ({ messages }) => {
   if (messages.length === 0) {
-    return <div className="agent-subpanel-empty">暂无协作消息</div>;
+    return <div className="agent-subpanel-empty">暂无执行消息</div>;
   }
   return (
     <div className="agent-msg-list">
@@ -210,7 +210,7 @@ const TaskDetailsPanel: React.FC<{ board: AgentBoard }> = ({ board }) => {
 
       {board.messages.length > 0 && (
         <div className="agent-details-section">
-          <div className="agent-details-heading">本轮协作消息 ({board.messages.length})</div>
+          <div className="agent-details-heading">本轮执行消息 ({board.messages.length})</div>
           <MessageList messages={board.messages} />
         </div>
       )}
@@ -276,7 +276,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
         >
           <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           <Users className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>查看协作记录</span>
+          <span>查看执行记录</span>
         </button>
       </div>
     );
@@ -300,7 +300,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
       <div className="agent-run-card agent-run-card-error" data-run-id={runId}>
         <div className="agent-card-error-row">
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />
-          <span className="truncate">协作详情加载失败：{error}</span>
+          <span className="truncate">执行详情加载失败：{error}</span>
           {onRetryLoad && (
             <button type="button" className="agent-inline-retry" onClick={onRetryLoad}>
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -318,7 +318,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
       <div className="agent-run-card" data-run-id={runId}>
         <div className="agent-card-loading-row">
           <Loader2 className="fc-spin h-3.5 w-3.5" aria-hidden="true" />
-          <span>正在加载协作记录…</span>
+          <span>正在加载执行记录…</span>
         </div>
       </div>
     );
@@ -371,7 +371,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
         <span className="agent-card-meta-right">
           {loading && <Loader2 className="fc-spin h-3 w-3 text-[var(--text-3)]" aria-hidden="true" />}
           {board.messages.length > 0 && (
-            <span className="agent-meta-pill" title={`${board.messages.length} 条协作消息`}>
+            <span className="agent-meta-pill" title={`${board.messages.length} 条执行消息`}>
               <MessageSquareText className="h-3 w-3" aria-hidden="true" />
               <span>{board.messages.length}</span>
             </span>
@@ -384,7 +384,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
           {error && (
             <div className="agent-card-error-row">
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" aria-hidden="true" />
-              <span className="truncate">同步协作记录失败：{error}</span>
+              <span className="truncate">同步执行记录失败：{error}</span>
               {onRetryLoad && (
                 <button type="button" className="agent-inline-retry" onClick={onRetryLoad}>
                   <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -435,7 +435,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             );
           })()}
           {board.tasks.length > 0 && (
-            <ul className="agent-task-list" aria-label="协作任务列表">
+            <ul className="agent-task-list" aria-label="执行任务列表">
               {board.tasks.map((task) => {
                 const durText = formatTaskDuration(task.created_at, task.finished_at);
                 return (
@@ -494,7 +494,7 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
                 onClick={() => togglePanel('messages')}
               >
                 <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>协作消息 ({board.messages.length})</span>
+                <span>执行消息 ({board.messages.length})</span>
               </button>
             )}
             <button
@@ -598,12 +598,12 @@ export const AgentRunCard: React.FC<AgentRunCardProps> = ({
             className="agent-drawer-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label={activePanel === 'messages' ? '协作消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}
+            aria-label={activePanel === 'messages' ? '执行消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}
           >
             <div className="agent-drawer-head">
               <div className="agent-drawer-title">
                 <span className={`agent-mode-pill mode-${board.mode}`}>{summary.modeLabel}</span>
-                <strong>{activePanel === 'messages' ? '协作消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}</strong>
+                <strong>{activePanel === 'messages' ? '执行消息' : activePanel === 'revisions' ? '修订快照' : '任务详情'}</strong>
               </div>
               <button
                 type="button"

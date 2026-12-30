@@ -204,7 +204,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({
                     2D / 3D CAD 工程视口就绪
                   </div>
                   <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--text-2)]">
-                    在左侧对话区输入微流控拓扑与尺寸需求，或点选蓝图示例，实时生成可 5000% 矢量缩放的精确 CAD 图纸。
+                    在左侧对话区输入微流控拓扑与尺寸需求，或点选蓝图示例，实时生成可 20000% 矢量缩放的精确 CAD 图纸。
                   </p>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
                     {['实时 μm 坐标', '动态比例尺', 'DXF / STEP 导出'].map((tag) => (

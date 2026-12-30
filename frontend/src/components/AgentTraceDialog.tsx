@@ -200,7 +200,7 @@ export function AgentTraceDialog({ runId, onClose }: { runId: string; onClose: (
                           </div>
                           {quotaPct !== null && (
                             <div
-                              title={`cgroups 角色调用配额：${cg.calls} / ${cg.max_calls} 步`}
+                              title={`调用步数配额：${cg.calls} / ${cg.max_calls} 步`}
                               style={{ height: 3, borderRadius: 2, background: 'var(--border)', overflow: 'hidden' }}
                             >
                               <div

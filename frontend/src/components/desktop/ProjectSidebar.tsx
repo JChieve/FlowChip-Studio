@@ -257,7 +257,7 @@ export const ProjectSidebar: React.FC<ProjectSidebarProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          title={settingsAlert ? '设置（有模型或角色配置待处理）' : '设置 (模型 / Agent / 第一性原理 / 引擎)'}
+          title={settingsAlert ? '设置（有模型配置待处理）' : '设置（模型 / 智能体 / 经验原理库 / 运行环境）'}
           className={`relative flex h-8 w-full cursor-pointer items-center justify-between rounded-lg border-0 px-2.5 text-[12.5px] font-medium transition-colors ${
             settingsOpen
               ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'

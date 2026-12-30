@@ -200,7 +200,7 @@ export function useAgentBoard({ apiBase, authScope, enabled }: UseAgentBoardOpti
             }));
             return null;
           }
-          const msg = err instanceof Error ? err.message : '加载协作任务板失败';
+          const msg = err instanceof Error ? err.message : '加载执行记录失败';
           setEntries((prev) => ({
             ...prev,
             [key]: {

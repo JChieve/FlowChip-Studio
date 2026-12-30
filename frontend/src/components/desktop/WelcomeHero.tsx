@@ -235,12 +235,12 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ disabled = false, onSe
         FlowChip Studio
       </h2>
       <p className="mt-1.5 mb-3 max-w-[440px] text-[12.5px] leading-relaxed text-[var(--text-2)]">
-        描述流道拓扑、微米尺寸或层流仿真目标，多 Agent 协作完成 CAD 建模、图纸复核与 COMSOL 求解。
+        描述流道拓扑、微米尺寸或层流仿真目标，自动完成 CAD 建模、图纸复核与 COMSOL 求解。
       </p>
 
       {/* Capability Pills */}
       <div className="mb-5 flex flex-wrap items-center justify-center gap-1.5">
-        {['DXF / STEP · 零冗余点', '20000% 矢量视口', '多 Agent 图纸复核'].map((cap) => (
+        {['DXF / STEP · 零冗余点', '20000% 矢量视口', 'AI 图纸复核'].map((cap) => (
           <span
             key={cap}
             className="mono rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] text-[var(--text-2)]"

@@ -115,7 +115,7 @@ export function getAgentRoleLabel(role: string): string {
   if (role === 'principle_distiller') return '经验提炼';
   if (role === 'user') return '用户';
   const meta = AGENT_ROLE_META[role as AgentRole];
-  return meta ? meta.label : '协作角色';
+  return meta ? meta.label : '执行环节';
 }
 
 export function getAgentRoleMeta(role: string): AgentRoleMeta | null {
@@ -458,7 +458,7 @@ export function summarizeAgentBoard(
   if (tasks.some((t) => t.state === 'failed')) {
     return {
       modeLabel,
-      headline: '协作执行异常',
+      headline: '任务执行异常',
       tone: 'error',
       runningTasks: [],
     };
@@ -467,7 +467,7 @@ export function summarizeAgentBoard(
   if (tasks.some((t) => t.state === 'cancelled')) {
     return {
       modeLabel,
-      headline: '协作已停止',
+      headline: '任务已停止',
       tone: 'cancelled',
       runningTasks: [],
     };
@@ -485,7 +485,7 @@ export function summarizeAgentBoard(
   if (!hasEngineeringPhase && runStatus === 'cancelled') {
     return {
       modeLabel,
-      headline: '协作已停止',
+      headline: '任务已停止',
       tone: 'cancelled',
       runningTasks: [],
     };
@@ -494,7 +494,7 @@ export function summarizeAgentBoard(
   if (!hasEngineeringPhase && runStatus === 'failed') {
     return {
       modeLabel,
-      headline: '协作执行异常',
+      headline: '任务执行异常',
       tone: 'error',
       runningTasks: [],
     };
@@ -539,7 +539,7 @@ export function summarizeAgentBoard(
 
   return {
     modeLabel,
-    headline: '暂无协作任务',
+    headline: '暂无执行任务',
     tone: 'completed',
     runningTasks: [],
   };
