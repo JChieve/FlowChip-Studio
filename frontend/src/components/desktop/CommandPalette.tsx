@@ -90,7 +90,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: 'open-agents',
-        label: '配置多 Agent 与角色模型',
+        label: '配置智能体与专属模型',
         group: '设置',
         icon: <Users className="h-3.5 w-3.5" />,
         run: () => onOpenSettings('agents'),

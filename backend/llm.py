@@ -341,6 +341,8 @@ def error_code(exc):
 
     if status in {401, 403}:
         return "MODEL_AUTH_FAILED"
+    if status == 402:
+        return "MODEL_INSUFFICIENT_BALANCE"
     if status == 429:
         return "MODEL_RATE_LIMITED"
     if status == 404:
@@ -351,7 +353,15 @@ def error_code(exc):
         return "MODEL_UPSTREAM_ERROR"
     if isinstance(exc, TimeoutError) or "Timeout" in exc_name:
         return "MODEL_TIMEOUT"
-    if isinstance(exc, ConnectionError) or "Connect" in exc_name or "Connection" in exc_name:
+    if (
+        isinstance(exc, ConnectionError)
+        or "Connect" in exc_name
+        or "Connection" in exc_name
+        or "Proxy" in exc_name
+        or "SSL" in exc_name
+        or "RemoteProtocol" in exc_name
+        or "ReadError" in exc_name
+    ):
         return "MODEL_CONNECTION_ERROR"
     if exc_mod.startswith(("openai", "anthropic", "httpx", "httpcore", "urllib3")):
         return "MODEL_REQUEST_FAILED"

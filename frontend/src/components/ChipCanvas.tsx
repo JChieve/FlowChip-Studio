@@ -962,124 +962,28 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           />
         ))}
 
-        {showDims && zoom >= 40 && zoom <= 260 && fluidWUm > 0 && fluidHUm > 0 && (() => {
-          const anns = Array.isArray(previewData.annotations) ? previewData.annotations : [];
-          const hasMacroW = anns.some((a, i) => {
-            if (!isAnnEnabled(a, i)) return false;
-            if (a.kind !== 'linear' && a.kind !== 'dim') return false;
-            const dx = Math.abs(a.p2[0] - a.p1[0]);
-            const dy = Math.abs(a.p2[1] - a.p1[1]);
-            return dx >= dy && dx >= fluidWUm * 0.85;
-          });
-          const hasMacroH = anns.some((a, i) => {
-            if (!isAnnEnabled(a, i)) return false;
-            if (a.kind !== 'linear' && a.kind !== 'dim') return false;
-            const dx = Math.abs(a.p2[0] - a.p1[0]);
-            const dy = Math.abs(a.p2[1] - a.p1[1]);
-            return dy > dx && dy >= fluidHUm * 0.85;
-          });
-          const showW = !hasMacroW && fluidRightPx - fluidLeftPx >= 40;
-          const showH = !hasMacroH && fluidBottomPx - fluidTopPx >= 40;
-          if (!showW && !showH) return null;
-
-          const svgRect = svgRef.current?.getBoundingClientRect();
-          const baseS =
-            svgRect && svgRect.width > 0 && svgRect.height > 0
-              ? Math.min(svgRect.width / 600, svgRect.height / 380)
-              : 1.5;
-          const vbPerPx = 1 / Math.max(0.15, baseS * Math.max(0.25, zoom / 100));
-          const col = '#64748b';
-          const aLen = 5 * vbPerPx;
-          const aW = 2.0 * vbPerPx;
-          const fSize = 10 * vbPerPx;
-          const pH = 18 * vbPerPx;
-          const pRx = 4 * vbPerPx;
-          const pPadX = 6 * vbPerPx;
-          const estW = (txt: string) => {
-            let w = 0;
-            for (const ch of txt) w += ch.charCodeAt(0) > 0x2e7f ? 10 * 1.02 : 10 * 0.6;
-            return w * vbPerPx + pPadX * 2;
-          };
-
-          const wLbl = `总长 ${fluidWUm} μm`;
-          const wPillW = estW(wLbl);
-          let topBlockingY = fluidTopPx;
-          for (const pl of placedLabels) {
-            if (pl.lx >= fluidLeftPx - 20 && pl.lx <= fluidRightPx + 20 && pl.ly <= fluidTopPx + 14) {
-              topBlockingY = Math.min(topBlockingY, pl.ly - pl.pillH / 2 - 4);
-            }
-          }
-          const topY = Math.max(20, topBlockingY - Math.max(14, pH * 0.75));
-          const wMidX = (fluidLeftPx + fluidRightPx) / 2;
-
-          const hLbl = `总宽 ${fluidHUm} μm`;
-          const hPillW = estW(hLbl);
-          let maxRightEdge = fluidRightPx + 14;
-          for (const pl of placedLabels) {
-            if (pl.lx > centerX && pl.ly >= fluidTopPx - 12 && pl.ly <= fluidBottomPx + 12) {
-              maxRightEdge = Math.max(maxRightEdge, pl.lx + pl.pillW / 2 + 10);
-            }
-          }
-          const rightLineX = maxRightEdge <= 556 ? maxRightEdge : Math.min(584, fluidRightPx + 14);
-          const hPillY = maxRightEdge <= 556 ? (fluidTopPx + fluidBottomPx) / 2 : fluidTopPx + (fluidBottomPx - fluidTopPx) * 0.2;
-          const hPillCx = Math.max(fluidRightPx + 8 * vbPerPx, Math.min(592 - hPillW / 2, rightLineX));
-
-          return (
-            <g className="auto-macro-dims" style={{ pointerEvents: 'none' }}>
-              {showW && (
-                <g>
-                  <line x1={fluidLeftPx} y1={fluidTopPx} x2={fluidLeftPx} y2={topY} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
-                  <line x1={fluidRightPx} y1={fluidTopPx} x2={fluidRightPx} y2={topY} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
-                  <line x1={fluidLeftPx} y1={topY} x2={fluidRightPx} y2={topY} stroke={col} strokeWidth={0.95} opacity={0.85} vectorEffect="non-scaling-stroke" />
-                  <path d={`M ${fluidLeftPx} ${topY} L ${fluidLeftPx + aLen} ${topY - aW} L ${fluidLeftPx + aLen} ${topY + aW} Z`} fill={col} opacity={0.85} />
-                  <path d={`M ${fluidRightPx} ${topY} L ${fluidRightPx - aLen} ${topY - aW} L ${fluidRightPx - aLen} ${topY + aW} Z`} fill={col} opacity={0.85} />
-                  <rect x={wMidX - wPillW / 2} y={topY - pH / 2} width={wPillW} height={pH} rx={pRx} fill="var(--surface)" fillOpacity={0.94} stroke={col} strokeOpacity={0.45} strokeWidth={0.85} vectorEffect="non-scaling-stroke" />
-                  <text x={wMidX} y={topY} textAnchor="middle" dominantBaseline="central" fontSize={fSize} fontWeight={600} fill={col}>
-                    {wLbl}
-                  </text>
-                </g>
-              )}
-              {showH && (
-                <g>
-                  <line x1={fluidRightPx} y1={fluidTopPx} x2={rightLineX} y2={fluidTopPx} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
-                  <line x1={fluidRightPx} y1={fluidBottomPx} x2={rightLineX} y2={fluidBottomPx} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
-                  <line x1={rightLineX} y1={fluidTopPx} x2={rightLineX} y2={fluidBottomPx} stroke={col} strokeWidth={0.95} opacity={0.85} vectorEffect="non-scaling-stroke" />
-                  <path d={`M ${rightLineX} ${fluidTopPx} L ${rightLineX - aW} ${fluidTopPx + aLen} L ${rightLineX + aW} ${fluidTopPx + aLen} Z`} fill={col} opacity={0.85} />
-                  <path d={`M ${rightLineX} ${fluidBottomPx} L ${rightLineX - aW} ${fluidBottomPx - aLen} L ${rightLineX + aW} ${fluidBottomPx - aLen} Z`} fill={col} opacity={0.85} />
-                  <rect x={hPillCx - hPillW / 2} y={hPillY - pH / 2} width={hPillW} height={pH} rx={pRx} fill="var(--surface)" fillOpacity={0.94} stroke={col} strokeOpacity={0.45} strokeWidth={0.85} vectorEffect="non-scaling-stroke" />
-                  <text x={hPillCx} y={hPillY} textAnchor="middle" dominantBaseline="central" fontSize={fSize} fontWeight={600} fill={col}>
-                    {hLbl}
-                  </text>
-                </g>
-              )}
-            </g>
-          );
-        })()}
-
-        {showDims && Array.isArray(previewData.annotations) && previewData.annotations.length > 0 && (() => {
+        {showDims && (() => {
           const hiddenKey = Object.keys(hiddenLayers).filter((k) => hiddenLayers[k]).sort().join(',');
           const ovKey = Object.entries(dimOverrides)
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([k, v]) => `${k}:${v ? 1 : 0}`)
             .join(',');
-          const cacheKey = `${zoom}|${canvasTick}|${hiddenKey}|${ovKey}`;
+          const plKey =
+            zoom <= 260 && showFullPortLabels
+              ? placedLabels.map((p) => `${Math.round(p.lx)},${Math.round(p.ly)},${Math.round(p.pillW)}`).join(';')
+              : '';
+          const cacheKey = `${zoom}|${canvasTick}|${hiddenKey}|${ovKey}|${plKey}`;
           const cached = annLayoutCacheRef.current;
           if (cached && cached.previewData === previewData && cached.key === cacheKey) {
             return cached.elements;
           }
+
           const svgRect = svgRef.current?.getBoundingClientRect();
           const baseS =
             svgRect && svgRect.width > 0 && svgRect.height > 0
               ? Math.min(svgRect.width / 600, svgRect.height / 380)
               : 1.5;
           const vbPerPx = 1 / Math.max(0.15, baseS * Math.max(0.25, zoom / 100));
-          const strokeCol = '#d97706';
-          const annFont = 9.5 * vbPerPx;
-          const annArrowLen = 4.8 * vbPerPx;
-          const annArrowW = 1.9 * vbPerPx;
-          const pillH = 16.5 * vbPerPx;
-          const pillRx = 3.5 * vbPerPx;
-          const pillPadX = 5 * vbPerPx;
           const estimateWidthVb = (txt: string, fontPx: number) => {
             let w = 0;
             for (const ch of txt) {
@@ -1087,72 +991,19 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             }
             return w * vbPerPx;
           };
-          const cleanDecimals = (txt: string) =>
-            txt.replace(/(\d+\.\d{2,})/g, (m) => {
-              const n = Number(m);
-              return Number.isFinite(n) ? n.toFixed(1).replace(/\.0$/, '') : m;
-            });
 
-          // Exact point-in-fluid check (exterior MINUS holes, with per-ring AABB fast-reject)
-          // Crucial for looped 64-channel trees where white corridors between branches are polygon holes!
-          const ringBox = (ring: [number, number][]) => {
-            let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-            for (const [ex, ey] of ring) {
-              if (ex < x1) x1 = ex;
-              if (ex > x2) x2 = ex;
-              if (ey < y1) y1 = ey;
-              if (ey > y2) y2 = ey;
-            }
-            return { pts: ring, x1, y1, x2, y2 };
-          };
-          const ptInRing = (px: number, py: number, ring: { pts: [number, number][]; x1: number; y1: number; x2: number; y2: number }) => {
-            if (px < ring.x1 || px > ring.x2 || py < ring.y1 || py > ring.y2) return false;
-            let inside = false;
-            const pts = ring.pts;
-            for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-              const [xi, yi] = pts[i];
-              const [xj, yj] = pts[j];
-              if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi) {
-                inside = !inside;
-              }
-            }
-            return inside;
-          };
-          const fluidPolys = visibleMappedShapes
-            .filter((s) => s.kind !== 'alignment' && s.exterior.length >= 3)
-            .map((s) => ({
-              ext: ringBox(s.exterior),
-              holes: s.holes.filter((hr) => hr.length >= 3).map(ringBox),
-            }));
-          const isInFluid = (px: number, py: number) => {
-            for (const poly of fluidPolys) {
-              if (px < poly.ext.x1 || px > poly.ext.x2 || py < poly.ext.y1 || py > poly.ext.y2) continue;
-              // Fast hole check first: interior branch gaps have tiny AABBs & few vertices
-              let inHole = false;
-              for (const hole of poly.holes) {
-                if (ptInRing(px, py, hole)) {
-                  inHole = true;
-                  break;
-                }
-              }
-              if (inHole) continue;
-              if (ptInRing(px, py, poly.ext)) return true;
-            }
-            return false;
-          };
-          const fluidOverlapScore = (cx: number, cy: number, pw: number, ph: number) => {
-            const hw = pw * 0.42;
-            const hh = ph * 0.42;
-            let hits = 0;
-            if (isInFluid(cx, cy)) hits += 2;
-            if (isInFluid(cx - hw, cy - hh)) hits += 1;
-            if (isInFluid(cx + hw, cy - hh)) hits += 1;
-            if (isInFluid(cx - hw, cy + hh)) hits += 1;
-            if (isInFluid(cx + hw, cy + hh)) hits += 1;
-            return hits;
-          };
-
+          // Shared collision registry across ALL dimension layers (port labels + auto-macro + port-lead + cad-annotations)
           const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+          if (zoom <= 260 && showFullPortLabels) {
+            for (const pl of placedLabels) {
+              placedBoxes.push({
+                x1: pl.lx - pl.pillW / 2,
+                y1: pl.ly - pl.pillH / 2,
+                x2: pl.lx + pl.pillW / 2,
+                y2: pl.ly + pl.pillH / 2,
+              });
+            }
+          }
           const padGap = 3.5 * vbPerPx;
           const overlapsAny = (cx: number, cy: number, pw: number, ph: number) => {
             const x1 = cx - pw / 2 - padGap;
@@ -1164,258 +1015,515 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
             }
             return false;
           };
-          const pickBestWhiteSpacePos = (
-            anchorX: number,
-            anchorY: number,
-            pw: number,
-            ph: number,
-            cands: Array<[number, number]>
-          ): [number, number] => {
-            let best: [number, number] | null = null;
-            let bestScore = Infinity;
-            for (const [cx, cy] of cands) {
-              if (overlapsAny(cx, cy, pw, ph)) continue;
-              const fHits = fluidOverlapScore(cx, cy, pw, ph);
-              const distPx = Math.hypot(cx - anchorX, cy - anchorY) / vbPerPx;
-              const score = fHits * 120 + distPx * 0.6;
-              if (score < bestScore) {
-                bestScore = score;
-                best = [cx, cy];
-                if (fHits === 0 && distPx < 28) break;
-              }
-            }
-            const chosen = best ?? cands[0];
-            placedBoxes.push({
-              x1: chosen[0] - pw / 2,
-              y1: chosen[1] - ph / 2,
-              x2: chosen[0] + pw / 2,
-              y2: chosen[1] + ph / 2,
+
+          const anns = Array.isArray(previewData.annotations) ? previewData.annotations : [];
+
+          // 1) Auto macro dims (总长 / 总宽) when CAD annotations don't already cover them
+          let autoMacroEl: React.ReactNode = null;
+          if (zoom >= 40 && zoom <= 260 && fluidWUm > 0 && fluidHUm > 0) {
+            const hasMacroW = anns.some((a, i) => {
+              if (!isAnnEnabled(a, i)) return false;
+              if (a.kind !== 'linear' && a.kind !== 'dim') return false;
+              const dx = Math.abs(a.p2[0] - a.p1[0]);
+              const dy = Math.abs(a.p2[1] - a.p1[1]);
+              return dx >= dy && dx >= fluidWUm * 0.85;
             });
-            return chosen;
-          };
+            const hasMacroH = anns.some((a, i) => {
+              if (!isAnnEnabled(a, i)) return false;
+              if (a.kind !== 'linear' && a.kind !== 'dim') return false;
+              const dx = Math.abs(a.p2[0] - a.p1[0]);
+              const dy = Math.abs(a.p2[1] - a.p1[1]);
+              return dy > dx && dy >= fluidHUm * 0.85;
+            });
+            const showW = !hasMacroW && fluidRightPx - fluidLeftPx >= 40;
+            const showH = !hasMacroH && fluidBottomPx - fluidTopPx >= 40;
+            if (showW || showH) {
+              const col = '#64748b';
+              const aLen = 5 * vbPerPx;
+              const aW = 2.0 * vbPerPx;
+              const fSize = 10 * vbPerPx;
+              const pH = 18 * vbPerPx;
+              const pRx = 4 * vbPerPx;
+              const pPadX = 6 * vbPerPx;
 
-          // Sort enabled annotations largest-first so macro/medium dims claim prime white-space slots first
-          const indexedAnns = previewData.annotations
-            .map((ann, idx) => {
-              const spanUm =
-                ann.kind === 'angle'
-                  ? (ann.radius ?? 25) * 2
-                  : Math.hypot(ann.p2[0] - ann.p1[0], ann.p2[1] - ann.p1[1]);
-              return { ann, idx, spanUm };
-            })
-            .filter(({ ann, idx }) => isAnnEnabled(ann, idx));
-          indexedAnns.sort((a, b) => b.spanUm - a.spanUm);
-
-          const annGroup = (
-          <g className="cad-annotations" style={{ pointerEvents: 'none' }}>
-            {indexedAnns.map(({ ann, idx }) => {
-              if (ann.kind === 'linear' || ann.kind === 'dim') {
-                const [x1, y1] = ann.p1;
-                const [x2, y2] = ann.p2;
-                const dx = x2 - x1;
-                const dy = y2 - y1;
-                const len = Math.hypot(dx, dy) || 1;
-                const isVertical = Math.abs(dy) >= Math.abs(dx);
-                const nx = -dy / len;
-                const ny = dx / len;
-                const [sx1, sy1] = mapPt(x1, y1);
-                const [sx2, sy2] = mapPt(x2, y2);
-
-                let ax1: number;
-                let ay1: number;
-                let ax2: number;
-                let ay2: number;
-                const rawOff = ann.offset ?? 0;
-                const isMacro = len > 0.25 * Math.max(fluidWUm, fluidHUm);
-                if (Math.abs(rawOff) < 1e-3 && isMacro) {
-                  const extGap = Math.min(36, Math.max(20 * vbPerPx, 16));
-                  if (isVertical) {
-                    const outX = fluidRightPx + extGap;
-                    ax1 = outX;
-                    ay1 = sy1;
-                    ax2 = outX;
-                    ay2 = sy2;
-                  } else {
-                    const outY = Math.max(28, fluidTopPx - extGap);
-                    ax1 = sx1;
-                    ay1 = outY;
-                    ax2 = sx2;
-                    ay2 = outY;
-                  }
-                } else {
-                  const maxMicroOff = Math.max(45, len * 1.6);
-                  const effOff = !isMacro && Math.abs(rawOff) > maxMicroOff ? Math.sign(rawOff) * maxMicroOff : rawOff;
-                  [ax1, ay1] = mapPt(x1 + nx * effOff, y1 + ny * effOff);
-                  [ax2, ay2] = mapPt(x2 + nx * effOff, y2 + ny * effOff);
+              const wLbl = `总长 ${fluidWUm} μm`;
+              const wPillW = estimateWidthVb(wLbl, 10) + pPadX * 2;
+              let topBlockingY = fluidTopPx;
+              for (const pl of placedLabels) {
+                if (pl.lx >= fluidLeftPx - 20 && pl.lx <= fluidRightPx + 20 && pl.ly <= fluidTopPx + 14) {
+                  topBlockingY = Math.min(topBlockingY, pl.ly - pl.pillH / 2 - 4);
                 }
-
-                // Pure zoom-driven progressive LOD: hidden in overview, pops in automatically as zoom increases
-                const screenSpanPx = Math.hypot(ax2 - ax1, ay2 - ay1) / vbPerPx;
-                if (screenSpanPx < 14) return null;
-
-                const sdx = ax2 - ax1;
-                const sdy = ay2 - ay1;
-                const slen = Math.hypot(sdx, sdy) || 1;
-                const ux = sdx / slen;
-                const uy = sdy / slen;
-                const px = -uy;
-                const py = ux;
-                const mx = (ax1 + ax2) / 2;
-                const my = (ay1 + ay2) / 2;
-
-                const distTxt = Math.abs(len - Math.round(len)) < 0.05 ? `${Math.round(len)}` : len.toFixed(1);
-                const rawLbl = cleanDecimals((ann.label || '').trim());
-                const hasUnit = /(?:μm|um|mm|deg|°)/i.test(rawLbl);
-                const displayLbl = rawLbl ? (hasUnit ? rawLbl : `${rawLbl} ${distTxt} μm`) : `${distTxt} μm`;
-                const hasExt = Math.hypot(ax1 - sx1, ay1 - sy1) > 0.5 * vbPerPx || Math.hypot(ax2 - sx2, ay2 - sy2) > 0.5 * vbPerPx;
-
-                const shortSpan = slen < annArrowLen * 3.0;
-                const dir = shortSpan ? -1 : 1;
-                const arr1 = `M ${ax1} ${ay1} L ${ax1 + dir * ux * annArrowLen + px * annArrowW} ${ay1 + dir * uy * annArrowLen + py * annArrowW} L ${ax1 + dir * ux * annArrowLen - px * annArrowW} ${ay1 + dir * uy * annArrowLen - py * annArrowW} Z`;
-                const arr2 = `M ${ax2} ${ay2} L ${ax2 - dir * ux * annArrowLen + px * annArrowW} ${ay2 - dir * uy * annArrowLen + py * annArrowW} L ${ax2 - dir * ux * annArrowLen - px * annArrowW} ${ay2 - dir * uy * annArrowLen - py * annArrowW} Z`;
-                const tailLen = annArrowLen * 1.5;
-
-                // Pull pills into open white space above/below channels so they NEVER obscure fluid structures
-                const pillW = estimateWidthVb(displayLbl, 9.5) + pillPadX * 2;
-                const rowStep = pillH + 5 * vbPerPx;
-                const minY = Math.min(ay1, ay2);
-                const maxY = Math.max(ay1, ay2);
-                const shiftX = pillW * 0.6;
-                const cands: Array<[number, number]> = [];
-                if (isVertical) {
-                  // Prefer above/below white corridors first, then left/right flanks
-                  for (const dyOff of [14 * vbPerPx, 34 * vbPerPx, 56 * vbPerPx, 80 * vbPerPx]) {
-                    cands.push([mx, minY - dyOff]);
-                    cands.push([mx, maxY + dyOff]);
-                    cands.push([mx - shiftX, minY - dyOff]);
-                    cands.push([mx + shiftX, minY - dyOff]);
-                    cands.push([mx - shiftX, maxY + dyOff]);
-                    cands.push([mx + shiftX, maxY + dyOff]);
-                  }
-                  cands.push([mx + pillW / 2 + 8 * vbPerPx, my]);
-                  cands.push([mx - pillW / 2 - 8 * vbPerPx, my]);
-                } else {
-                  for (let r = 0; r < 4; r++) {
-                    const dyOff = pillH / 2 + 6 * vbPerPx + r * rowStep;
-                    cands.push([mx, my - dyOff]);
-                    cands.push([mx, my + dyOff]);
-                    cands.push([mx - shiftX, my - dyOff]);
-                    cands.push([mx + shiftX, my - dyOff]);
-                    cands.push([mx - shiftX, my + dyOff]);
-                    cands.push([mx + shiftX, my + dyOff]);
-                  }
-                }
-                const [pillCx, pillCy] = pickBestWhiteSpacePos(mx, my, pillW, pillH, cands);
-                // Connect a crisp thin leader line from dimension midpoint to nearest pill edge when pulled away
-                const clampedX = Math.max(pillCx - pillW / 2, Math.min(pillCx + pillW / 2, mx));
-                const clampedY = Math.max(pillCy - pillH / 2, Math.min(pillCy + pillH / 2, my));
-                const needLeader = Math.hypot(clampedX - mx, clampedY - my) > 4 * vbPerPx;
-
-                return (
-                  <g key={`ann-lin-${idx}`}>
-                    {hasExt && (
-                      <>
-                        <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={strokeCol} strokeWidth={0.75} strokeDasharray="2.5 2.5" opacity={0.65} vectorEffect="non-scaling-stroke" />
-                        <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={0.75} strokeDasharray="2.5 2.5" opacity={0.65} vectorEffect="non-scaling-stroke" />
-                      </>
-                    )}
-                    <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={1.05} vectorEffect="non-scaling-stroke" />
-                    {shortSpan && (
-                      <>
-                        <line x1={ax1} y1={ay1} x2={ax1 - ux * tailLen} y2={ay1 - uy * tailLen} stroke={strokeCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
-                        <line x1={ax2} y1={ay2} x2={ax2 + ux * tailLen} y2={ay2 + uy * tailLen} stroke={strokeCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
-                      </>
-                    )}
-                    <path d={arr1} fill={strokeCol} />
-                    <path d={arr2} fill={strokeCol} />
-                    {needLeader && (
-                      <line x1={mx} y1={my} x2={clampedX} y2={clampedY} stroke={strokeCol} strokeWidth={0.75} strokeOpacity={0.55} vectorEffect="non-scaling-stroke" />
-                    )}
-                    <rect
-                      x={pillCx - pillW / 2}
-                      y={pillCy - pillH / 2}
-                      width={pillW}
-                      height={pillH}
-                      rx={pillRx}
-                      fill="var(--surface)"
-                      fillOpacity={0.95}
-                      stroke={strokeCol}
-                      strokeOpacity={0.55}
-                      strokeWidth={0.85}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    <text
-                      x={pillCx}
-                      y={pillCy}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fontSize={annFont}
-                      fontWeight={600}
-                      fill={strokeCol}
-                    >
-                      {displayLbl}
-                    </text>
-                  </g>
-                );
               }
-              if (ann.kind === 'angle' && ann.vertex) {
-                const [vx, vy] = ann.vertex;
-                const [svx, svy] = mapPt(vx, vy);
-                const [sp1x, sp1y] = mapPt(ann.p1[0], ann.p1[1]);
-                const [sp2x, sp2y] = mapPt(ann.p2[0], ann.p2[1]);
-                const rawR = (ann.radius ?? 25) * scale;
-                if (rawR / vbPerPx < 10) return null;
-                const rPx = Math.max(10 * vbPerPx, rawR);
-                const a1 = Math.atan2(sp1y - svy, sp1x - svx);
-                const a2 = Math.atan2(sp2y - svy, sp2x - svx);
-                let delta = a2 - a1;
-                while (delta > Math.PI) delta -= Math.PI * 2;
-                while (delta < -Math.PI) delta += Math.PI * 2;
-                const mid = a1 + delta / 2;
-                const arcX1 = svx + Math.cos(a1) * rPx;
-                const arcY1 = svy + Math.sin(a1) * rPx;
-                const arcX2 = svx + Math.cos(a1 + delta) * rPx;
-                const arcY2 = svy + Math.sin(a1 + delta) * rPx;
-                const arcMidX = svx + Math.cos(mid) * rPx;
-                const arcMidY = svy + Math.sin(mid) * rPx;
-                const sweep = delta >= 0 ? 1 : 0;
-                const cleanAngLbl = ann.label ? cleanDecimals(ann.label) : '';
-                const angPillW = cleanAngLbl ? estimateWidthVb(cleanAngLbl, 9.5) + pillPadX * 2 : 0;
-                const angCands: Array<[number, number]> = [];
-                for (const dyOff of [18 * vbPerPx, 38 * vbPerPx, 60 * vbPerPx, 84 * vbPerPx]) {
-                  angCands.push([arcMidX, arcMidY + dyOff]);
-                  angCands.push([arcMidX, arcMidY - dyOff]);
-                  angCands.push([arcMidX + angPillW * 0.55, arcMidY + dyOff]);
-                  angCands.push([arcMidX - angPillW * 0.55, arcMidY + dyOff]);
-                  angCands.push([arcMidX + angPillW * 0.55, arcMidY - dyOff]);
-                  angCands.push([arcMidX - angPillW * 0.55, arcMidY - dyOff]);
+              const topY = Math.max(20, topBlockingY - Math.max(14, pH * 0.75));
+              const wMidX = (fluidLeftPx + fluidRightPx) / 2;
+
+              const hLbl = `总宽 ${fluidHUm} μm`;
+              const hPillW = estimateWidthVb(hLbl, 10) + pPadX * 2;
+              let maxRightEdge = fluidRightPx + 14;
+              for (const pl of placedLabels) {
+                if (pl.lx > centerX && pl.ly >= fluidTopPx - 12 && pl.ly <= fluidBottomPx + 12) {
+                  maxRightEdge = Math.max(maxRightEdge, pl.lx + pl.pillW / 2 + 10);
                 }
-                const [angCx, angCy] = cleanAngLbl
-                  ? pickBestWhiteSpacePos(arcMidX, arcMidY, angPillW, pillH, angCands)
-                  : [arcMidX, arcMidY];
-                const angEdgeX = Math.max(angCx - angPillW / 2, Math.min(angCx + angPillW / 2, arcMidX));
-                const angEdgeY = Math.max(angCy - pillH / 2, Math.min(angCy + pillH / 2, arcMidY));
-                const needAngLeader = cleanAngLbl && Math.hypot(angEdgeX - arcMidX, angEdgeY - arcMidY) > 4 * vbPerPx;
+              }
+              const rightLineX = maxRightEdge <= 556 ? maxRightEdge : Math.min(584, fluidRightPx + 14);
+              const hPillY = maxRightEdge <= 556 ? (fluidTopPx + fluidBottomPx) / 2 : fluidTopPx + (fluidBottomPx - fluidTopPx) * 0.2;
+              const hPillCx = Math.max(fluidRightPx + 8 * vbPerPx, Math.min(592 - hPillW / 2, rightLineX));
+
+              if (showW) {
+                placedBoxes.push({
+                  x1: wMidX - wPillW / 2,
+                  y1: topY - pH / 2,
+                  x2: wMidX + wPillW / 2,
+                  y2: topY + pH / 2,
+                });
+              }
+              if (showH) {
+                placedBoxes.push({
+                  x1: hPillCx - hPillW / 2,
+                  y1: hPillY - pH / 2,
+                  x2: hPillCx + hPillW / 2,
+                  y2: hPillY + pH / 2,
+                });
+              }
+
+              autoMacroEl = (
+                <g className="auto-macro-dims" style={{ pointerEvents: 'none' }}>
+                  {showW && (
+                    <g>
+                      <line x1={fluidLeftPx} y1={fluidTopPx} x2={fluidLeftPx} y2={topY} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
+                      <line x1={fluidRightPx} y1={fluidTopPx} x2={fluidRightPx} y2={topY} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
+                      <line x1={fluidLeftPx} y1={topY} x2={fluidRightPx} y2={topY} stroke={col} strokeWidth={0.95} opacity={0.85} vectorEffect="non-scaling-stroke" />
+                      <path d={`M ${fluidLeftPx} ${topY} L ${fluidLeftPx + aLen} ${topY - aW} L ${fluidLeftPx + aLen} ${topY + aW} Z`} fill={col} opacity={0.85} />
+                      <path d={`M ${fluidRightPx} ${topY} L ${fluidRightPx - aLen} ${topY - aW} L ${fluidRightPx - aLen} ${topY + aW} Z`} fill={col} opacity={0.85} />
+                      <rect x={wMidX - wPillW / 2} y={topY - pH / 2} width={wPillW} height={pH} rx={pRx} fill="var(--surface)" fillOpacity={0.94} stroke={col} strokeOpacity={0.45} strokeWidth={0.85} vectorEffect="non-scaling-stroke" />
+                      <text x={wMidX} y={topY} textAnchor="middle" dominantBaseline="central" fontSize={fSize} fontWeight={600} fill={col}>
+                        {wLbl}
+                      </text>
+                    </g>
+                  )}
+                  {showH && (
+                    <g>
+                      <line x1={fluidRightPx} y1={fluidTopPx} x2={rightLineX} y2={fluidTopPx} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
+                      <line x1={fluidRightPx} y1={fluidBottomPx} x2={rightLineX} y2={fluidBottomPx} stroke={col} strokeWidth={0.7} strokeDasharray="2.5 2.5" opacity={0.55} vectorEffect="non-scaling-stroke" />
+                      <line x1={rightLineX} y1={fluidTopPx} x2={rightLineX} y2={fluidBottomPx} stroke={col} strokeWidth={0.95} opacity={0.85} vectorEffect="non-scaling-stroke" />
+                      <path d={`M ${rightLineX} ${fluidTopPx} L ${rightLineX - aW} ${fluidTopPx + aLen} L ${rightLineX + aW} ${fluidTopPx + aLen} Z`} fill={col} opacity={0.85} />
+                      <path d={`M ${rightLineX} ${fluidBottomPx} L ${rightLineX - aW} ${fluidBottomPx - aLen} L ${rightLineX + aW} ${fluidBottomPx - aLen} Z`} fill={col} opacity={0.85} />
+                      <rect x={hPillCx - hPillW / 2} y={hPillY - pH / 2} width={hPillW} height={pH} rx={pRx} fill="var(--surface)" fillOpacity={0.94} stroke={col} strokeOpacity={0.45} strokeWidth={0.85} vectorEffect="non-scaling-stroke" />
+                      <text x={hPillCx} y={hPillY} textAnchor="middle" dominantBaseline="central" fontSize={fSize} fontWeight={600} fill={col}>
+                        {hLbl}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            }
+          }
+
+          // Pre-compute enabled CAD linear annotation midpoints so port-lead-dims can pick the opposite side cleanly
+          const enabledCadLinLines: Array<{ mx: number; my: number; span: number; isVertical: boolean }> = [];
+          for (let i = 0; i < anns.length; i++) {
+            const a = anns[i];
+            if (!isAnnEnabled(a, i) || (a.kind !== 'linear' && a.kind !== 'dim')) continue;
+            const [x1, y1] = a.p1;
+            const [x2, y2] = a.p2;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy) || 1;
+            const isV = Math.abs(dy) >= Math.abs(dx);
+            const rawOff = a.offset ?? 0;
+            const isM = len > 0.25 * Math.max(fluidWUm, fluidHUm);
+            let ax1: number, ay1: number, ax2: number, ay2: number;
+            if (Math.abs(rawOff) < 1e-3 && isM) {
+              const extGap = Math.min(36, Math.max(20 * vbPerPx, 16));
+              const [sx1, sy1] = mapPt(x1, y1);
+              const [sx2, sy2] = mapPt(x2, y2);
+              if (isV) {
+                ax1 = fluidRightPx + extGap; ay1 = sy1; ax2 = ax1; ay2 = sy2;
+              } else {
+                ax1 = sx1; ay1 = Math.max(28, fluidTopPx - extGap); ax2 = sx2; ay2 = ay1;
+              }
+            } else {
+              const maxMicroOff = Math.max(45, len * 1.6);
+              const effOff = !isM && Math.abs(rawOff) > maxMicroOff ? Math.sign(rawOff) * maxMicroOff : rawOff;
+              const anx = -dy / len;
+              const any = dx / len;
+              [ax1, ay1] = mapPt(x1 + anx * effOff, y1 + any * effOff);
+              [ax2, ay2] = mapPt(x2 + anx * effOff, y2 + any * effOff);
+            }
+            const sp = Math.hypot(ax2 - ax1, ay2 - ay1);
+            if (sp / vbPerPx >= 14) {
+              enabledCadLinLines.push({ mx: (ax1 + ax2) / 2, my: (ay1 + ay2) / 2, span: sp, isVertical: isV });
+            }
+          }
+
+          // 2) Port lead dims (deduplicated for shared straight channels, avoiding CAD annotation side, registered in placedBoxes)
+          let portLeadEl: React.ReactNode = null;
+          if (ports.length <= 12) {
+            const leadFont = 10 * vbPerPx;
+            const leadDotR = 2.0 * vbPerPx;
+            const leadHalo = 2.6 * vbPerPx;
+            const leadH = 14 * vbPerPx;
+            const seenLeads: Array<{ midX: number; midY: number; segPx: number; isVertical: boolean }> = [];
+            const leadNodes: React.ReactNode[] = [];
+
+            ports.forEach((port, idx) => {
+              if (!port.lead_segment_um || !port.lead_width_um || !port.lead_length_um) return;
+              const [[x1, y1], [x2, y2]] = port.lead_segment_um;
+              const [sx1, sy1] = mapPt(x1, y1);
+              const [sx2, sy2] = mapPt(x2, y2);
+              const segPx = Math.hypot(sx2 - sx1, sy2 - sy1);
+              const screenSegPx = segPx / vbPerPx;
+              if (screenSegPx < 22) return;
+              const dx = sx2 - sx1;
+              const dy = sy2 - sy1;
+              const isVertical = Math.abs(dx) < Math.abs(dy) * 0.5;
+              const segMidX = (sx1 + sx2) / 2;
+              const segMidY = (sy1 + sy2) / 2;
+              const halfWPx = (port.lead_width_um / 2) * scale;
+
+              // Deduplicate collinear/shared straight channel leads (e.g. inlet & outlet sharing one straight channel)
+              // while keeping distinct parallel multi-inlet channels separate via perpendicular distance check.
+              const isDup = seenLeads.some((prev) => {
+                if (prev.isVertical !== isVertical) return false;
+                const perpDist = isVertical ? Math.abs(segMidX - prev.midX) : Math.abs(segMidY - prev.midY);
+                const alongDist = isVertical ? Math.abs(segMidY - prev.midY) : Math.abs(segMidX - prev.midX);
                 return (
-                  <g key={`ann-ang-${idx}`}>
-                    <line x1={svx} y1={svy} x2={sp1x} y2={sp1y} stroke={strokeCol} strokeWidth={0.85} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-                    <line x1={svx} y1={svy} x2={sp2x} y2={sp2y} stroke={strokeCol} strokeWidth={0.85} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-                    <path
-                      d={`M ${arcX1} ${arcY1} A ${rPx} ${rPx} 0 0 ${sweep} ${arcX2} ${arcY2}`}
-                      fill="none"
-                      stroke={strokeCol}
-                      strokeWidth={1.05}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                    {needAngLeader && (
-                      <line x1={arcMidX} y1={arcMidY} x2={angEdgeX} y2={angEdgeY} stroke={strokeCol} strokeWidth={0.75} strokeOpacity={0.55} vectorEffect="non-scaling-stroke" />
-                    )}
-                    {cleanAngLbl && (
-                      <>
+                  perpDist < Math.max(halfWPx * 1.5, 4 * vbPerPx) &&
+                  alongDist < Math.max(segPx, prev.segPx) * 0.25 &&
+                  Math.abs(segPx - prev.segPx) < Math.max(segPx, prev.segPx) * 0.25
+                );
+              });
+              if (isDup) return;
+              seenLeads.push({ midX: segMidX, midY: segMidY, segPx, isVertical });
+
+              const n1x = -dy / segPx;
+              const n1y = dx / segPx;
+              const offPx = Math.max(12 * vbPerPx, halfWPx + 8 * vbPerPx);
+              const leadLabel = `W${Math.round(port.lead_width_um)} × L${Math.round(port.lead_length_um)}`;
+              const leadW = estimateWidthVb(leadLabel, 10) + 6 * vbPerPx;
+
+              const scoreSide = (nx: number, ny: number) => {
+                const mx = segMidX + nx * offPx;
+                const my = segMidY + ny * offPx;
+                const tx = isVertical ? mx + (nx >= 0 ? 6 * vbPerPx + leadW / 2 : -6 * vbPerPx - leadW / 2) : mx;
+                const ty = isVertical ? my : ny <= 0 ? my - 7 * vbPerPx : my + 9 * vbPerPx;
+                let s = ny > 0.1 ? 2 : 0; // slight preference for above horizontal channels when uncontested
+                if (mx < 36 || mx > 564 || my < 18 || my > 300) s += 50;
+                if (overlapsAny(tx, ty, leadW, leadH)) s += 80;
+                // Avoid placing on the same side as an existing CAD linear annotation along this segment
+                for (const cl of enabledCadLinLines) {
+                  if (cl.isVertical !== isVertical) continue;
+                  const sameSide = (cl.mx - segMidX) * nx + (cl.my - segMidY) * ny >= -2 * vbPerPx;
+                  const alongDist = isVertical ? Math.abs(cl.my - segMidY) : Math.abs(cl.mx - segMidX);
+                  const crossDist = isVertical ? Math.abs(cl.mx - mx) : Math.abs(cl.my - my);
+                  if (sameSide && alongDist < Math.max(segPx, cl.span) * 0.45 && crossDist < 36 * vbPerPx) {
+                    s += 45;
+                  }
+                }
+                return s;
+              };
+              const useNeg = scoreSide(-n1x, -n1y) < scoreSide(n1x, n1y);
+              const nx = useNeg ? -n1x : n1x;
+              const ny = useNeg ? -n1y : n1y;
+              const ax1 = sx1 + nx * offPx;
+              const ay1 = sy1 + ny * offPx;
+              const ax2 = sx2 + nx * offPx;
+              const ay2 = sy2 + ny * offPx;
+              const mx = (ax1 + ax2) / 2;
+              const my = (ay1 + ay2) / 2;
+              const dimCol = isOutletPort(port.name) ? '#c2410c' : '#2563eb';
+              const txtX = isVertical ? mx + (nx >= 0 ? 6 * vbPerPx : -6 * vbPerPx) : mx;
+              const txtY = isVertical ? my : ny <= 0 ? my - 6 * vbPerPx : my + 12 * vbPerPx;
+              const txtAnchor = isVertical ? (nx >= 0 ? 'start' : 'end') : 'middle';
+              const boxCx = isVertical ? (nx >= 0 ? txtX + leadW / 2 : txtX - leadW / 2) : txtX;
+              const boxCy = isVertical ? txtY : ny <= 0 ? txtY - leadH * 0.35 : txtY - leadH * 0.25;
+
+              // Register both the text box and the dimension line band so cad-annotations never overlap them
+              placedBoxes.push({
+                x1: boxCx - leadW / 2,
+                y1: boxCy - leadH / 2,
+                x2: boxCx + leadW / 2,
+                y2: boxCy + leadH / 2,
+              });
+              placedBoxes.push({
+                x1: Math.min(ax1, ax2) - 2 * vbPerPx,
+                y1: Math.min(ay1, ay2) - 2 * vbPerPx,
+                x2: Math.max(ax1, ax2) + 2 * vbPerPx,
+                y2: Math.max(ay1, ay2) + 2 * vbPerPx,
+              });
+
+              leadNodes.push(
+                <g key={`lead-dim-${port.name}-${idx}`}>
+                  <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                  <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                  <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={dimCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
+                  <circle cx={ax1} cy={ay1} r={leadDotR} fill={dimCol} />
+                  <circle cx={ax2} cy={ay2} r={leadDotR} fill={dimCol} />
+                  <text
+                    x={txtX}
+                    y={txtY}
+                    textAnchor={txtAnchor}
+                    dominantBaseline={isVertical ? 'central' : undefined}
+                    fontSize={leadFont}
+                    fontWeight={600}
+                    fill={dimCol}
+                    stroke="var(--surface)"
+                    strokeWidth={leadHalo}
+                    paintOrder="stroke"
+                  >
+                    {leadLabel}
+                  </text>
+                </g>
+              );
+            });
+            if (leadNodes.length > 0) {
+              portLeadEl = (
+                <g className="port-lead-dims" style={{ pointerEvents: 'none' }}>
+                  {leadNodes}
+                </g>
+              );
+            }
+          }
+
+          // 3) CAD annotations (seeded with placedLabels + auto-macro + port-lead boxes so ZERO cross-layer overlap)
+          let cadAnnEl: React.ReactNode = null;
+          if (anns.length > 0) {
+            const strokeCol = '#d97706';
+            const annFont = 9.5 * vbPerPx;
+            const annArrowLen = 4.8 * vbPerPx;
+            const annArrowW = 1.9 * vbPerPx;
+            const pillH = 16.5 * vbPerPx;
+            const pillRx = 3.5 * vbPerPx;
+            const pillPadX = 5 * vbPerPx;
+            const cleanDecimals = (txt: string) =>
+              txt.replace(/(\d+\.\d{2,})/g, (m) => {
+                const n = Number(m);
+                return Number.isFinite(n) ? n.toFixed(1).replace(/\.0$/, '') : m;
+              });
+
+            // Exact point-in-fluid check (exterior MINUS holes, with per-ring AABB fast-reject)
+            // Crucial for looped 64-channel trees where white corridors between branches are polygon holes!
+            const ringBox = (ring: [number, number][]) => {
+              let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+              for (const [ex, ey] of ring) {
+                if (ex < x1) x1 = ex;
+                if (ex > x2) x2 = ex;
+                if (ey < y1) y1 = ey;
+                if (ey > y2) y2 = ey;
+              }
+              return { pts: ring, x1, y1, x2, y2 };
+            };
+            const ptInRing = (px: number, py: number, ring: { pts: [number, number][]; x1: number; y1: number; x2: number; y2: number }) => {
+              if (px < ring.x1 || px > ring.x2 || py < ring.y1 || py > ring.y2) return false;
+              let inside = false;
+              const pts = ring.pts;
+              for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+                const [xi, yi] = pts[i];
+                const [xj, yj] = pts[j];
+                if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi) {
+                  inside = !inside;
+                }
+              }
+              return inside;
+            };
+            const fluidPolys = visibleMappedShapes
+              .filter((s) => s.kind !== 'alignment' && s.exterior.length >= 3)
+              .map((s) => ({
+                ext: ringBox(s.exterior),
+                holes: s.holes.filter((hr) => hr.length >= 3).map(ringBox),
+              }));
+            const isInFluid = (px: number, py: number) => {
+              for (const poly of fluidPolys) {
+                if (px < poly.ext.x1 || px > poly.ext.x2 || py < poly.ext.y1 || py > poly.ext.y2) continue;
+                let inHole = false;
+                for (const hole of poly.holes) {
+                  if (ptInRing(px, py, hole)) {
+                    inHole = true;
+                    break;
+                  }
+                }
+                if (inHole) continue;
+                if (ptInRing(px, py, poly.ext)) return true;
+              }
+              return false;
+            };
+            const fluidOverlapScore = (cx: number, cy: number, pw: number, ph: number) => {
+              const hw = pw * 0.42;
+              const hh = ph * 0.42;
+              let hits = 0;
+              if (isInFluid(cx, cy)) hits += 2;
+              if (isInFluid(cx - hw, cy - hh)) hits += 1;
+              if (isInFluid(cx + hw, cy - hh)) hits += 1;
+              if (isInFluid(cx - hw, cy + hh)) hits += 1;
+              if (isInFluid(cx + hw, cy + hh)) hits += 1;
+              return hits;
+            };
+            const pickBestWhiteSpacePos = (
+              anchorX: number,
+              anchorY: number,
+              pw: number,
+              ph: number,
+              cands: Array<[number, number]>
+            ): [number, number] => {
+              let best: [number, number] | null = null;
+              let bestScore = Infinity;
+              for (const [cx, cy] of cands) {
+                if (overlapsAny(cx, cy, pw, ph)) continue;
+                const fHits = fluidOverlapScore(cx, cy, pw, ph);
+                const distPx = Math.hypot(cx - anchorX, cy - anchorY) / vbPerPx;
+                const score = fHits * 120 + distPx * 0.6;
+                if (score < bestScore) {
+                  bestScore = score;
+                  best = [cx, cy];
+                  if (fHits === 0 && distPx < 28) break;
+                }
+              }
+              const chosen = best ?? cands[0];
+              placedBoxes.push({
+                x1: chosen[0] - pw / 2,
+                y1: chosen[1] - ph / 2,
+                x2: chosen[0] + pw / 2,
+                y2: chosen[1] + ph / 2,
+              });
+              return chosen;
+            };
+
+            const indexedAnns = anns
+              .map((ann, idx) => {
+                const spanUm =
+                  ann.kind === 'angle'
+                    ? (ann.radius ?? 25) * 2
+                    : Math.hypot(ann.p2[0] - ann.p1[0], ann.p2[1] - ann.p1[1]);
+                return { ann, idx, spanUm };
+              })
+              .filter(({ ann, idx }) => isAnnEnabled(ann, idx));
+            indexedAnns.sort((a, b) => b.spanUm - a.spanUm);
+
+            cadAnnEl = (
+              <g className="cad-annotations" style={{ pointerEvents: 'none' }}>
+                {indexedAnns.map(({ ann, idx }) => {
+                  if (ann.kind === 'linear' || ann.kind === 'dim') {
+                    const [x1, y1] = ann.p1;
+                    const [x2, y2] = ann.p2;
+                    const dx = x2 - x1;
+                    const dy = y2 - y1;
+                    const len = Math.hypot(dx, dy) || 1;
+                    const isVertical = Math.abs(dy) >= Math.abs(dx);
+                    const nx = -dy / len;
+                    const ny = dx / len;
+                    const [sx1, sy1] = mapPt(x1, y1);
+                    const [sx2, sy2] = mapPt(x2, y2);
+
+                    let ax1: number;
+                    let ay1: number;
+                    let ax2: number;
+                    let ay2: number;
+                    const rawOff = ann.offset ?? 0;
+                    const isMacro = len > 0.25 * Math.max(fluidWUm, fluidHUm);
+                    if (Math.abs(rawOff) < 1e-3 && isMacro) {
+                      const extGap = Math.min(36, Math.max(20 * vbPerPx, 16));
+                      if (isVertical) {
+                        const outX = fluidRightPx + extGap;
+                        ax1 = outX;
+                        ay1 = sy1;
+                        ax2 = outX;
+                        ay2 = sy2;
+                      } else {
+                        const outY = Math.max(28, fluidTopPx - extGap);
+                        ax1 = sx1;
+                        ay1 = outY;
+                        ax2 = sx2;
+                        ay2 = outY;
+                      }
+                    } else {
+                      const maxMicroOff = Math.max(45, len * 1.6);
+                      const effOff = !isMacro && Math.abs(rawOff) > maxMicroOff ? Math.sign(rawOff) * maxMicroOff : rawOff;
+                      [ax1, ay1] = mapPt(x1 + nx * effOff, y1 + ny * effOff);
+                      [ax2, ay2] = mapPt(x2 + nx * effOff, y2 + ny * effOff);
+                    }
+
+                    const screenSpanPx = Math.hypot(ax2 - ax1, ay2 - ay1) / vbPerPx;
+                    if (screenSpanPx < 14) return null;
+
+                    const sdx = ax2 - ax1;
+                    const sdy = ay2 - ay1;
+                    const slen = Math.hypot(sdx, sdy) || 1;
+                    const ux = sdx / slen;
+                    const uy = sdy / slen;
+                    const px = -uy;
+                    const py = ux;
+                    const mx = (ax1 + ax2) / 2;
+                    const my = (ay1 + ay2) / 2;
+
+                    const distTxt = Math.abs(len - Math.round(len)) < 0.05 ? `${Math.round(len)}` : len.toFixed(1);
+                    const rawLbl = cleanDecimals((ann.label || '').trim());
+                    const hasUnit = /(?:μm|um|mm|deg|°)/i.test(rawLbl);
+                    const displayLbl = rawLbl ? (hasUnit ? rawLbl : `${rawLbl} ${distTxt} μm`) : `${distTxt} μm`;
+                    const hasExt = Math.hypot(ax1 - sx1, ay1 - sy1) > 0.5 * vbPerPx || Math.hypot(ax2 - sx2, ay2 - sy2) > 0.5 * vbPerPx;
+
+                    const shortSpan = slen < annArrowLen * 3.0;
+                    const dir = shortSpan ? -1 : 1;
+                    const arr1 = `M ${ax1} ${ay1} L ${ax1 + dir * ux * annArrowLen + px * annArrowW} ${ay1 + dir * uy * annArrowLen + py * annArrowW} L ${ax1 + dir * ux * annArrowLen - px * annArrowW} ${ay1 + dir * uy * annArrowLen - py * annArrowW} Z`;
+                    const arr2 = `M ${ax2} ${ay2} L ${ax2 - dir * ux * annArrowLen + px * annArrowW} ${ay2 - dir * uy * annArrowLen + py * annArrowW} L ${ax2 - dir * ux * annArrowLen - px * annArrowW} ${ay2 - dir * uy * annArrowLen - py * annArrowW} Z`;
+                    const tailLen = annArrowLen * 1.5;
+
+                    const pillW = estimateWidthVb(displayLbl, 9.5) + pillPadX * 2;
+                    const rowStep = pillH + 5 * vbPerPx;
+                    const minY = Math.min(ay1, ay2);
+                    const maxY = Math.max(ay1, ay2);
+                    const shiftX = pillW * 0.6;
+                    const cands: Array<[number, number]> = [];
+                    if (isVertical) {
+                      for (const dyOff of [14 * vbPerPx, 34 * vbPerPx, 56 * vbPerPx, 80 * vbPerPx]) {
+                        cands.push([mx, minY - dyOff]);
+                        cands.push([mx, maxY + dyOff]);
+                        cands.push([mx - shiftX, minY - dyOff]);
+                        cands.push([mx + shiftX, minY - dyOff]);
+                        cands.push([mx - shiftX, maxY + dyOff]);
+                        cands.push([mx + shiftX, maxY + dyOff]);
+                      }
+                      cands.push([mx + pillW / 2 + 8 * vbPerPx, my]);
+                      cands.push([mx - pillW / 2 - 8 * vbPerPx, my]);
+                    } else {
+                      for (let r = 0; r < 4; r++) {
+                        const dyOff = pillH / 2 + 6 * vbPerPx + r * rowStep;
+                        cands.push([mx, my - dyOff]);
+                        cands.push([mx, my + dyOff]);
+                        cands.push([mx - shiftX, my - dyOff]);
+                        cands.push([mx + shiftX, my - dyOff]);
+                        cands.push([mx - shiftX, my + dyOff]);
+                        cands.push([mx + shiftX, my + dyOff]);
+                      }
+                    }
+                    const [pillCx, pillCy] = pickBestWhiteSpacePos(mx, my, pillW, pillH, cands);
+                    const clampedX = Math.max(pillCx - pillW / 2, Math.min(pillCx + pillW / 2, mx));
+                    const clampedY = Math.max(pillCy - pillH / 2, Math.min(pillCy + pillH / 2, my));
+                    const needLeader = Math.hypot(clampedX - mx, clampedY - my) > 4 * vbPerPx;
+
+                    return (
+                      <g key={`ann-lin-${idx}`}>
+                        {hasExt && (
+                          <>
+                            <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={strokeCol} strokeWidth={0.75} strokeDasharray="2.5 2.5" opacity={0.65} vectorEffect="non-scaling-stroke" />
+                            <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={0.75} strokeDasharray="2.5 2.5" opacity={0.65} vectorEffect="non-scaling-stroke" />
+                          </>
+                        )}
+                        <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={strokeCol} strokeWidth={1.05} vectorEffect="non-scaling-stroke" />
+                        {shortSpan && (
+                          <>
+                            <line x1={ax1} y1={ay1} x2={ax1 - ux * tailLen} y2={ay1 - uy * tailLen} stroke={strokeCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
+                            <line x1={ax2} y1={ay2} x2={ax2 + ux * tailLen} y2={ay2 + uy * tailLen} stroke={strokeCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
+                          </>
+                        )}
+                        <path d={arr1} fill={strokeCol} />
+                        <path d={arr2} fill={strokeCol} />
+                        {needLeader && (
+                          <line x1={mx} y1={my} x2={clampedX} y2={clampedY} stroke={strokeCol} strokeWidth={0.75} strokeOpacity={0.55} vectorEffect="non-scaling-stroke" />
+                        )}
                         <rect
-                          x={angCx - angPillW / 2}
-                          y={angCy - pillH / 2}
-                          width={angPillW}
+                          x={pillCx - pillW / 2}
+                          y={pillCy - pillH / 2}
+                          width={pillW}
                           height={pillH}
                           rx={pillRx}
                           fill="var(--surface)"
@@ -1426,31 +1534,121 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                           vectorEffect="non-scaling-stroke"
                         />
                         <text
-                          x={angCx}
-                          y={angCy}
+                          x={pillCx}
+                          y={pillCy}
                           textAnchor="middle"
                           dominantBaseline="central"
                           fontSize={annFont}
                           fontWeight={600}
                           fill={strokeCol}
                         >
-                          {cleanAngLbl}
+                          {displayLbl}
                         </text>
-                      </>
-                    )}
-                  </g>
-                );
-              }
-              return null;
-            })}
-          </g>
+                      </g>
+                    );
+                  }
+                  if (ann.kind === 'angle' && ann.vertex) {
+                    const [vx, vy] = ann.vertex;
+                    const [svx, svy] = mapPt(vx, vy);
+                    const [sp1x, sp1y] = mapPt(ann.p1[0], ann.p1[1]);
+                    const [sp2x, sp2y] = mapPt(ann.p2[0], ann.p2[1]);
+                    const rawR = (ann.radius ?? 25) * scale;
+                    if (rawR / vbPerPx < 10) return null;
+                    const rPx = Math.max(10 * vbPerPx, rawR);
+                    const a1 = Math.atan2(sp1y - svy, sp1x - svx);
+                    const a2 = Math.atan2(sp2y - svy, sp2x - svx);
+                    let delta = a2 - a1;
+                    while (delta > Math.PI) delta -= Math.PI * 2;
+                    while (delta < -Math.PI) delta += Math.PI * 2;
+                    const mid = a1 + delta / 2;
+                    const arcX1 = svx + Math.cos(a1) * rPx;
+                    const arcY1 = svy + Math.sin(a1) * rPx;
+                    const arcX2 = svx + Math.cos(a1 + delta) * rPx;
+                    const arcY2 = svy + Math.sin(a1 + delta) * rPx;
+                    const arcMidX = svx + Math.cos(mid) * rPx;
+                    const arcMidY = svy + Math.sin(mid) * rPx;
+                    const sweep = delta >= 0 ? 1 : 0;
+                    const cleanAngLbl = ann.label ? cleanDecimals(ann.label) : '';
+                    const angPillW = cleanAngLbl ? estimateWidthVb(cleanAngLbl, 9.5) + pillPadX * 2 : 0;
+                    const angCands: Array<[number, number]> = [];
+                    for (const dyOff of [18 * vbPerPx, 38 * vbPerPx, 60 * vbPerPx, 84 * vbPerPx]) {
+                      angCands.push([arcMidX, arcMidY + dyOff]);
+                      angCands.push([arcMidX, arcMidY - dyOff]);
+                      angCands.push([arcMidX + angPillW * 0.55, arcMidY + dyOff]);
+                      angCands.push([arcMidX - angPillW * 0.55, arcMidY + dyOff]);
+                      angCands.push([arcMidX + angPillW * 0.55, arcMidY - dyOff]);
+                      angCands.push([arcMidX - angPillW * 0.55, arcMidY - dyOff]);
+                    }
+                    const [angCx, angCy] = cleanAngLbl
+                      ? pickBestWhiteSpacePos(arcMidX, arcMidY, angPillW, pillH, angCands)
+                      : [arcMidX, arcMidY];
+                    const angEdgeX = Math.max(angCx - angPillW / 2, Math.min(angCx + angPillW / 2, arcMidX));
+                    const angEdgeY = Math.max(angCy - pillH / 2, Math.min(angCy + pillH / 2, arcMidY));
+                    const needAngLeader = cleanAngLbl && Math.hypot(angEdgeX - arcMidX, angEdgeY - arcMidY) > 4 * vbPerPx;
+                    return (
+                      <g key={`ann-ang-${idx}`}>
+                        <line x1={svx} y1={svy} x2={sp1x} y2={sp1y} stroke={strokeCol} strokeWidth={0.85} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                        <line x1={svx} y1={svy} x2={sp2x} y2={sp2y} stroke={strokeCol} strokeWidth={0.85} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+                        <path
+                          d={`M ${arcX1} ${arcY1} A ${rPx} ${rPx} 0 0 ${sweep} ${arcX2} ${arcY2}`}
+                          fill="none"
+                          stroke={strokeCol}
+                          strokeWidth={1.05}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        {needAngLeader && (
+                          <line x1={arcMidX} y1={arcMidY} x2={angEdgeX} y2={angEdgeY} stroke={strokeCol} strokeWidth={0.75} strokeOpacity={0.55} vectorEffect="non-scaling-stroke" />
+                        )}
+                        {cleanAngLbl && (
+                          <>
+                            <rect
+                              x={angCx - angPillW / 2}
+                              y={angCy - pillH / 2}
+                              width={angPillW}
+                              height={pillH}
+                              rx={pillRx}
+                              fill="var(--surface)"
+                              fillOpacity={0.95}
+                              stroke={strokeCol}
+                              strokeOpacity={0.55}
+                              strokeWidth={0.85}
+                              vectorEffect="non-scaling-stroke"
+                            />
+                            <text
+                              x={angCx}
+                              y={angCy}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fontSize={annFont}
+                              fontWeight={600}
+                              fill={strokeCol}
+                            >
+                              {cleanAngLbl}
+                            </text>
+                          </>
+                        )}
+                      </g>
+                    );
+                  }
+                  return null;
+                })}
+              </g>
+            );
+          }
+
+          const combined = (
+            <g className="unified-dims-layer" style={{ pointerEvents: 'none' }}>
+              {autoMacroEl}
+              {portLeadEl}
+              {cadAnnEl}
+            </g>
           );
           annLayoutCacheRef.current = {
             previewData,
             key: cacheKey,
-            elements: annGroup,
+            elements: combined,
           };
-          return annGroup;
+          return combined;
         })()}
 
         {zoom <= 260 && (showFullPortLabels
@@ -1527,88 +1725,6 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
                 </circle>
               );
             }))}
-
-        {showDims && ports.length <= 12 && (() => {
-          const svgRect = svgRef.current?.getBoundingClientRect();
-          const baseS =
-            svgRect && svgRect.width > 0 && svgRect.height > 0
-              ? Math.min(svgRect.width / 600, svgRect.height / 380)
-              : 1.5;
-          const vbPerPx = 1 / Math.max(0.15, baseS * Math.max(0.25, zoom / 100));
-          const leadFont = 10.5 * vbPerPx;
-          const leadDotR = 2.0 * vbPerPx;
-          const leadHalo = 2.6 * vbPerPx;
-          return (
-          <g className="port-lead-dims" style={{ pointerEvents: 'none' }}>
-            {ports.map((port, idx) => {
-              if (!port.lead_segment_um || !port.lead_width_um || !port.lead_length_um) return null;
-              const [[x1, y1], [x2, y2]] = port.lead_segment_um;
-              const [sx1, sy1] = mapPt(x1, y1);
-              const [sx2, sy2] = mapPt(x2, y2);
-              const segPx = Math.hypot(sx2 - sx1, sy2 - sy1);
-              const screenSegPx = segPx / vbPerPx;
-              if (screenSegPx < 22) return null;
-              const dx = sx2 - sx1;
-              const dy = sy2 - sy1;
-              const halfWPx = (port.lead_width_um / 2) * scale;
-              const isVertical = Math.abs(dx) < Math.abs(dy) * 0.5;
-              // Choose perpendicular side with fewer collisions against placed port labels
-              const n1x = -dy / segPx;
-              const n1y = dx / segPx;
-              const offPx = Math.max(12 * vbPerPx, halfWPx + 8 * vbPerPx);
-              const scoreSide = (nx: number, ny: number) => {
-                const mx = (sx1 + sx2) / 2 + nx * offPx;
-                const my = (sy1 + sy2) / 2 + ny * offPx;
-                let s = ny > 0.1 ? 2 : 0; // slight preference for above horizontal channels
-                if (mx < 36 || mx > 564 || my < 18 || my > 300) s += 50;
-                for (const pl of placedLabels) {
-                  if (Math.abs(mx - pl.lx) < pl.pillW / 2 + 28 && Math.abs(my - pl.ly) < pl.pillH / 2 + 12) {
-                    s += 30;
-                  }
-                }
-                return s;
-              };
-              const useNeg = scoreSide(-n1x, -n1y) < scoreSide(n1x, n1y);
-              const nx = useNeg ? -n1x : n1x;
-              const ny = useNeg ? -n1y : n1y;
-              const ax1 = sx1 + nx * offPx;
-              const ay1 = sy1 + ny * offPx;
-              const ax2 = sx2 + nx * offPx;
-              const ay2 = sy2 + ny * offPx;
-              const mx = (ax1 + ax2) / 2;
-              const my = (ay1 + ay2) / 2;
-              const leadLabel = `W${Math.round(port.lead_width_um)} × L${Math.round(port.lead_length_um)}`;
-              const dimCol = isOutletPort(port.name) ? '#c2410c' : '#2563eb';
-              const txtX = isVertical ? mx + (nx >= 0 ? 6 * vbPerPx : -6 * vbPerPx) : mx;
-              const txtY = isVertical ? my : ny <= 0 ? my - 6 * vbPerPx : my + 12 * vbPerPx;
-              const txtAnchor = isVertical ? (nx >= 0 ? 'start' : 'end') : 'middle';
-              return (
-                <g key={`lead-dim-${port.name}-${idx}`}>
-                  <line x1={sx1} y1={sy1} x2={ax1} y2={ay1} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-                  <line x1={sx2} y1={sy2} x2={ax2} y2={ay2} stroke={dimCol} strokeOpacity={0.5} strokeWidth={0.75} strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
-                  <line x1={ax1} y1={ay1} x2={ax2} y2={ay2} stroke={dimCol} strokeWidth={1.0} vectorEffect="non-scaling-stroke" />
-                  <circle cx={ax1} cy={ay1} r={leadDotR} fill={dimCol} />
-                  <circle cx={ax2} cy={ay2} r={leadDotR} fill={dimCol} />
-                  <text
-                    x={txtX}
-                    y={txtY}
-                    textAnchor={txtAnchor}
-                    dominantBaseline={isVertical ? 'central' : undefined}
-                    fontSize={leadFont}
-                    fontWeight={600}
-                    fill={dimCol}
-                    stroke="var(--surface)"
-                    strokeWidth={leadHalo}
-                    paintOrder="stroke"
-                  >
-                    {leadLabel}
-                  </text>
-                </g>
-              );
-            })}
-          </g>
-          );
-        })()}
 
         {/* Interactive 2-Point CAD Measurement Ruler Overlay */}
         {measureStart && (measureEnd || cursorUm) && (() => {

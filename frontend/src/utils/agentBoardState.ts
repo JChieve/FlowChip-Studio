@@ -89,9 +89,9 @@ export interface AgentModeOption {
 export const AGENT_MODE_OPTIONS: Record<AgentMode, AgentModeOption> = {
   subagents: {
     value: 'subagents',
-    label: '专家协作',
-    badgeLabel: '专家协作',
-    description: '按需调用专业角色，简单问答由设计总控直接完成',
+    label: '标准工程',
+    badgeLabel: '标准工程',
+    description: '内核硬校验 + 多模态图纸复核，带 COMSOL 仿真时自动加仿真审查',
   },
 };
 
@@ -426,10 +426,10 @@ export function summarizeAgentBoard(
 ): AgentBoardSummary {
   const modeLabel =
     board.review_level === 'fast'
-      ? '极速审查'
+      ? '极速草图'
       : board.review_level === 'strict'
-      ? '严格审查'
-      : AGENT_MODE_OPTIONS.subagents.badgeLabel;
+      ? '严格深审'
+      : '标准工程';
   const tasks = board.tasks;
   const runningTasks = tasks.filter((t) => t.state === 'running');
   const hasEngineeringPhase = Boolean(options?.hasEngineeringPhase);

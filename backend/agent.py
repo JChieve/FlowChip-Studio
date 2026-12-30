@@ -94,6 +94,7 @@ LLM_ERROR_MESSAGES = {
     ),
     "MODEL_RATE_LIMITED": "上游模型接口触发限流（`MODEL_RATE_LIMITED`），请等待几十秒后重试或切换其他模型。",
     "MODEL_AUTH_FAILED": "模型 API 鉴权失败（`MODEL_AUTH_FAILED`），请检查「模型设置」中的 API Key 与接口地址是否正确。",
+    "MODEL_INSUFFICIENT_BALANCE": "模型 API 账户余额不足或额度已用完（`HTTP 402`），请前往对应 API 服务商后台充值或切换其他模型连接。",
     "MODEL_OR_ENDPOINT_NOT_FOUND": "未找到对应的模型或接口路径（`MODEL_OR_ENDPOINT_NOT_FOUND`），请核对模型名称与 Base URL。",
     "MODEL_BAD_REQUEST": "上游模型拒绝了本次请求格式（`MODEL_BAD_REQUEST`），请检查当前模型是否支持工具调用（Function Calling）及输出额度限制。",
     "MODEL_UPSTREAM_ERROR": "模型服务商端临时异常（`MODEL_UPSTREAM_ERROR`），请稍后重试或切换备用模型。",

@@ -783,6 +783,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     } else if (code === 'MODEL_TIMEOUT') {
                       title = '模型接口响应超时';
                       detail = '上游模型响应过慢或网络波动，请稍后重试，或切换响应更快的模型。';
+                    } else if (code === 'MODEL_INSUFFICIENT_BALANCE') {
+                      title = '模型接口余额不足或欠费 (402)';
+                      detail = '当前模型接口账户余额不足，请充值后重试，或在「设置 → 模型」切换其他可用接口。';
                     } else if (code === 'MODEL_RATE_LIMITED') {
                       title = '模型接口限流或套餐额度受限';
                       detail = '请稍候重试、检查接口余额/套餐额度，或在「设置 → 模型连接」切换其他可用接口。';
@@ -982,7 +985,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
                     onClick={onOpenRoleSettings}
                     title={
                       hasVisionOverride
-                        ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理角色模型）'
+                        ? '已为图纸复核与仿真云图诊断配置独立多模态模型（点击管理智能体配置）'
                         : '尚未配置图纸复核模型：若主模型为纯文本（如 DeepSeek），将自动跳过图纸复核；点击配置多模态模型'
                     }
                     className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors"

@@ -82,6 +82,8 @@ export function isTimeoutError(error?: string, detail?: string): boolean {
 export function isQuotaExhaustedError(error?: string, detail?: string): boolean {
   const combined = `${error || ''} ${detail || ''}`.toLowerCase();
   return (
+    error === 'MODEL_INSUFFICIENT_BALANCE' ||
+    combined.includes('model_insufficient_balance') ||
     combined.includes('weekly usage limit') ||
     combined.includes('monthly usage limit') ||
     combined.includes('daily usage limit') ||
@@ -137,6 +139,9 @@ export function formatQuotaExhaustedHint(detail?: string): string {
 }
 
 export function formatProbeFailureReason(error?: string, detail?: string): string {
+  if (error === 'MODEL_INSUFFICIENT_BALANCE') {
+    return '模型接口余额不足或欠费 (402)';
+  }
   if (isQuotaExhaustedError(error, detail)) {
     return formatQuotaExhaustedHint(detail);
   }

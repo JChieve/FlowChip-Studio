@@ -762,11 +762,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <button
                         type="button"
                         onClick={() => onChangeTab('agents')}
-                        title="所有已保存连接同时生效，可前往「Agent 与角色」为不同 Agent 分配不同接口"
+                        title="所有已保存连接同时生效，可前往「智能体配置」为不同环节分配专属模型"
                         className="fc-btn fc-btn-secondary h-6 px-2 text-[11px]"
                       >
                         <Users className="h-3 w-3" />
-                        <span>分配给各 Agent →</span>
+                        <span>专属模型分配</span>
                       </button>
                       {!editingConfig.is_default && (
                         <button
@@ -793,7 +793,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 {modelConfigs.length >= 2 && (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] text-[var(--text-2)]">
                     <span>
-                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 为默认连接），可在「Agent 与角色」中按角色跨接口分配。
+                      已保存 <strong>{modelConfigs.length}</strong> 个接口连接，<strong>全部同时生效</strong>（带 ★ 为默认连接），可在「智能体配置」中按环节分配专属模型。
                     </span>
                   </div>
                 )}

@@ -144,7 +144,7 @@ test('parallel cad_vision and simulation tasks coexist without overwriting and s
   );
 
   const summary = summarizeAgentBoard(board, 'parsing');
-  assert.equal(summary.modeLabel, '专家协作');
+  assert.equal(summary.modeLabel, '标准工程');
   assert.equal(summary.headline, '图纸复核、COMSOL 仿真师 并行处理中');
   assert.equal(summary.runningTasks.length, 2);
 });
@@ -617,7 +617,7 @@ test('summarizeAgentBoard reflects rework and awaiting_confirmation accurately',
     messages: [],
   };
   const awaiting = summarizeAgentBoard(reworkBoard, 'awaiting_confirmation');
-  assert.equal(awaiting.modeLabel, '专家协作');
+  assert.equal(awaiting.modeLabel, '标准工程');
   assert.match(awaiting.headline, /含 1 次返工/);
 
   const expertBoard: AgentBoard = {
@@ -628,7 +628,7 @@ test('summarizeAgentBoard reflects rework and awaiting_confirmation accurately',
     messages: [],
   };
   const conflict = summarizeAgentBoard(expertBoard, 'needs_input');
-  assert.equal(conflict.modeLabel, '专家协作');
+  assert.equal(conflict.modeLabel, '标准工程');
   assert.equal(conflict.tone, 'warning');
   assert.equal(conflict.headline, '需要补充信息');
 });

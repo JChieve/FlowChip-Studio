@@ -1085,7 +1085,7 @@ export const App: React.FC = () => {
         setSettingsTab('agents');
         setSettingsOpen(true);
         void refreshModelsAndCaps();
-        showToast('部分角色模型连接已失效，请重新选择或恢复继承');
+        showToast('部分专属模型连接已失效，请重新选择或恢复继承');
         return false;
       }
     }
