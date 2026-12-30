@@ -99,7 +99,7 @@ def main():
             conn.execute("INSERT INTO projects VALUES(?,?,?,?)", (project, "fixture", "Smoke", now()))
             conn.execute("""INSERT INTO runs(id,project_id,thread_id,message,status,created_at)
                             VALUES(?,?,?,'T','parsing',?)""", (run, project, run, now()))
-            conn.execute("INSERT INTO agent_settings VALUES(?,?,?)", (run, "team", llm.encrypt({})))
+            conn.execute("INSERT INTO agent_settings VALUES(?,?,?)", (run, "standard", llm.encrypt({})))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             subprocess.run([exe, "--internal-worker", "--exec-run", run], check=True, timeout=120)
@@ -111,8 +111,8 @@ def main():
             assert len(json.loads(row["pending"])["preview"]["ports"]) >= 2
             assert not conn.execute("SELECT 1 FROM jobs").fetchone()
             roles = {r[0] for r in conn.execute("SELECT role FROM agent_tasks WHERE state='completed'")}
-            assert {"main", "cad", "review", "audit"}.issubset(roles), roles
-        print("Packaged Pi team OK")
+            assert {"main", "cad", "cad_vision"}.issubset(roles), roles
+        print("Packaged Pi standard pipeline OK")
 
 
 if __name__ == "__main__":
