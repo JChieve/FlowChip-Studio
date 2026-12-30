@@ -198,7 +198,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
       <div className="role-models-head">
         <div className="flex items-center gap-2">
           <Users className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
-          <span>角色模型</span>
+          <span>专属模型分配</span>
         </div>
         <div className="flex items-center gap-1.5">
           {hasCandidates && !smartAssigning && (
@@ -259,7 +259,7 @@ export const AgentRoleModelSection: React.FC<AgentRoleModelSectionProps> = ({
           type="button"
           disabled={manualSweeping || smartAssigning}
           onClick={() => void handleManualSweep()}
-          title="立即测试默认模型及已分配的角色模型，并更新超时/正常标记"
+          title="立即测试默认模型及已分配的专属模型，并更新超时/正常标记"
           className="fc-btn fc-btn-ghost h-6 px-2 text-[11px]"
         >
           <RefreshCw className={`h-3 w-3 ${manualSweeping ? 'fc-spin' : ''}`} />

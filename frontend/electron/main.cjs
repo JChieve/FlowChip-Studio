@@ -428,14 +428,15 @@ function buildLoadingHtml() {
   body{margin:0;width:100%;height:100%;background:#04070f;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
   #stars{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
   .box{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center}
-  .emblem{width:48px;height:48px;margin-bottom:14px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 0 14px rgba(224,242,254,.26))}
+  .emblem{width:clamp(56px,6.4vmin,84px);height:clamp(56px,6.4vmin,84px);margin-bottom:clamp(18px,2.2vmin,28px);display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 0 18px rgba(224,242,254,.28))}
+  .emblem svg{width:100%;height:100%}
   .flow{stroke-dasharray:8 16;animation:flow 2.2s linear infinite}
-  .name{font-family:"SF Pro Display","Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:28px;font-weight:500;line-height:1.2;letter-spacing:.04em;background:linear-gradient(180deg,#ffffff 20%,#dbeafe 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 2px 14px rgba(0,0,0,.75))}
-  .sub{margin-top:7px;font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:11.5px;font-weight:400;letter-spacing:.02em;color:rgba(226,232,240,.68);text-shadow:0 1px 10px rgba(0,0,0,.85)}
-  .loader{margin-top:30px;display:flex;flex-direction:column;align-items:center;gap:10px}
-  .bar{position:relative;width:124px;height:1px;background:rgba(226,232,240,.14);overflow:hidden;border-radius:1px}
-  .bar::after{content:"";position:absolute;inset:0 auto 0 -45%;width:45%;background:linear-gradient(90deg,transparent,rgba(248,250,252,.88),transparent);animation:sweep 1.8s cubic-bezier(.4,0,.2,1) infinite}
-  .hint{font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:11px;font-weight:400;letter-spacing:.02em;color:rgba(148,163,184,.72);animation:pulse 2.4s ease-in-out infinite}
+  .name{font-family:"SF Pro Display","Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:clamp(34px,4.0vmin,54px);font-weight:500;line-height:1.18;letter-spacing:.04em;background:linear-gradient(180deg,#ffffff 20%,#dbeafe 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 2px 18px rgba(0,0,0,.78))}
+  .sub{margin-top:clamp(8px,1.1vmin,14px);font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:clamp(14px,1.6vmin,21px);font-weight:400;letter-spacing:.02em;color:rgba(226,232,240,.72);text-shadow:0 1px 12px rgba(0,0,0,.85)}
+  .loader{margin-top:clamp(34px,4.4vmin,56px);display:flex;flex-direction:column;align-items:center;gap:clamp(10px,1.2vmin,15px)}
+  .bar{position:relative;width:clamp(160px,16vw,240px);height:1.5px;background:rgba(226,232,240,.16);overflow:hidden;border-radius:2px}
+  .bar::after{content:"";position:absolute;inset:0 auto 0 -45%;width:45%;background:linear-gradient(90deg,transparent,rgba(248,250,252,.9),transparent);animation:sweep 1.8s cubic-bezier(.4,0,.2,1) infinite}
+  .hint{font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:clamp(12.5px,1.35vmin,16px);font-weight:400;letter-spacing:.02em;color:rgba(148,163,184,.76);animation:pulse 2.4s ease-in-out infinite}
   @keyframes flow{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
   @keyframes sweep{0%{transform:translateX(0)}100%{transform:translateX(330%)}}
   @keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}

@@ -509,7 +509,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         },
         {
           id: 'agents',
-          label: '角色分配',
+          label: '智能体配置',
           icon: <Users className="h-3.5 w-3.5" />,
           badge: overrideCount || undefined,
           warn: invalidAgentRoles.length > 0,
@@ -539,7 +539,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     appearance: { title: '外观', desc: '切换桌面界面主题配色方案' },
     shortcuts: { title: '键盘快捷键', desc: '查看桌面工作台与画布常用键盘快捷键' },
     providers: { title: '模型', desc: '管理大模型 API 凭证、端点地址与默认模型' },
-    agents: { title: '角色分配', desc: '配置 Agent 审查强度，并为各专业角色分配独立模型连接' },
+    agents: { title: '智能体配置', desc: '设置图纸与仿真把关强度，并为各专业助手指定最擅长的 AI 模型' },
     principles: { title: '经验原理库', desc: '管理从图纸复核与工程纠错中自动沉淀的微流控第一性原理' },
     engine: { title: '运行环境', desc: '查看本地 CAD / COMSOL 引擎状态、数据存储目录或切换远程后端服务' },
   };
@@ -647,8 +647,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <span>
                   CAD 引擎：
                   {capabilities?.cad_formats?.includes('step')
-                    ? '内置 DXF + 3D STEP 已就绪（兼容 AutoCAD / SolidWorks）'
-                    : '内置 DXF 已就绪（兼容 AutoCAD / SolidWorks；可选 3D STEP 导出需装 FreeCAD）'}
+                    ? '支持导出标准 DXF / 3D STEP（可直接导入 AutoCAD / SolidWorks）'
+                    : '支持导出标准 DXF（可导入 AutoCAD / SolidWorks；导出 3D STEP 需本机装 FreeCAD）'}
                 </span>
                 <span>
                   COMSOL 求解器：
@@ -1075,7 +1075,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             <div className="fc-scroll flex flex-1 flex-col gap-4 p-5">
               <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5">
                 <div className="mb-1 text-[12.5px] font-semibold text-[var(--text)]">
-                  Agent 审查强度
+                  审查强度
                 </div>
                 <div className="mb-2.5 text-[11px] text-[var(--text-3)]">
                   控制多 Agent 协作把关层级，与对话栏底部的「模型思考深度」相互独立
@@ -1174,7 +1174,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="text-[13px] font-medium text-[var(--text)]">AI 模型连接</div>
                       <div className="text-[11.5px] text-[var(--text-3)]">
                         {modelConfigs.length > 0
-                          ? `已配置 ${modelConfigs.length} 个模型连接，重启后自动保留各角色分配`
+                          ? `已配置 ${modelConfigs.length} 个模型连接，重启后自动保留各助手模型配置`
                           : '尚未配置大模型 API Key'}
                       </div>
                     </div>
