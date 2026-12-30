@@ -328,7 +328,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
       e.preventDefault();
       const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
       const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      const nextZoom = Math.max(25, Math.min(5000, Math.round(curZoom * factor)));
+      const nextZoom = Math.max(25, Math.min(20000, Math.round(curZoom * factor)));
       if (nextZoom === curZoom) return;
       const rect = el.getBoundingClientRect();
       const dx = e.clientX - (rect.left + rect.width / 2);
@@ -469,7 +469,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
 
   const stepZoom = (factor: number) => {
     const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
-    const nextZoom = Math.max(25, Math.min(5000, Math.round(curZoom * factor)));
+    const nextZoom = Math.max(25, Math.min(20000, Math.round(curZoom * factor)));
     if (nextZoom === curZoom) return;
     const ratio = nextZoom / curZoom;
     const nextPan = { x: curPan.x * ratio, y: curPan.y * ratio };
@@ -2122,7 +2122,7 @@ export const ChipCanvas: React.FC<ChipCanvasProps> = ({
           >
             <ZoomOut className="icon icon-sm" />
           </button>
-          <span className="zoom" title="滚轮可围绕鼠标位置无级缩放（最高 5000%）">{zoom}%</span>
+          <span className="zoom" title="滚轮可围绕鼠标位置无级缩放（最高 20000%）">{zoom}%</span>
           <button
             type="button"
             className="btn btn-ghost btn-icon btn-sm"

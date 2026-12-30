@@ -240,7 +240,7 @@ export const WelcomeHero: React.FC<WelcomeHeroProps> = ({ disabled = false, onSe
 
       {/* Capability Pills */}
       <div className="mb-5 flex flex-wrap items-center justify-center gap-1.5">
-        {['DXF / STEP · 零冗余点', '5000% 矢量视口', '多 Agent 图纸复核'].map((cap) => (
+        {['DXF / STEP · 零冗余点', '20000% 矢量视口', '多 Agent 图纸复核'].map((cap) => (
           <span
             key={cap}
             className="mono rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-0.5 text-[10.5px] text-[var(--text-2)]"

@@ -49,20 +49,6 @@ export const SettingsAppearanceTab: React.FC<SettingsAppearanceTabProps> = ({
           </button>
         </div>
       </div>
-
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3.5 text-[12px] text-[var(--text-2)]">
-        <div className="mb-2 font-semibold text-[var(--text)]">快捷键</div>
-        <div className="grid grid-cols-2 gap-y-2">
-          <span>打开命令面板</span>
-          <span className="mono text-right text-[var(--text)]">Ctrl + K</span>
-          <span>新建芯片设计</span>
-          <span className="mono text-right text-[var(--text)]">Ctrl + N</span>
-          <span>发送对话消息</span>
-          <span className="mono text-right text-[var(--text)]">Enter</span>
-          <span>输入框换行</span>
-          <span className="mono text-right text-[var(--text)]">Shift + Enter</span>
-        </div>
-      </div>
     </div>
   );
 };

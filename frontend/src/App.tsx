@@ -191,8 +191,56 @@ export const App: React.FC = () => {
       // ignore
     }
   }, []);
-  const [agentModels, setAgentModels] = useState<AgentModels>({});
-  const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(null);
+  const [agentModels, setAgentModels] = useState<AgentModels>(() => {
+    try {
+      const raw = localStorage.getItem('fc_agent_models');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const clean: AgentModels = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim()) {
+              clean[k as AgentRole] = v.trim();
+            }
+          }
+          return clean;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [selectedModelConfigId, setSelectedModelConfigId] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem('fc_selected_model');
+      return saved && saved.trim() ? saved.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (Object.keys(agentModels).length > 0) {
+        localStorage.setItem('fc_agent_models', JSON.stringify(agentModels));
+      } else {
+        localStorage.removeItem('fc_agent_models');
+      }
+    } catch {
+      // ignore
+    }
+  }, [agentModels]);
+  useEffect(() => {
+    try {
+      if (selectedModelConfigId) {
+        localStorage.setItem('fc_selected_model', selectedModelConfigId);
+      } else {
+        localStorage.removeItem('fc_selected_model');
+      }
+    } catch {
+      // ignore
+    }
+  }, [selectedModelConfigId]);
   const [reasoningDepth, setReasoningDepth] = useState<ReasoningDepth>(() => {
     try {
       const saved = window.localStorage.getItem('flowchip.reasoning_depth');
@@ -233,13 +281,30 @@ export const App: React.FC = () => {
   const supportsMultiAgentRef = useRef(supportsMultiAgent);
   supportsMultiAgentRef.current = supportsMultiAgent;
 
-  // Clear deleted selectedModelConfigId so composer select never drifts from state
+  // Clear deleted selectedModelConfigId & stale agentModels so persisted choices never point to deleted configs
   useEffect(() => {
-    if (!modelConfigsLoaded || !selectedModelConfigId) return;
-    const { configId: cfgId } = parseModelSelection(selectedModelConfigId);
-    if (!modelConfigs.some((c) => c.id === cfgId)) {
-      setSelectedModelConfigId(null);
+    if (!modelConfigsLoaded) return;
+    const validIds = new Set(modelConfigs.map((c) => c.id));
+    if (selectedModelConfigId) {
+      const { configId: cfgId } = parseModelSelection(selectedModelConfigId);
+      if (!validIds.has(cfgId)) {
+        setSelectedModelConfigId(null);
+      }
     }
+    setAgentModels((prev) => {
+      let changed = false;
+      const next: AgentModels = {};
+      for (const [role, val] of Object.entries(prev)) {
+        if (!val) continue;
+        const { configId: cfgId } = parseModelSelection(val);
+        if (validIds.has(cfgId)) {
+          next[role as AgentRole] = val;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [modelConfigs, modelConfigsLoaded, selectedModelConfigId]);
 
   // When user hasn't manually overridden the composer model, follow the assigned `main` role model

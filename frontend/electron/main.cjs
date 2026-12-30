@@ -421,57 +421,211 @@ function buildLoadingHtml() {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <title>FlowChip Studio</title>
 <style>
-  html{margin:0;width:100%;height:100%;background:#0b0e14}
-  body{margin:0;width:100%;height:100%;background:radial-gradient(ellipse 68% 58% at 50% 42%,#16233b 0%,#0b0e14 72%);color:#eceef2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
-  .grid{position:fixed;inset:0;background-image:radial-gradient(rgba(148,163,184,.12) 1px,transparent 1px);background-size:22px 22px;mask-image:radial-gradient(circle at 50% 45%,#000 10%,transparent 70%);pointer-events:none}
-  .box{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center}
-  .logo-wrap{position:relative;display:flex;align-items:center;justify-content:center}
-  .glow{position:absolute;width:88px;height:88px;border-radius:50%;background:radial-gradient(circle,rgba(56,189,248,.34) 0%,rgba(37,99,235,0) 72%);animation:breathe 2.6s ease-in-out infinite}
-  .logo{position:relative;width:60px;height:60px;border-radius:16px;background:linear-gradient(145deg,#1d4ed8 0%,#2563eb 52%,#38bdf8 100%);display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(37,99,235,.42),inset 0 1px 0 rgba(255,255,255,.28)}
-  .flow{stroke-dasharray:10 14;animation:flow 1.6s linear infinite}
-  .brand{display:flex;align-items:center;gap:8px}
-  .name{font-size:20px;font-weight:700;letter-spacing:.25px;color:#f8fafc}
-  .ver{font-size:11px;font-weight:600;color:#7dd3fc;background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.28);padding:2px 8px;border-radius:999px}
-  .sub{margin-top:-8px;font-size:12px;color:#7c8aa1;letter-spacing:.2px}
-  .status{display:flex;align-items:center;gap:9px;margin-top:4px;font-size:12px;color:#94a3b8}
-  .spin{width:14px;height:14px;border:2px solid rgba(148,163,184,.2);border-top-color:#38bdf8;border-radius:50%;animation:s .8s linear infinite}
-  @keyframes s{to{transform:rotate(360deg)}}
+  html{margin:0;width:100%;height:100%;background:#04070f}
+  body{margin:0;width:100%;height:100%;background:#04070f;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif;display:flex;align-items:center;justify-content:center;-webkit-app-region:drag;user-select:none;overflow:hidden}
+  #stars{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+  .box{position:relative;z-index:2;display:flex;flex-direction:column;align-items:center;text-align:center}
+  .emblem{width:48px;height:48px;margin-bottom:14px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 0 14px rgba(224,242,254,.26))}
+  .flow{stroke-dasharray:8 16;animation:flow 2.2s linear infinite}
+  .name{font-family:"SF Pro Display","Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:28px;font-weight:500;line-height:1.2;letter-spacing:.04em;background:linear-gradient(180deg,#ffffff 20%,#dbeafe 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 2px 14px rgba(0,0,0,.75))}
+  .sub{margin-top:7px;font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:11.5px;font-weight:400;letter-spacing:.02em;color:rgba(226,232,240,.68);text-shadow:0 1px 10px rgba(0,0,0,.85)}
+  .loader{margin-top:30px;display:flex;flex-direction:column;align-items:center;gap:10px}
+  .bar{position:relative;width:124px;height:1px;background:rgba(226,232,240,.14);overflow:hidden;border-radius:1px}
+  .bar::after{content:"";position:absolute;inset:0 auto 0 -45%;width:45%;background:linear-gradient(90deg,transparent,rgba(248,250,252,.88),transparent);animation:sweep 1.8s cubic-bezier(.4,0,.2,1) infinite}
+  .hint{font-family:"PingFang SC","Microsoft YaHei UI","Segoe UI",sans-serif;font-size:11px;font-weight:400;letter-spacing:.02em;color:rgba(148,163,184,.72);animation:pulse 2.4s ease-in-out infinite}
   @keyframes flow{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
-  @keyframes breathe{0%,100%{transform:scale(.94);opacity:.72}50%{transform:scale(1.08);opacity:1}}
+  @keyframes sweep{0%{transform:translateX(0)}100%{transform:translateX(330%)}}
+  @keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
 </style>
 </head>
 <body>
-  <div class="grid"></div>
+  <canvas id="stars" aria-hidden="true"></canvas>
   <div class="box">
-    <div class="logo-wrap">
-      <div class="glow"></div>
-      <div class="logo">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" stroke-opacity="0.45" />
-          <path d="M7.5 12h9" stroke-opacity="0.35" />
-          <path d="M12 7.5v9" stroke-opacity="0.35" />
-          <path d="M7.5 12h9" class="flow" stroke="#e0f2fe" stroke-width="2.2" />
-          <path d="M12 7.5v9" class="flow" stroke="#e0f2fe" stroke-width="2.2" />
-          <circle cx="7.5" cy="12" r="1.6" fill="#ffffff" stroke="none" />
-          <circle cx="16.5" cy="12" r="1.6" fill="#ffffff" stroke="none" />
-          <circle cx="12" cy="7.5" r="1.6" fill="#ffffff" stroke="none" />
-          <circle cx="12" cy="16.5" r="1.6" fill="#ffffff" stroke="none" />
-        </svg>
-      </div>
+    <div class="emblem">
+      <svg width="42" height="42" viewBox="0 0 28 28" fill="none" stroke="rgba(248,250,252,0.86)" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="4" width="20" height="20" rx="4.5" stroke-opacity="0.38" />
+        <path d="M8.5 14h11" stroke-opacity="0.28" />
+        <path d="M14 8.5v11" stroke-opacity="0.28" />
+        <path d="M8.5 14h11" class="flow" stroke="#ffffff" stroke-width="1.4" />
+        <path d="M14 8.5v11" class="flow" stroke="#ffffff" stroke-width="1.4" />
+        <circle cx="8.5" cy="14" r="1.35" fill="#ffffff" stroke="none" opacity="0.9" />
+        <circle cx="19.5" cy="14" r="1.35" fill="#ffffff" stroke="none" opacity="0.9" />
+        <circle cx="14" cy="8.5" r="1.35" fill="#ffffff" stroke="none" opacity="0.9" />
+        <circle cx="14" cy="19.5" r="1.35" fill="#ffffff" stroke="none" opacity="0.9" />
+      </svg>
     </div>
-    <div class="brand">
-      <span class="name">FlowChip Studio</span>
-      <span class="ver">v${escapeHtml(app.getVersion())}</span>
-    </div>
-    <div class="sub">AI 微流控芯片 CAD 与层流仿真工作台</div>
-    <div class="status">
-      <span class="spin"></span>
-      <span>正在初始化微流控几何引擎与多 Agent 协作内核…</span>
+    <div class="name">FlowChip Studio</div>
+    <div class="sub">微流控芯片 CAD 与层流仿真工作台</div>
+    <div class="loader">
+      <div class="bar"></div>
+      <div class="hint">正在初始化微流控引擎</div>
     </div>
   </div>
+<script>
+(function(){
+  var c = document.getElementById('stars');
+  if (!c) return;
+  var ctx = c.getContext('2d');
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  var w = 0, h = 0;
+  var bgCanvas = document.createElement('canvas');
+  var bgCtx = bgCanvas.getContext('2d');
+  var twinklers = [];
+  var meteors = [];
+  // Realistic stellar color temperatures (white, ice-blue, pale-gold, soft-amber)
+  var palette = [[255,255,255],[235,244,255],[214,230,255],[255,248,231],[254,240,210]];
+  function gauss(){
+    var u = 0, v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+  }
+  function buildSky(){
+    w = window.innerWidth || 960;
+    h = window.innerHeight || 640;
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bgCanvas.width = c.width;
+    bgCanvas.height = c.height;
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Base real astronomical sky gradient
+    var sky = bgCtx.createLinearGradient(0, 0, w, h);
+    sky.addColorStop(0, '#04070e');
+    sky.addColorStop(0.48, '#0a1122');
+    sky.addColorStop(1, '#050812');
+    bgCtx.fillStyle = sky;
+    bgCtx.fillRect(0, 0, w, h);
+
+    // Subtle photographic Milky Way dust band (bottom-left -> top-right)
+    bgCtx.save();
+    bgCtx.translate(w * 0.52, h * 0.52);
+    bgCtx.rotate(-0.56);
+    var band = bgCtx.createLinearGradient(0, -h * 0.42, 0, h * 0.42);
+    band.addColorStop(0, 'rgba(148,175,220,0)');
+    band.addColorStop(0.35, 'rgba(130,158,208,0.045)');
+    band.addColorStop(0.5, 'rgba(176,198,236,0.075)');
+    band.addColorStop(0.65, 'rgba(130,158,208,0.045)');
+    band.addColorStop(1, 'rgba(148,175,220,0)');
+    bgCtx.fillStyle = band;
+    bgCtx.fillRect(-w, -h * 0.42, w * 2, h * 0.84);
+    bgCtx.restore();
+
+    // Dense pinpoint background stardust (~1100 fine stars, clustered along Milky Way)
+    var dustCount = Math.max(700, Math.min(1400, Math.round((w * h) / 480)));
+    for (var i = 0; i < dustCount; i++) {
+      var inBand = Math.random() < 0.62;
+      var x, y;
+      if (inBand) {
+        var t = Math.random();
+        var bx = t * w;
+        var by = h * (0.95 - t * 0.78);
+        var spread = gauss() * Math.min(w, h) * 0.17;
+        x = bx + spread * 0.55;
+        y = by + spread * 0.85;
+      } else {
+        x = Math.random() * w;
+        y = Math.random() * h;
+      }
+      if (x < 0 || x > w || y < 0 || y > h) continue;
+      var r = Math.random() < 0.82 ? (0.35 + Math.random() * 0.45) : (0.75 + Math.random() * 0.55);
+      var a = 0.18 + Math.random() * (inBand ? 0.58 : 0.45);
+      var rgb = palette[Math.floor(Math.random() * palette.length)];
+      bgCtx.fillStyle = 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + a.toFixed(3) + ')';
+      bgCtx.beginPath();
+      bgCtx.arc(x, y, r, 0, Math.PI * 2);
+      bgCtx.fill();
+    }
+
+    // Animated twinkling pinpoint stars
+    twinklers = [];
+    var twCount = Math.max(120, Math.min(220, Math.round((w * h) / 2800)));
+    for (var k = 0; k < twCount; k++) {
+      var tBand = Math.random() < 0.55;
+      var tx, ty;
+      if (tBand) {
+        var tt = Math.random();
+        var s2 = gauss() * Math.min(w, h) * 0.18;
+        tx = tt * w + s2 * 0.55;
+        ty = h * (0.95 - tt * 0.78) + s2 * 0.85;
+      } else {
+        tx = Math.random() * w;
+        ty = Math.random() * h;
+      }
+      twinklers.push({
+        x: (tx + w) % w,
+        y: (ty + h) % h,
+        r: Math.random() < 0.78 ? (0.55 + Math.random() * 0.55) : (1.1 + Math.random() * 0.55),
+        baseA: 0.35 + Math.random() * 0.55,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.02 + Math.random() * 0.055,
+        rgb: palette[Math.floor(Math.random() * palette.length)]
+      });
+    }
+  }
+  function spawnMeteor(){
+    // Delicate realistic hairline shooting star / satellite streak
+    var steep = Math.random() < 0.45;
+    var ang = steep ? (1.32 + Math.random() * 0.36) : (2.62 + Math.random() * 0.38);
+    var spd = 4.2 + Math.random() * 3.8;
+    meteors.push({
+      x: w * (0.18 + Math.random() * 0.68),
+      y: h * (0.08 + Math.random() * 0.38),
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      len: 75 + Math.random() * 85,
+      life: 0,
+      maxLife: 38 + Math.random() * 24
+    });
+  }
+  buildSky();
+  window.addEventListener('resize', buildSky);
+  var tick = 0;
+  function frame(){
+    tick++;
+    ctx.drawImage(bgCanvas, 0, 0, w, h);
+    for (var i = 0; i < twinklers.length; i++) {
+      var s = twinklers[i];
+      s.phase += s.speed;
+      var a = Math.max(0.06, Math.min(1, s.baseA + Math.sin(s.phase) * 0.42));
+      ctx.fillStyle = 'rgba(' + s.rgb[0] + ',' + s.rgb[1] + ',' + s.rgb[2] + ',' + a.toFixed(3) + ')';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (tick % 110 === 30 && meteors.length < 2) spawnMeteor();
+    for (var j = meteors.length - 1; j >= 0; j--) {
+      var m = meteors[j];
+      m.x += m.vx;
+      m.y += m.vy;
+      m.life++;
+      var p = m.life / m.maxLife;
+      if (p >= 1) { meteors.splice(j, 1); continue; }
+      var alpha = Math.sin(p * Math.PI) * 0.72;
+      var spd = Math.hypot(m.vx, m.vy) || 1;
+      var tx = m.x - (m.vx / spd) * m.len;
+      var ty = m.y - (m.vy / spd) * m.len;
+      var grad = ctx.createLinearGradient(m.x, m.y, tx, ty);
+      grad.addColorStop(0, 'rgba(255,255,255,' + alpha.toFixed(3) + ')');
+      grad.addColorStop(0.45, 'rgba(214,230,255,' + (alpha * 0.42).toFixed(3) + ')');
+      grad.addColorStop(1, 'rgba(214,230,255,0)');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 0.9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(m.x, m.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
 </body>
 </html>`;
 }

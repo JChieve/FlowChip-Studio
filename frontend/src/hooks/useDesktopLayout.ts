@@ -26,7 +26,7 @@ export function useDesktopLayout() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('params');
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<DesktopSettingsTab>('providers');
+  const [settingsTab, setSettingsTab] = useState<DesktopSettingsTab>('general');
   const [toast, setToast] = useState<string | null>(null);
 
   const workbenchRef = useRef<HTMLDivElement | null>(null);
